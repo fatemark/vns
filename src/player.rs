@@ -1,0 +1,85 @@
+use serde::{Serialize, Deserialize};
+use serde_json;
+use bincode;
+use std::collections::HashMap;
+use crate::progress::{CharacterStats, get_all_character_stats};
+
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PlayerStats {
+    pub money: i64,
+    pub health: i64,
+    pub energy: i64,
+    pub intelligence: i64,
+    pub strength: i64,
+    pub fame: i64,
+    pub loyalty: i64,
+    pub infamy: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Player {
+    pub name: String,
+    pub location: String,
+    pub building: String,
+    pub inventory: HashMap<String, i32>,
+    pub player_stats: PlayerStats,
+    pub time: u8, // 0 for morning, 1 for afternoon, 2 for evening, 3 for night
+    pub active_dialogue: String,
+    pub in_dialogue: bool,
+    pub progress: HashMap<String, i32>,
+    pub character_stats: HashMap<String, CharacterStats>,
+    pub dev_mode: bool,
+    pub day_of_the_week: u8,
+    pub phone_background: String,
+}
+
+
+pub fn save_player(player: &Player, save: &str) {
+    let encoded: Vec<u8> = bincode::serialize(&player).unwrap();
+    std::fs::write(format!("saves/{}.bin", save), encoded).unwrap();
+}
+
+pub fn read_player_json(save: &str) -> Player {
+
+
+    // Read the binary file
+    let file_content = match std::fs::read(format!("saves/{}.bin", save)) {
+        Ok(content) => content,
+        Err(_) => return default_player(),
+    };
+
+    // Deserialize the binary content
+    match bincode::deserialize(&file_content) {
+        Ok(player) => player,
+        Err(_) => (default_player()),
+    }
+}
+
+fn default_player() -> Player {
+    let default_player = Player {
+        name: "MC".to_string(),
+        location: "school_main_hallway".to_string(),
+        building: "school".to_string(),
+        inventory: HashMap::new(),
+        player_stats: PlayerStats {
+            money: 101_000_000_000,
+            health: 9,
+            energy: 0,
+            intelligence: 0,
+            strength: 0,
+            fame: 100,
+            loyalty: 100,
+            infamy: 0,
+        },
+        time: 0,
+        active_dialogue: "Lin".to_string(),
+        in_dialogue: false,
+        progress: HashMap::new(),
+        character_stats: get_all_character_stats().unwrap(),
+        dev_mode: false,
+        day_of_the_week: 0,
+        phone_background: "Lin".to_string(),
+    };
+    default_player
+}

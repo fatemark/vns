@@ -1,0 +1,824 @@
+use ggez::{graphics, Context, GameResult};
+use ggez::event::{self, MouseButton};
+use ggez::graphics::{Image, DrawParam, FontData};
+use ggez::input::mouse;
+use ggez::input::keyboard::KeyInput;
+use ggez::graphics::Drawable;
+use serde::{Serialize, Deserialize};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::any::Any;
+
+
+use crate::{GameState, MainState, ScaledDrawing, DialogueState, GameStateType, UIChange};
+
+
+use crate::player::{Player, PlayerStats};
+use crate::locations::{Location, get_location, write_gateways, write_character_position};
+use crate::helper::format_number;
+use crate::constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
+use crate::phone::{Phone, write_phone, get_phone};
+
+
+const STATS_FONT: &str = "MeowScript";
+const DEFAULT_STAT_TEXT_COLOR: graphics::Color = graphics::Color::new(0.0, 0.0, 0.0, 1.0);
+const MENU_HEIGHT: f32 = 80.0;
+const EXIT_BUTTON_WIDTH: f32 = 200.0;
+const EXIT_BUTTON_HEIGHT: f32 = 50.0;
+
+#[derive(Clone, Serialize, Deserialize)] 
+pub struct Character {
+    pub name: String,
+    pub position: Position,
+}
+
+
+
+#[derive(Clone, Serialize, Deserialize)] 
+ 
+pub struct Position {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+
+// Add these fields to WorldState
+pub struct WorldState {
+    player: Player,
+    current_location: Location,
+    pub is_hovering: bool,
+    dev_mode: bool,
+    should_transition_to_dialogue: bool,
+    should_reload_world: bool,
+    gateway_hover_images: Vec<(Image, bool)>, // (image, is_hovering)
+    selected_character: bool,
+    selected_gateway_index: Option<usize>,
+    is_hovering_gateway: bool,
+    hover_gateway_index: Option<usize>,
+    exit_hover: bool,
+    small_phone_hover: bool,
+    in_phone: bool,
+    phone: Phone,
+    phone_hover: bool,
+    phone_button_hover: Option<String>,
+    dev_mode_options: DevMode,
+}
+
+pub struct DevMode {
+    dev_phone_selected: bool,
+    dev_phone_button_selected: bool,
+    dev_phone_button_hover_name: Option<String>,
+    dev_small_phone_selected: bool,
+    dev_big_phone_selected: bool,
+    big_phone_button_hover_name: Option<String>,
+
+}
+pub struct WorldMenu {
+    pub player_stats: PlayerStats,
+    pub time: u8,
+    pub location: Location,
+}
+
+// Update the new function
+impl WorldState {
+    pub fn new(ctx: &mut Context, player: Player) -> GameResult<WorldState> {
+
+        let dev_mode = player.dev_mode;
+
+        let font_data = FontData::from_path(ctx, "/fonts/MeowScript-Regular.ttf")?;
+        ctx.gfx.add_font("MeowScript", font_data);
+
+
+
+
+        println!("Getting new location for {} in {}", player.location, player.building);  // Added more detailed logging
+
+        let location = get_location(&player);
+        
+        
+    
+        // Load gateway hover images
+        let gateway_hover_images = if let Some(gateways) = &location.gateways {
+            let mut images = Vec::new();
+            for gateway in gateways {
+                let hover_path = format!("/locations/{}/{}/gateways/{}.webp", 
+                    &player.building.to_lowercase(), 
+                    location.name.to_lowercase(), 
+                    gateway.leading_to_location);
+                images.push((Image::from_path(ctx, hover_path)?, false));
+            }
+            images
+        } else {
+            Vec::new()
+        };
+
+        let phone = get_phone();
+    
+        let dev_mode_options = DevMode {
+            dev_phone_selected: false,
+            dev_phone_button_selected: false,
+            dev_phone_button_hover_name: None,
+            dev_small_phone_selected: false,
+            dev_big_phone_selected: false,
+            big_phone_button_hover_name: None,
+        };
+
+        Ok(WorldState {
+            player,
+            current_location: location,
+            is_hovering: false,
+            dev_mode,
+            should_transition_to_dialogue: false,
+            should_reload_world: false,
+            gateway_hover_images,
+            selected_character: false,
+            selected_gateway_index: None,
+            is_hovering_gateway: false,
+            hover_gateway_index: None,
+            exit_hover: false,
+            small_phone_hover: false,
+            in_phone: false,
+            phone,
+            phone_hover: false,
+            phone_button_hover: None,
+            dev_mode_options,
+        })
+    }
+
+    // Add this helper method to handle character position updates
+    fn update_position(&mut self, dx: f32, dy: f32, width: f32, height: f32) {
+        if self.selected_character {
+            if let Some(character) = &mut self.current_location.character {
+                character.position.x += dx;
+                character.position.y += dy;
+                character.position.width += width;
+                character.position.height += height;
+            }
+        } else if let Some(gateway_index) = self.selected_gateway_index {
+            if let Some(gateways) = &mut self.current_location.gateways {
+                if let Some(gateway) = gateways.get_mut(gateway_index) {
+                    gateway.position.x += dx;
+                    gateway.position.y += dy;
+                    gateway.position.width += width;
+                    gateway.position.height += height;
+                }
+            }
+        } else if self.dev_mode_options.dev_small_phone_selected {
+            self.phone.small_phone_position.x += dx;
+            self.phone.small_phone_position.y += dy;
+            self.phone.small_phone_position.width += width;
+            self.phone.small_phone_position.height += height;
+        } else if let Some(button_name) = self.dev_mode_options.dev_phone_button_hover_name.as_ref() {
+            let button = self.phone.phone_buttons.get_mut(button_name).unwrap();
+            button.position.x += dx;
+            button.position.y += dy;
+            button.position.width += width;
+            button.position.height += height;
+        } else if self.dev_mode_options.dev_big_phone_selected {
+            self.phone.position.x += dx;
+            self.phone.position.y += dy;
+            self.phone.position.width += width;
+            self.phone.position.height += height;
+        } else if let Some(button_name) = self.dev_mode_options.big_phone_button_hover_name.as_ref() {
+            let button = self.phone.big_phone_buttons.get_mut(button_name).unwrap();
+            button.position.x += dx;
+            button.position.y += dy;
+            button.position.width += width;
+            button.position.height += height;
+        }
+    }
+
+    fn save_positions(&self) {
+        if let Some(character) = &self.current_location.character {
+            write_character_position(
+                &self.player.building,
+                &self.current_location.name,
+                &self.player.time,
+                &character.name,
+                &character.position
+            );
+            if let Some(gateways) = &self.current_location.gateways {
+                write_gateways(&self.player.building, &self.current_location.name, &gateways);
+            }
+            if self.dev_mode_options.dev_small_phone_selected {
+                write_phone(&self.phone);
+            }
+            if let Some(button_name) = self.dev_mode_options.dev_phone_button_hover_name.as_ref() {
+                write_phone(&self.phone);
+            }
+            if let Some(button_name) = self.dev_mode_options.big_phone_button_hover_name.as_ref() {
+                write_phone(&self.phone);
+            }
+            if self.dev_mode_options.dev_big_phone_selected {
+                write_phone(&self.phone);
+            }
+        }
+    }
+
+}
+
+impl GameState for WorldState {
+    fn update(&mut self, ctx: &mut Context) -> GameResult {
+        let window_size = ctx.gfx.window().inner_size();
+        let window_width = window_size.width as f32;
+        let window_height = window_size.height as f32;
+        let (viewport_width, viewport_height, offset_x, offset_y) = 
+        self.get_scaled_dimensions(window_width, window_height);
+        let mouse_pos = &ctx.mouse.position();
+
+        let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
+        let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
+        let adjusted_mouse_x = (mouse_pos.x - offset_x) / scale_x;
+        let adjusted_mouse_y = (mouse_pos.y - offset_y) / scale_y;
+        // Check if mouse is hovering over character position with scaling
+
+
+
+        // Add keyboard movement in dev mode
+        if self.dev_mode {
+            use ggez::input::keyboard::KeyCode;
+            const MOVE_SPEED: f32 = 1.0;
+            
+            if ctx.keyboard.is_key_pressed(KeyCode::Left) {
+                self.update_position(-MOVE_SPEED, 0.0, 0.0, 0.0);
+            }
+            if ctx.keyboard.is_key_pressed(KeyCode::Right) {
+                self.update_position(MOVE_SPEED, 0.0, 0.0, 0.0);
+            }
+            if ctx.keyboard.is_key_pressed(KeyCode::Up) {
+                self.update_position(0.0, -MOVE_SPEED, 0.0, 0.0);
+            }
+            if ctx.keyboard.is_key_pressed(KeyCode::Down) {
+                self.update_position(0.0, MOVE_SPEED, 0.0, 0.0);
+            }
+            if ctx.keyboard.is_key_pressed(KeyCode::W) {
+                self.update_position(0.0, 0.0, 0.0, MOVE_SPEED);
+            }
+            if ctx.keyboard.is_key_pressed(KeyCode::S) && !ctx.keyboard.is_key_pressed(KeyCode::LControl) && !ctx.keyboard.is_key_pressed(KeyCode::RControl) {
+                self.update_position(0.0, 0.0, 0.0, -MOVE_SPEED);
+            }
+            if ctx.keyboard.is_key_pressed(KeyCode::A) {
+                self.update_position(-MOVE_SPEED, 0.0, -MOVE_SPEED, 0.0);
+            }
+            if ctx.keyboard.is_key_pressed(KeyCode::D) {
+                self.update_position(MOVE_SPEED, 0.0, MOVE_SPEED, 0.0);
+            }
+
+            if ctx.keyboard.is_key_pressed(KeyCode::S) && (
+                ctx.keyboard.is_key_pressed(KeyCode::LControl) || 
+                ctx.keyboard.is_key_pressed(KeyCode::RControl)
+            ) {
+                self.save_positions();
+         }
+        }
+
+        // Check gateway hovers
+        if let Some(gateways) = &self.current_location.gateways {
+            let mouse_pos = &ctx.mouse.position();
+            
+
+
+            let adjusted_mouse_x = (mouse_pos.x - offset_x) / scale_x;
+            let adjusted_mouse_y = (mouse_pos.y - offset_y) / scale_y;
+
+            // Reset hover states
+            self.is_hovering_gateway = false;
+            self.hover_gateway_index = None;
+
+            // Update hover state for each gateway
+            for (i, gateway) in gateways.iter().enumerate() {
+                let pos = &gateway.position;
+                let is_hovering = adjusted_mouse_x >= pos.x 
+                    && adjusted_mouse_x <= pos.x + pos.width
+                    && adjusted_mouse_y >= pos.y 
+                    && adjusted_mouse_y <= pos.y + pos.height;
+                
+                self.gateway_hover_images[i].1 = is_hovering;
+                
+                if is_hovering {
+                    self.is_hovering_gateway = true;
+                    self.hover_gateway_index = Some(i);
+                }
+            }
+        }
+
+
+        let mouse_pos = ctx.mouse.position();
+
+        // handle exit button hover
+        if self.current_location.exit {
+            let exit_button_rect = graphics::Rect::new(
+                offset_x + (viewport_width - EXIT_BUTTON_WIDTH) / 2.0,
+                offset_y + viewport_height - MENU_HEIGHT + 20.0,
+                EXIT_BUTTON_WIDTH,
+                EXIT_BUTTON_HEIGHT
+            );
+            self.exit_hover = exit_button_rect.contains([mouse_pos.x, mouse_pos.y]);
+        }
+
+
+        let pos = &self.phone.small_phone_position;
+        let small_phone_rect = graphics::Rect::new(
+                    offset_x + pos.x * scale_x,
+                    offset_y + pos.y * scale_y,
+                    pos.width * scale_x,
+                    pos.height * scale_y
+        );
+
+        self.small_phone_hover = small_phone_rect.contains([mouse_pos.x, mouse_pos.y]);
+    
+
+
+
+        Ok(())
+    }
+
+    fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
+        
+        let window_size = ctx.gfx.window().inner_size();
+        let window_width = window_size.width as f32;
+        let window_height = window_size.height as f32;
+        
+        // Calculate viewport dimensions and offsets
+        let (viewport_width, viewport_height, offset_x, offset_y) = 
+            self.get_scaled_dimensions(window_width, window_height);
+        
+        // Draw background scaled to viewport // TODO: fix this
+        let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
+        let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
+        
+
+
+
+        // Draw gateway hover images
+        if let Some(gateways) = &self.current_location.gateways {
+            for (i, (hover_image, is_hovering)) in self.gateway_hover_images.iter().enumerate() {
+                canvas.draw(hover_image, DrawParam::default()
+                    .scale([scale_x, scale_y])
+                    .dest([offset_x, offset_y])
+                    .color([1.0, 1.0, 1.0, if *is_hovering { 1.0 } else { 0.0 }]));
+                
+                // Add debug visualization for gateways
+                if self.dev_mode {
+                    let pos = &gateways[i].position;
+                    let rect = graphics::Mesh::new_rectangle(
+                        ctx,
+                        graphics::DrawMode::fill(),
+                        graphics::Rect::new(
+                            offset_x + pos.x * scale_x,
+                            offset_y + pos.y * scale_y,
+                            pos.width * scale_x,
+                            pos.height * scale_y
+                        ),
+                        graphics::Color::new(0.0, 1.0, 0.0, 0.5), // Green tint for gateways
+                    )?;
+                    canvas.draw(&rect, DrawParam::default());
+                }
+            }
+        }
+
+        // Add debug visualization before canvas.finish
+        if self.dev_mode {
+            if let Some(character) = &self.current_location.character {
+                let pos = &character.position;
+                let color = if self.selected_character {
+                    graphics::Color::new(1.0, 0.0, 0.0, 0.5) // Red when selected
+                } else {
+                    graphics::Color::new(1.0, 1.0, 1.0, 0.5) // White when not selected
+                };
+                let rect = graphics::Mesh::new_rectangle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    graphics::Rect::new(
+                        offset_x + pos.x * scale_x,
+                        offset_y + pos.y * scale_y,
+                        pos.width * scale_x,
+                        pos.height * scale_y
+                    ),
+                    color,
+                )?;
+                canvas.draw(&rect, DrawParam::default());
+            }
+
+            // Gateway debug visualization
+            if let Some(gateways) = &self.current_location.gateways {
+                for (i, gateway) in gateways.iter().enumerate() {
+                    let pos = &gateway.position;
+                    let color = if Some(i) == self.selected_gateway_index {
+                        graphics::Color::new(1.0, 0.0, 0.0, 0.5) // Red when selected
+                    } else {
+                        graphics::Color::new(0.0, 1.0, 0.0, 0.5) // Green when not selected
+                    };
+                    let rect = graphics::Mesh::new_rectangle(
+                        ctx,
+                        graphics::DrawMode::fill(),
+                        graphics::Rect::new(
+                            offset_x + pos.x * scale_x,
+                            offset_y + pos.y * scale_y,
+                            pos.width * scale_x,
+                            pos.height * scale_y
+                        ),
+                        color,
+                    )?;
+                    canvas.draw(&rect, DrawParam::default());
+                }
+            }
+        }
+
+
+
+
+        
+        // Draw exit button if location has exit enabled
+        if self.current_location.exit {
+
+
+            // Draw black outline with thicker stroke
+            let exit_button_outline = graphics::Mesh::new_rectangle(
+                ctx,
+                graphics::DrawMode::stroke(4.0), // Increased from 2.0
+                graphics::Rect::new(
+                    offset_x + (viewport_width - EXIT_BUTTON_WIDTH) / 2.0,
+                    offset_y + viewport_height - MENU_HEIGHT + 20.0,
+                    EXIT_BUTTON_WIDTH,
+                    EXIT_BUTTON_HEIGHT
+                ),
+                graphics::Color::BLACK,
+            )?;
+            canvas.draw(&exit_button_outline, DrawParam::default());
+
+            // Draw red background
+            let exit_button = graphics::Mesh::new_rectangle(
+                ctx,
+                graphics::DrawMode::fill(),
+                graphics::Rect::new(
+                    offset_x + (viewport_width - EXIT_BUTTON_WIDTH) / 2.0,
+                    offset_y + viewport_height - MENU_HEIGHT + 20.0,
+                    EXIT_BUTTON_WIDTH,
+                    EXIT_BUTTON_HEIGHT
+                ),
+                if self.exit_hover {
+                    graphics::Color::new(1.0, 0.2, 0.2, 1.0)
+                } else {
+                    graphics::Color::new(0.8, 0.0, 0.0, 1.0)
+                },
+            )?;
+            canvas.draw(&exit_button, DrawParam::default());
+
+            let exit_text = graphics::Text::new(graphics::TextFragment::new("Exit").scale(30.0)); // Increased font size
+            let text_dims = exit_text.measure(ctx)?;
+            canvas.draw(
+                &exit_text,
+                DrawParam::default()
+                    .color(graphics::Color::WHITE)
+                    .dest([
+                        offset_x + viewport_width/2.0 - (text_dims.x / 2.0),
+                        offset_y + viewport_height - MENU_HEIGHT + 30.0 // Adjusted y position for larger text
+                    ])
+            );
+        }
+
+
+        // stats menu
+
+        // draw player stats with padding from top-left corner
+        let mut padding_x = 250.0; // pixels of padding from edges
+        let mut padding_y = 95.0; // pixels of padding from edges
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.money);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+
+        padding_x += 325.0;
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.fame);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+ 
+        padding_x += 320.0;
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.energy);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(if self.player.player_stats.energy <= 10 { graphics::Color::new(1.0, 0.0, 0.0, 1.0) } else { DEFAULT_STAT_TEXT_COLOR }).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+ 
+        padding_x += 280.0;
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.loyalty);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+ 
+
+        padding_x = 250.0;
+        padding_y = 200.0;
+
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.strength);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+
+        padding_x += 325.0;
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.intelligence);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+ 
+        padding_x += 320.0;
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.health);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(if self.player.player_stats.health <= 10 { graphics::Color::new(1.0, 0.0, 0.0, 1.0) } else { DEFAULT_STAT_TEXT_COLOR }).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+ 
+        padding_x += 280.0;
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.infamy);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+ 
+
+
+
+
+
+        // Add debug visualization for phone
+        if self.dev_mode {
+            let pos = &self.phone.small_phone_position; // small phone icon
+            let rect = graphics::Mesh::new_rectangle(
+                ctx,
+                graphics::DrawMode::fill(),
+                graphics::Rect::new(
+                    offset_x + pos.x * scale_x,
+                    offset_y + pos.y * scale_y,
+                    pos.width * scale_x,
+                    pos.height * scale_y
+                ),
+                graphics::Color::new(1.0, 1.0, 0.0, 0.5), // Green tint for small phone
+            )?;
+            canvas.draw(&rect, DrawParam::default());
+
+            let pos = &self.phone.position; // big phone icon
+            let rect = graphics::Mesh::new_rectangle(
+                ctx,
+                graphics::DrawMode::fill(),
+                graphics::Rect::new(
+                    offset_x + pos.x * scale_x,
+                    offset_y + pos.y * scale_y,
+                    pos.width * scale_x,
+                    pos.height * scale_y
+                ),
+                graphics::Color::new(1.0, 1.0, 0.0, 0.5), // Green tint for small phone
+            )?;
+            canvas.draw(&rect, DrawParam::default());
+
+            // small phone buttons
+            for (i, button) in self.phone.phone_buttons.iter() {
+                let pos = &button.position;
+                let rect = graphics::Mesh::new_rectangle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    graphics::Rect::new(
+                        offset_x + pos.x * scale_x,
+                        offset_y + pos.y * scale_y,
+                        pos.width * scale_x,
+                        pos.height * scale_y
+                    ),
+                    graphics::Color::new(1.0, 1.0, 1.0, 1.0), // tint for buttons
+                )?;
+                canvas.draw(&rect, DrawParam::default());
+            }
+
+
+            // big phone buttons
+            for (i, button) in self.phone.big_phone_buttons.iter() {
+                let pos = &button.position;
+                let rect = graphics::Mesh::new_rectangle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    graphics::Rect::new(
+                        offset_x + pos.x * scale_x,
+                        offset_y + pos.y * scale_y,
+                        pos.width * scale_x,
+                        pos.height * scale_y
+                    ),
+                    graphics::Color::new(1.0, 1.0, 1.0, 1.0), // tint for buttons
+                )?;
+                canvas.draw(&rect, DrawParam::default());
+            }
+
+            // Draw button name text if a button is selected
+            if let Some(button_name) = &self.dev_mode_options.dev_phone_button_hover_name {
+                let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+                let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+                let stats_text = graphics::Text::new(graphics::TextFragment::new(button_name).scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
+                canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+         
+            }
+
+            // Draw button name text if a big button is selected
+            if let Some(button_name) = &self.dev_mode_options.big_phone_button_hover_name {
+                let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+                let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+                let stats_text = graphics::Text::new(graphics::TextFragment::new(button_name).scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
+                canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+            
+            }
+
+
+
+        }
+
+
+        Ok(())
+    }
+
+    fn mouse_button_down_event(
+        &mut self,
+        ctx: &mut Context,
+        button: MouseButton,
+        x: f32,
+        y: f32
+    ) -> GameResult {
+
+
+        
+        if self.dev_mode && button == MouseButton::Left {
+            let window_size = ctx.gfx.window().inner_size();
+            let (viewport_width, viewport_height, offset_x, offset_y) = 
+                self.get_scaled_dimensions(window_size.width as f32, window_size.height as f32);
+            
+            // TODO: fix this
+            let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
+            let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
+
+            let adjusted_mouse_x = (x - offset_x) / scale_x;
+            let adjusted_mouse_y = (y - offset_y) / scale_y;
+
+            // Check for character selection
+            if let Some(character) = &self.current_location.character {
+                let pos = &character.position;
+                if adjusted_mouse_x >= pos.x 
+                    && adjusted_mouse_x <= pos.x + pos.width
+                    && adjusted_mouse_y >= pos.y 
+                    && adjusted_mouse_y <= pos.y + pos.height {
+                    self.selected_character = true;
+                    self.selected_gateway_index = None;
+                    return Ok(());
+                }
+            }
+
+            // Check for gateway selection
+            if let Some(gateways) = &self.current_location.gateways {
+                for (i, gateway) in gateways.iter().enumerate() {
+                    let pos = &gateway.position;
+                    if adjusted_mouse_x >= pos.x 
+                        && adjusted_mouse_x <= pos.x + pos.width
+                        && adjusted_mouse_y >= pos.y 
+                        && adjusted_mouse_y <= pos.y + pos.height {
+                        self.selected_gateway_index = Some(i);
+                        self.selected_character = false;
+                        return Ok(());
+                    }
+                }
+            }
+
+            // Check for phone button selection
+            for (button_type, button) in &self.phone.big_phone_buttons {
+                let pos = &button.position;
+                if adjusted_mouse_x >= pos.x 
+                    && adjusted_mouse_x <= pos.x + pos.width
+                    && adjusted_mouse_y >= pos.y 
+                    && adjusted_mouse_y <= pos.y + pos.height {
+                    self.dev_mode_options.big_phone_button_hover_name = Some(button_type.clone());
+                    return Ok(());
+                }
+            }
+
+            // Check for phone button selection
+            for (button_type, button) in &self.phone.phone_buttons {
+                let pos = &button.position;
+                if adjusted_mouse_x >= pos.x 
+                    && adjusted_mouse_x <= pos.x + pos.width
+                    && adjusted_mouse_y >= pos.y 
+                    && adjusted_mouse_y <= pos.y + pos.height {
+                    self.dev_mode_options.dev_phone_button_hover_name = Some(button_type.clone());
+                    return Ok(());
+                }
+            }
+
+            // Check for phone selection
+            let pos = &self.phone.small_phone_position;
+            if adjusted_mouse_x >= pos.x 
+                && adjusted_mouse_x <= pos.x + pos.width
+                && adjusted_mouse_y >= pos.y 
+                && adjusted_mouse_y <= pos.y + pos.height {
+                self.dev_mode_options.dev_small_phone_selected = true;
+                return Ok(());
+                }
+
+                // Check for phone selection
+                let pos = &self.phone.position;
+                if adjusted_mouse_x >= pos.x 
+                    && adjusted_mouse_x <= pos.x + pos.width
+                    && adjusted_mouse_y >= pos.y 
+                    && adjusted_mouse_y <= pos.y + pos.height {
+                    self.dev_mode_options.dev_big_phone_selected = true;
+                    return Ok(());
+                    }
+
+
+
+            // Clicking outside any hitbox deselects everything
+            self.dev_mode_options.dev_big_phone_selected = false;
+            self.selected_character = false;
+            self.selected_gateway_index = None;
+            self.dev_mode_options.dev_small_phone_selected = false;
+            self.dev_mode_options.dev_phone_button_hover_name = None;
+        }
+
+        // Handle existing character hover click
+        if button == MouseButton::Left && self.is_hovering {
+           self.player.active_dialogue = self.current_location.character.as_ref().unwrap().name.clone();
+           self.should_transition_to_dialogue = true;
+           return Ok(());
+        }
+
+        // handle gateway hover click
+        if button == MouseButton::Left && self.is_hovering_gateway {
+            if let Some(gateways) = &self.current_location.gateways {
+                if let Some(hover_gateway_index) = self.hover_gateway_index {
+                    self.player.location = gateways[hover_gateway_index].leading_to_location.clone();
+                    self.should_reload_world = true;
+                }
+            }
+            return Ok(());
+        }
+
+        // Handle exit button click
+        if button == MouseButton::Left && self.current_location.exit && self.exit_hover {
+            if self.in_phone {
+                self.in_phone = false;
+            } else {
+                self.player.location = self.current_location.exit_location.clone();
+                self.should_reload_world = true;
+            }
+            return Ok(());
+        }
+
+        // handle small phone click
+        if button == MouseButton::Left && self.small_phone_hover {
+            self.in_phone = true;
+            return Ok(());
+        }
+
+
+
+        // check clicks inside big phone
+        // self.in_phone = false;
+
+
+        Ok(())
+    }
+
+    fn next_state(&self) -> Option<GameStateType> {
+        if self.should_transition_to_dialogue {
+            Some(GameStateType::Dialogue)
+        } else if self.should_reload_world {
+            Some(GameStateType::World)
+        } else {
+            None
+        }
+    }
+
+    fn key_down_event(&mut self, _ctx: &mut Context, _input: KeyInput, _repeated: bool) -> GameResult {
+        Ok(())
+    }
+
+    fn text_input_event(&mut self, _ctx: &mut Context, _character: char) -> GameResult {
+        Ok(())
+    }
+
+    fn get_player(&self) -> Player {
+        self.player.clone()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn request_ui_change(&self) -> Option<UIChange> {
+        Some(UIChange {
+            in_phone: Some(self.in_phone),
+            small_phone_hover: Some(self.small_phone_hover),
+        })
+    }
+}

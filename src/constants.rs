@@ -1,0 +1,2 @@
+pub const BACKGROUND_WIDTH: f32 = 4000.0;
+pub const BACKGROUND_HEIGHT: f32 = 2250.0;
