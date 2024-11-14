@@ -37,3 +37,19 @@ pub fn format_number(number: i64) -> String {
         }
     }
 }
+
+
+pub fn format_bank_balance(balance: i64) -> String {
+    let mut formatted = balance.to_string();
+    let mut result = String::new();
+    let len = formatted.len();
+    
+    for (i, c) in formatted.chars().enumerate() {
+        result.push(c);
+        if i < len - 1 && (len - i - 1) % 3 == 0 {
+            result.push('.');
+        }
+    }
+    
+    format!("${}", result)
+}

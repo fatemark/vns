@@ -7,7 +7,8 @@ pub const DEFAULT_POSITION: Location = Location {
     height: 100.0 
 };
 
-
+const PHONE_BOOK_OFFSET_X: f32 = 300.0;
+const PHONE_BOOK_OFFSET_Y: f32 = 100.0;
 
 #[derive(Clone, Serialize, Deserialize)] 
  
@@ -18,6 +19,12 @@ pub struct Location {
     pub height: f32,
 }
 
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PhonePhysicalButtons {
+    pub home_button: Location,
+    pub back_button: Location,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Phone {
@@ -41,7 +48,7 @@ pub fn default_phone() -> Phone {
     phone_buttons.insert("bank".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "bank".to_string() });
     phone_buttons.insert("messages".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "messages".to_string() });
     phone_buttons.insert("calling".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "calling".to_string() });
-    phone_buttons.insert("gallary".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "gallary".to_string() });
+    phone_buttons.insert("gallery".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "gallery".to_string() });
     phone_buttons.insert("save".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "save".to_string() });
     phone_buttons.insert("date_app".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "date_app".to_string() });
     
@@ -51,7 +58,7 @@ pub fn default_phone() -> Phone {
     big_phone_buttons.insert("bank".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "bank".to_string() });
     big_phone_buttons.insert("messages".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "messages".to_string() });
     big_phone_buttons.insert("calling".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "calling".to_string() });
-    big_phone_buttons.insert("gallary".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "gallary".to_string() });
+    big_phone_buttons.insert("gallery".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "gallery".to_string() });
     big_phone_buttons.insert("save".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "save".to_string() });
     big_phone_buttons.insert("date_app".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "date_app".to_string() });
     
@@ -138,4 +145,47 @@ pub fn write_phone(phone: &Phone) {
     if let Ok(json) = serde_json::to_string_pretty(&phone) {
         let _ = std::fs::write(path, json);
     }
+}
+
+
+
+pub fn get_default_phone_physical_buttons() -> PhonePhysicalButtons {
+    PhonePhysicalButtons {
+        home_button: DEFAULT_POSITION,
+        back_button: DEFAULT_POSITION,
+    }
+}
+
+
+pub fn write_phone_physical_buttons(phone_physical_buttons: &PhonePhysicalButtons) {
+    let path = "resources/phone_ui/phone_physical_buttons_config.json";
+    let _ = std::fs::write(path, serde_json::to_string_pretty(phone_physical_buttons).unwrap());
+}
+
+pub fn get_phone_physical_buttons() -> PhonePhysicalButtons {
+    let path = "resources/phone_ui/phone_physical_buttons_config.json";
+    match std::fs::read_to_string(path) {
+        Ok(content) => serde_json::from_str(&content).unwrap(),
+        Err(_) => get_default_phone_physical_buttons(),
+    }
+}
+
+pub fn get_phone_book_offsets() -> (f32, f32) {
+    (PHONE_BOOK_OFFSET_X, PHONE_BOOK_OFFSET_Y)
+}
+
+
+pub fn get_phone_book_offsets_from_config() -> (f32, f32) {
+    let path = "resources/phone_ui/phone_book_offsets_config.json";
+    match std::fs::read_to_string(path) {
+        Ok(content) => serde_json::from_str(&content).unwrap(),
+        Err(_) => create_phone_book_offsets_config(),
+    }
+}
+
+pub fn create_phone_book_offsets_config() -> (f32, f32) {
+    let (phone_book_offset_x, phone_book_offset_y) = get_phone_book_offsets();
+    let path = "resources/phone_ui/phone_book_offsets_config.json";
+    let _ = std::fs::write(path, serde_json::to_string_pretty(&(phone_book_offset_x, phone_book_offset_y)).unwrap());
+    (phone_book_offset_x, phone_book_offset_y)
 }

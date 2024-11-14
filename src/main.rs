@@ -27,11 +27,12 @@ use player::Player;
 use world::WorldState;
 use dialogue::DialogueState;
 use locations::get_location;
-
+use phone::{get_phone_book_offsets_from_config, get_phone_book_offsets};
 enum GameStateType {
     Dialogue,
     World,
 }
+
 
 trait GameState: ScaledDrawing {
     fn update(&mut self, ctx: &mut Context) -> GameResult;
@@ -56,6 +57,8 @@ trait GameState: ScaledDrawing {
 pub struct UIChange {
     pub in_phone: Option<bool>,
     pub small_phone_hover: Option<bool>,
+    pub phone_button_hover: Option<String>,
+    pub in_app: Option<String>,
 }
 
 pub trait ScaledDrawing {
@@ -97,7 +100,31 @@ struct MainState {
     in_phone: bool,
     big_phone_homepage: Image,
     small_phone_hover: bool,
+    phone_button_hover_images: HashMap<String, Image>,
+    hovering_button: bool,
+    hovering_button_type: Option<String>,
+    in_app: Option<String>,
+    phone_quick_save: Image,
+    phone_calling_home: Image,
+    phone_bank: Image,
+    phone_dating_home: Image,
+    phone_dating_buy: Image,
+    phone_gallery_home: Image,
+    phone_messages_full_message: Image,
+    phone_messages_home: Image,
+    phone_messages_read_message: Image,
+    phone_book_images: Vec<PhoneBookImage>,
+    phone_book_hover: Option<String>,
 }
+
+struct PhoneBookImage {
+    image: Image,
+    name: String,
+    col_x: f32,
+    row_y: f32,
+}
+
+
 
 impl MainState {
     fn new(ctx: &mut Context, player: Player) -> GameResult<MainState> {
@@ -107,6 +134,14 @@ impl MainState {
         let stats_menu_small_phone_hover = Image::from_path(ctx, format!("/phone_ui/{}/stats_ui_phone_light.png", player.phone_background.to_lowercase()))?;
         let big_phone_homepage = Image::from_path(ctx, format!("/phone_ui/{}/big.png", player.phone_background.to_lowercase()))?;
         
+        let mut phone_button_hover_images = HashMap::new();
+        let phone = phone::get_phone();
+        for (button_type, button) in &phone.phone_buttons {
+            let hover_path = format!("/phone_ui/{}/{}_hover.png", player.phone_background.to_lowercase(), button_type);
+            phone_button_hover_images.insert(button_type.clone(), Image::from_path(ctx, hover_path)?);
+        }
+
+
         let in_dialogue = player.in_dialogue;
 
         // Load background and hover images
@@ -132,6 +167,44 @@ impl MainState {
             (Image::from_path(ctx, &bg_path)?, None)
         };
 
+
+
+
+        // save game
+        let phone_quick_save: Image = Image::from_path(ctx, format!("/phone_ui/quick_save.png"))?;
+        // calling
+        let phone_calling_home: Image = Image::from_path(ctx, format!("/phone_ui/calling/home.png"))?;
+    
+        let mut phone_book_images = Vec::new();
+        for (i, name) in player.phone_state.phone_book.iter().enumerate() {
+            let image = Image::from_path(ctx, format!("/phone_ui/calling/icons/{}.png", name))?;
+            
+            let row = i / 2;
+            let col = i % 2;
+            
+            let col_x = col as f32;
+            let row_y = row as f32;
+                        
+            phone_book_images.push(PhoneBookImage {
+                image,
+                name: name.clone(),
+                col_x,
+                row_y,
+            });
+        }
+    
+        // bank app
+        let phone_bank: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/bank.png", &player.phone_background.to_lowercase()))?;
+        // dating app
+        let phone_dating_home: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/date_app/home.png", &player.phone_background.to_lowercase()))?;
+        let phone_dating_buy: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/date_app/buy.png", &player.phone_background.to_lowercase()))?;
+        // gallery app
+        let phone_gallery_home: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/gallery/home.png", &player.phone_background.to_lowercase()))?;
+        let phone_messages_full_message: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/messages/full_message.png", &player.phone_background.to_lowercase()))?;
+        let phone_messages_home: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/messages/home.png", &player.phone_background.to_lowercase()))?;
+        let phone_messages_read_message: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/messages/read_message.png", &player.phone_background.to_lowercase()))?;
+
+        
         if player.in_dialogue {
             Ok(MainState {
                 current_state: Box::new(DialogueState::new(ctx, player.clone())?),
@@ -143,7 +216,22 @@ impl MainState {
                 in_phone: false,
                 small_phone_hover: false,
                 stats_menu_small_phone_hover,
-                big_phone_homepage
+                big_phone_homepage,
+                phone_button_hover_images,
+                hovering_button: false,
+                hovering_button_type: None,
+                in_app: None,
+                phone_quick_save,
+                phone_calling_home,
+                phone_bank,
+                phone_dating_home,
+                phone_dating_buy,
+                phone_gallery_home,
+                phone_messages_full_message,
+                phone_messages_home,
+                phone_messages_read_message,
+                phone_book_images,
+                phone_book_hover: None,
             })
         } else {
             Ok(MainState {
@@ -156,7 +244,22 @@ impl MainState {
                 in_phone: false,
                 small_phone_hover: false,
                 stats_menu_small_phone_hover,
-                big_phone_homepage
+                big_phone_homepage,
+                phone_button_hover_images,
+                hovering_button: false,
+                hovering_button_type: None,
+                in_app: None,
+                phone_quick_save,
+                phone_calling_home,
+                phone_bank,
+                phone_dating_home,
+                phone_dating_buy,
+                phone_gallery_home,
+                phone_messages_full_message,
+                phone_messages_home,
+                phone_messages_read_message,
+                phone_book_images,
+                phone_book_hover: None,
             })
         }
     }
@@ -237,13 +340,12 @@ impl MainState {
                 .color([1.0, 1.0, 1.0, if is_hovering { 1.0 } else { 0.0 }]));
         }
 
-        println!("small phone hover main: {}", self.small_phone_hover);
 
         // Draw stats menu
         canvas.draw(&self.stats_menu, DrawParam::default()
             .scale([scale_x, scale_y])
             .dest([offset_x, offset_y])
-            .color([1.0, 1.0, 1.0, if self.in_dialogue || self.in_phone || self.small_phone_hover { 0.0 } else { 1.0 }]));
+            .color([1.0, 1.0, 1.0, if self.in_dialogue || self.in_phone || self.small_phone_hover || self.hovering_button { 0.0 } else { 1.0 }]));
     
 
         canvas.draw(&self.stats_menu_small_phone_hover, DrawParam::default()
@@ -254,7 +356,57 @@ impl MainState {
         canvas.draw(&self.big_phone_homepage, DrawParam::default()
             .scale([scale_x, scale_y])
             .dest([offset_x, offset_y])
-            .color([1.0, 1.0, 1.0, if self.in_phone { 1.0 } else { 0.0 }]));
+            .color([1.0, 1.0, 1.0, if self.in_phone && !self.hovering_button { 1.0 } else { 0.0 }]));
+
+            if self.hovering_button && self.hovering_button_type.is_some() {
+                let hover_image = self.phone_button_hover_images.get(self.hovering_button_type.as_ref().unwrap());
+                if let Some(image) = hover_image {
+                    canvas.draw(image, DrawParam::default()
+                        .scale([scale_x, scale_y])
+                        .dest([offset_x, offset_y])
+                        .color([1.0, 1.0, 1.0, 1.0]));
+                }
+            }
+
+
+
+        // handle drawing for in_app home screen
+        if let Some(in_app) = &self.in_app {
+
+            let image: Option<&Image> = match in_app.as_str() {
+                "bank" => Some(&self.phone_bank),
+                "date_app" => Some(&self.phone_dating_home),
+                "gallery" => Some(&self.phone_gallery_home),
+                "messages" => Some(&self.phone_messages_home),
+                "calling" => Some(&self.phone_calling_home),
+                _ => None,
+            };
+
+            if let Some(image) = image {
+                canvas.draw(image, DrawParam::default()
+                    .scale([scale_x, scale_y])
+                    .dest([offset_x, offset_y])
+                    .color([1.0, 1.0, 1.0, 1.0]));
+            }
+
+
+            if in_app == "calling" {
+                let (phone_book_offset_x, phone_book_offset_y) = get_phone_book_offsets_from_config();
+                for phone_book_image in &self.phone_book_images {
+                    let scaled_offset_x = phone_book_image.col_x * phone_book_offset_x * scale_x;
+                    let scaled_offset_y = phone_book_image.row_y * phone_book_offset_y * scale_y;
+        
+                    canvas.draw(
+                        &phone_book_image.image,
+                        DrawParam::default()
+                            .scale([scale_x, scale_y])
+                            .dest([offset_x + scaled_offset_x, offset_y + scaled_offset_y]),
+                    );
+                }
+            }
+
+
+        }
 
 
         Ok(())
@@ -271,18 +423,33 @@ impl EventHandler for MainState {
         if let Some(next_state) = self.current_state.next_state() {
             self.transition_state(ctx, next_state)?;
         }
-
+    
         // Check for UI change requests
         if let Some(ui_change) = self.current_state.request_ui_change() {
             if let Some(in_phone) = ui_change.in_phone {
-                // self.in_phone = in_phone;
-                self.in_phone = true;
+                self.in_phone = in_phone;
             }
-            if let Some(small_phone_hover) = ui_change.small_phone_hover {
-                self.small_phone_hover = small_phone_hover;
+            if let Some(ui_change) = ui_change.small_phone_hover {
+                self.small_phone_hover = ui_change;
             }
-        }
+            println!("ui change phone button hover: {:?}", ui_change.small_phone_hover);
+            println!("hovering button: {}", self.small_phone_hover);
+            // Reset hovering state before checking new hover
+            self.hovering_button = false;
+            self.hovering_button_type = None;
+            // Only set hover if there's a button being hovered
+            if let Some(phone_button_hover) = ui_change.phone_button_hover {
+                self.hovering_button = true;
+                self.hovering_button_type = Some(phone_button_hover);
+            }
+            if let Some(in_app) = ui_change.in_app {
+                self.in_app = Some(in_app);
+            } else {
+                self.in_app = None;
+            }
 
+        }
+    
         self.current_state.update(ctx)
     }
 
@@ -294,6 +461,7 @@ impl EventHandler for MainState {
         
         // Draw state-specific elements on top
         self.current_state.draw(ctx, &mut canvas)?;
+
         
         canvas.finish(ctx)?;
         Ok(())
@@ -343,9 +511,11 @@ pub fn main() -> GameResult {
     
     let args: Vec<String> = std::env::args().collect();
     let dev_mode = args.contains(&"--dev".to_string());
+    let app_dev_mode = args.contains(&"--app".to_string());
 
     let mut player = player::read_player_json("0");
     player.dev_mode = dev_mode;  // Set the dev_mode flag
+    player.app_dev_mode = app_dev_mode;
 
     let game = 1;
     if game == 1 {

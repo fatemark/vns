@@ -889,6 +889,8 @@ impl GameState for DialogueState {
         Some(UIChange {
             in_phone: Some(false),
             small_phone_hover: Some(false),
+            phone_button_hover: None,
+            in_app: None,
         })
     }
 }

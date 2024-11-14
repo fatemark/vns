@@ -16,9 +16,9 @@ use crate::{GameState, MainState, ScaledDrawing, DialogueState, GameStateType, U
 
 use crate::player::{Player, PlayerStats};
 use crate::locations::{Location, get_location, write_gateways, write_character_position};
-use crate::helper::format_number;
+use crate::helper::{format_number, format_bank_balance};
 use crate::constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
-use crate::phone::{Phone, write_phone, get_phone};
+use crate::phone::{Phone, write_phone, get_phone, get_phone_physical_buttons, write_phone_physical_buttons, PhonePhysicalButtons};
 
 
 const STATS_FONT: &str = "MeowScript";
@@ -65,9 +65,21 @@ pub struct WorldState {
     phone_hover: bool,
     phone_button_hover: Option<String>,
     dev_mode_options: DevMode,
+    in_app: Option<String>,
+    phone_physical_buttons_state: PhonePhysicalButtonsState,
+}
+
+pub struct PhonePhysicalButtonsState {
+    phone_physical_buttons: PhonePhysicalButtons,
+    phone_physical_home_button_hover: bool,
+    phone_physical_back_button_hover: bool,
+    phone_physical_home_button_clicked: bool,
+    phone_physical_back_button_clicked: bool,
 }
 
 pub struct DevMode {
+    home_button_select:bool,
+    back_button_select: bool,
     dev_phone_selected: bool,
     dev_phone_button_selected: bool,
     dev_phone_button_hover_name: Option<String>,
@@ -76,11 +88,7 @@ pub struct DevMode {
     big_phone_button_hover_name: Option<String>,
 
 }
-pub struct WorldMenu {
-    pub player_stats: PlayerStats,
-    pub time: u8,
-    pub location: Location,
-}
+
 
 // Update the new function
 impl WorldState {
@@ -118,12 +126,22 @@ impl WorldState {
         let phone = get_phone();
     
         let dev_mode_options = DevMode {
+            home_button_select: false,
+            back_button_select: false,
             dev_phone_selected: false,
             dev_phone_button_selected: false,
             dev_phone_button_hover_name: None,
             dev_small_phone_selected: false,
             dev_big_phone_selected: false,
             big_phone_button_hover_name: None,
+        };
+
+        let phone_physical_buttons_state = PhonePhysicalButtonsState {
+            phone_physical_buttons: get_phone_physical_buttons(),
+            phone_physical_home_button_hover: false,
+            phone_physical_back_button_hover: false,
+            phone_physical_home_button_clicked: false,
+            phone_physical_back_button_clicked: false,
         };
 
         Ok(WorldState {
@@ -145,83 +163,108 @@ impl WorldState {
             phone_hover: false,
             phone_button_hover: None,
             dev_mode_options,
+            in_app: None,
+            phone_physical_buttons_state,
         })
     }
 
     // Add this helper method to handle character position updates
     fn update_position(&mut self, dx: f32, dy: f32, width: f32, height: f32) {
-        if self.selected_character {
-            if let Some(character) = &mut self.current_location.character {
-                character.position.x += dx;
-                character.position.y += dy;
-                character.position.width += width;
-                character.position.height += height;
+        if self.dev_mode {
+            if self.selected_character {
+                if let Some(character) = &mut self.current_location.character {
+                    character.position.x += dx;
+                    character.position.y += dy;
+                    character.position.width += width;
+                    character.position.height += height;
+                }
+            } else if let Some(gateway_index) = self.selected_gateway_index {
+                if let Some(gateways) = &mut self.current_location.gateways {
+                    if let Some(gateway) = gateways.get_mut(gateway_index) {
+                        gateway.position.x += dx;
+                        gateway.position.y += dy;
+                        gateway.position.width += width;
+                        gateway.position.height += height;
+                    }
+                }
+            } else if self.dev_mode_options.dev_small_phone_selected {
+                self.phone.small_phone_position.x += dx;
+                self.phone.small_phone_position.y += dy;
+                self.phone.small_phone_position.width += width;
+                self.phone.small_phone_position.height += height;
+            } else if let Some(button_name) = self.dev_mode_options.dev_phone_button_hover_name.as_ref() {
+                let button = self.phone.phone_buttons.get_mut(button_name).unwrap();
+                button.position.x += dx;
+                button.position.y += dy;
+                button.position.width += width;
+                button.position.height += height;
+            } else if self.dev_mode_options.dev_big_phone_selected {
+                self.phone.position.x += dx;
+                self.phone.position.y += dy;
+                self.phone.position.width += width;
+                self.phone.position.height += height;
+            } else if let Some(button_name) = self.dev_mode_options.big_phone_button_hover_name.as_ref() {
+                let button = self.phone.big_phone_buttons.get_mut(button_name).unwrap();
+                button.position.x += dx;
+                button.position.y += dy;
+                button.position.width += width;
+                button.position.height += height;
+            } else if self.dev_mode_options.home_button_select {
+                self.phone_physical_buttons_state.phone_physical_buttons.home_button.x += dx;
+                self.phone_physical_buttons_state.phone_physical_buttons.home_button.y += dy;
+                self.phone_physical_buttons_state.phone_physical_buttons.home_button.width += width;
+                self.phone_physical_buttons_state.phone_physical_buttons.home_button.height += height;
+            } else if self.dev_mode_options.back_button_select {
+                self.phone_physical_buttons_state.phone_physical_buttons.back_button.x += dx;
+                self.phone_physical_buttons_state.phone_physical_buttons.back_button.y += dy;
+                self.phone_physical_buttons_state.phone_physical_buttons.back_button.width += width;
+                self.phone_physical_buttons_state.phone_physical_buttons.back_button.height += height;
             }
-        } else if let Some(gateway_index) = self.selected_gateway_index {
-            if let Some(gateways) = &mut self.current_location.gateways {
-                if let Some(gateway) = gateways.get_mut(gateway_index) {
-                    gateway.position.x += dx;
-                    gateway.position.y += dy;
-                    gateway.position.width += width;
-                    gateway.position.height += height;
+        }
+    }
+
+        fn save_positions(&self) {
+            if self.dev_mode {
+
+                if let Some(character) = &self.current_location.character {
+                    write_character_position(
+                        &self.player.building,
+                        &self.current_location.name,
+                        &self.player.time,
+                        &character.name,
+                        &character.position
+                    );
+                    if let Some(gateways) = &self.current_location.gateways {
+                        write_gateways(&self.player.building, &self.current_location.name, &gateways);
+                    }
+                    if self.dev_mode_options.dev_small_phone_selected {
+                        write_phone(&self.phone);
+                    }
+                    if let Some(button_name) = self.dev_mode_options.dev_phone_button_hover_name.as_ref() {
+                        write_phone(&self.phone);
+                    }
+                    if let Some(button_name) = self.dev_mode_options.big_phone_button_hover_name.as_ref() {
+                        write_phone(&self.phone);
+                    }
+                    if self.dev_mode_options.dev_big_phone_selected {
+                        write_phone(&self.phone);
+                    }
+                    if self.dev_mode_options.back_button_select {
+                        write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
+                    }
+                    if self.dev_mode_options.home_button_select {
+                        write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
+                    }
                 }
             }
-        } else if self.dev_mode_options.dev_small_phone_selected {
-            self.phone.small_phone_position.x += dx;
-            self.phone.small_phone_position.y += dy;
-            self.phone.small_phone_position.width += width;
-            self.phone.small_phone_position.height += height;
-        } else if let Some(button_name) = self.dev_mode_options.dev_phone_button_hover_name.as_ref() {
-            let button = self.phone.phone_buttons.get_mut(button_name).unwrap();
-            button.position.x += dx;
-            button.position.y += dy;
-            button.position.width += width;
-            button.position.height += height;
-        } else if self.dev_mode_options.dev_big_phone_selected {
-            self.phone.position.x += dx;
-            self.phone.position.y += dy;
-            self.phone.position.width += width;
-            self.phone.position.height += height;
-        } else if let Some(button_name) = self.dev_mode_options.big_phone_button_hover_name.as_ref() {
-            let button = self.phone.big_phone_buttons.get_mut(button_name).unwrap();
-            button.position.x += dx;
-            button.position.y += dy;
-            button.position.width += width;
-            button.position.height += height;
         }
-    }
+        
 
-    fn save_positions(&self) {
-        if let Some(character) = &self.current_location.character {
-            write_character_position(
-                &self.player.building,
-                &self.current_location.name,
-                &self.player.time,
-                &character.name,
-                &character.position
-            );
-            if let Some(gateways) = &self.current_location.gateways {
-                write_gateways(&self.player.building, &self.current_location.name, &gateways);
-            }
-            if self.dev_mode_options.dev_small_phone_selected {
-                write_phone(&self.phone);
-            }
-            if let Some(button_name) = self.dev_mode_options.dev_phone_button_hover_name.as_ref() {
-                write_phone(&self.phone);
-            }
-            if let Some(button_name) = self.dev_mode_options.big_phone_button_hover_name.as_ref() {
-                write_phone(&self.phone);
-            }
-            if self.dev_mode_options.dev_big_phone_selected {
-                write_phone(&self.phone);
-            }
-        }
     }
-
-}
 
 impl GameState for WorldState {
     fn update(&mut self, ctx: &mut Context) -> GameResult {
+        println!("Is hovering: {}", self.is_hovering);
         let window_size = ctx.gfx.window().inner_size();
         let window_width = window_size.width as f32;
         let window_height = window_size.height as f32;
@@ -275,32 +318,75 @@ impl GameState for WorldState {
          }
         }
 
-        // Check gateway hovers
-        if let Some(gateways) = &self.current_location.gateways {
-            let mouse_pos = &ctx.mouse.position();
-            
 
-
-            let adjusted_mouse_x = (mouse_pos.x - offset_x) / scale_x;
-            let adjusted_mouse_y = (mouse_pos.y - offset_y) / scale_y;
-
-            // Reset hover states
-            self.is_hovering_gateway = false;
-            self.hover_gateway_index = None;
-
-            // Update hover state for each gateway
-            for (i, gateway) in gateways.iter().enumerate() {
-                let pos = &gateway.position;
-                let is_hovering = adjusted_mouse_x >= pos.x 
+        self.phone_button_hover = None;
+        // Check for phone button selection
+        if self.in_phone {
+            for (button_type, button) in &self.phone.big_phone_buttons {
+                let pos = &button.position;
+                if adjusted_mouse_x >= pos.x 
                     && adjusted_mouse_x <= pos.x + pos.width
                     && adjusted_mouse_y >= pos.y 
-                    && adjusted_mouse_y <= pos.y + pos.height;
+                    && adjusted_mouse_y <= pos.y + pos.height {
+                    self.phone_button_hover = Some(button_type.clone());
+                }
+            }
+
+            let big_phone_pos = &self.phone.position;
+            if adjusted_mouse_x >= big_phone_pos.x 
+            && adjusted_mouse_x <= big_phone_pos.x + big_phone_pos.width
+            && adjusted_mouse_y >= big_phone_pos.y 
+            && adjusted_mouse_y <= big_phone_pos.y + big_phone_pos.height {
+                self.phone_hover = true;
+            } else {
+                self.phone_hover = false;
+            }
+        }
+
+
+        // Check if mouse is hovering over character position with scaling
+        if let Some(character) = &self.current_location.character {
+            let pos = &character.position;
+            if adjusted_mouse_x >= pos.x 
+                && adjusted_mouse_x <= pos.x + pos.width
+                && adjusted_mouse_y >= pos.y 
+                && adjusted_mouse_y <= pos.y + pos.height {
+                    self.is_hovering = true;
+                } else {
+                    self.is_hovering = false;
+                }
+        } else {
+            self.is_hovering = false;
+        }
+
+        // Check gateway hovers
+        if !self.in_phone {
+            if let Some(gateways) = &self.current_location.gateways {
+                let mouse_pos = &ctx.mouse.position();
                 
-                self.gateway_hover_images[i].1 = is_hovering;
-                
-                if is_hovering {
-                    self.is_hovering_gateway = true;
-                    self.hover_gateway_index = Some(i);
+
+
+                let adjusted_mouse_x = (mouse_pos.x - offset_x) / scale_x;
+                let adjusted_mouse_y = (mouse_pos.y - offset_y) / scale_y;
+
+                // Reset hover states
+                self.is_hovering_gateway = false;
+                self.hover_gateway_index = None;
+
+                // Update hover state for each gateway
+                for (i, gateway) in gateways.iter().enumerate() {
+                    let pos = &gateway.position;
+                    let is_hovering = adjusted_mouse_x >= pos.x 
+                        && adjusted_mouse_x <= pos.x + pos.width
+                        && adjusted_mouse_y >= pos.y 
+                        && adjusted_mouse_y <= pos.y + pos.height;
+                    
+                    self.gateway_hover_images[i].1 = is_hovering;
+                    
+                    if is_hovering {
+                        self.is_hovering_gateway = true;
+                        self.hover_gateway_index = Some(i);
+                    }
                 }
             }
         }
@@ -320,17 +406,19 @@ impl GameState for WorldState {
         }
 
 
-        let pos = &self.phone.small_phone_position;
-        let small_phone_rect = graphics::Rect::new(
-                    offset_x + pos.x * scale_x,
-                    offset_y + pos.y * scale_y,
-                    pos.width * scale_x,
-                    pos.height * scale_y
-        );
+        if !self.in_phone {
+            let pos = &self.phone.small_phone_position;
+            let small_phone_rect = graphics::Rect::new(
+                        offset_x + pos.x * scale_x,
+                        offset_y + pos.y * scale_y,
+                        pos.width * scale_x,
+                        pos.height * scale_y
+            );
 
-        self.small_phone_hover = small_phone_rect.contains([mouse_pos.x, mouse_pos.y]);
-    
-
+            self.small_phone_hover = small_phone_rect.contains([mouse_pos.x, mouse_pos.y]);
+        } else {
+            self.small_phone_hover = false;
+        }
 
 
         Ok(())
@@ -468,7 +556,7 @@ impl GameState for WorldState {
             )?;
             canvas.draw(&exit_button, DrawParam::default());
 
-            let exit_text = graphics::Text::new(graphics::TextFragment::new("Exit").scale(30.0)); // Increased font size
+            let exit_text = if self.in_app.is_none() { graphics::Text::new(graphics::TextFragment::new("Exit").scale(30.0)) } else { graphics::Text::new(graphics::TextFragment::new("Back").scale(30.0)) }; // Increased font size
             let text_dims = exit_text.measure(ctx)?;
             canvas.draw(
                 &exit_text,
@@ -635,6 +723,37 @@ impl GameState for WorldState {
 
 
 
+            // debug visualization for phone physical buttons
+            let pos = &self.phone_physical_buttons_state.phone_physical_buttons.home_button; // big phone icon
+            let rect = graphics::Mesh::new_rectangle(
+                ctx,
+                graphics::DrawMode::fill(),
+                graphics::Rect::new(
+                    offset_x + pos.x * scale_x,
+                    offset_y + pos.y * scale_y,
+                    pos.width * scale_x,
+                    pos.height * scale_y
+                ),
+                graphics::Color::new(1.0, 0.7, 0.0, 0.5), // Green tint for small phone
+            )?;
+            canvas.draw(&rect, DrawParam::default());
+
+
+            let pos = &self.phone_physical_buttons_state.phone_physical_buttons.back_button;// big phone icon
+            let rect = graphics::Mesh::new_rectangle(
+                ctx,
+                graphics::DrawMode::fill(),
+                graphics::Rect::new(
+                    offset_x + pos.x * scale_x,
+                    offset_y + pos.y * scale_y,
+                    pos.width * scale_x,
+                    pos.height * scale_y
+                ),
+                graphics::Color::new(1.0, 0.7, 0.3, 0.8), // Green tint for small phone
+            )?;
+            canvas.draw(&rect, DrawParam::default());
+
+
         }
 
 
@@ -648,7 +767,16 @@ impl GameState for WorldState {
         x: f32,
         y: f32
     ) -> GameResult {
+        let window_size = ctx.gfx.window().inner_size();
+        let (viewport_width, viewport_height, offset_x, offset_y) = 
+            self.get_scaled_dimensions(window_size.width as f32, window_size.height as f32);
+        
+        // TODO: fix this
+        let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
+        let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
 
+        let adjusted_mouse_x = (x - offset_x) / scale_x;
+        let adjusted_mouse_y = (y - offset_y) / scale_y;
 
         
         if self.dev_mode && button == MouseButton::Left {
@@ -715,6 +843,27 @@ impl GameState for WorldState {
                 }
             }
 
+
+            // check for phone physical buttons selection
+            let pos = &self.phone_physical_buttons_state.phone_physical_buttons.home_button;
+            if adjusted_mouse_x >= pos.x 
+                && adjusted_mouse_x <= pos.x + pos.width
+                && adjusted_mouse_y >= pos.y 
+                && adjusted_mouse_y <= pos.y + pos.height {
+                self.dev_mode_options.home_button_select = true;
+                return Ok(());
+            }
+
+            let pos = &self.phone_physical_buttons_state.phone_physical_buttons.back_button;
+            if adjusted_mouse_x >= pos.x 
+                && adjusted_mouse_x <= pos.x + pos.width
+                && adjusted_mouse_y >= pos.y 
+                && adjusted_mouse_y <= pos.y + pos.height {
+                self.dev_mode_options.back_button_select = true;
+                return Ok(());
+            }
+
+
             // Check for phone selection
             let pos = &self.phone.small_phone_position;
             if adjusted_mouse_x >= pos.x 
@@ -725,18 +874,21 @@ impl GameState for WorldState {
                 return Ok(());
                 }
 
-                // Check for phone selection
-                let pos = &self.phone.position;
-                if adjusted_mouse_x >= pos.x 
-                    && adjusted_mouse_x <= pos.x + pos.width
-                    && adjusted_mouse_y >= pos.y 
-                    && adjusted_mouse_y <= pos.y + pos.height {
-                    self.dev_mode_options.dev_big_phone_selected = true;
-                    return Ok(());
-                    }
+            // Check for phone selection
+            let pos = &self.phone.position;
+            if adjusted_mouse_x >= pos.x 
+                && adjusted_mouse_x <= pos.x + pos.width
+                && adjusted_mouse_y >= pos.y 
+                && adjusted_mouse_y <= pos.y + pos.height {
+                self.dev_mode_options.dev_big_phone_selected = true;
+                return Ok(());
+                }
 
 
 
+
+            self.dev_mode_options.back_button_select = false;
+            self.dev_mode_options.home_button_select = false;
             // Clicking outside any hitbox deselects everything
             self.dev_mode_options.dev_big_phone_selected = false;
             self.selected_character = false;
@@ -746,7 +898,7 @@ impl GameState for WorldState {
         }
 
         // Handle existing character hover click
-        if button == MouseButton::Left && self.is_hovering {
+        if button == MouseButton::Left && self.is_hovering && !self.in_phone {
            self.player.active_dialogue = self.current_location.character.as_ref().unwrap().name.clone();
            self.should_transition_to_dialogue = true;
            return Ok(());
@@ -766,7 +918,11 @@ impl GameState for WorldState {
         // Handle exit button click
         if button == MouseButton::Left && self.current_location.exit && self.exit_hover {
             if self.in_phone {
-                self.in_phone = false;
+                if self.in_app.is_none(){
+                    self.in_phone = false;
+                } else {
+                    self.in_app = None;
+                }
             } else {
                 self.player.location = self.current_location.exit_location.clone();
                 self.should_reload_world = true;
@@ -778,6 +934,27 @@ impl GameState for WorldState {
         if button == MouseButton::Left && self.small_phone_hover {
             self.in_phone = true;
             return Ok(());
+        }
+
+        if button == MouseButton::Left && !self.phone_hover && self.in_phone{
+            self.in_phone = false;
+            self.in_app = None;
+        }
+
+
+        if button == MouseButton::Left && self.in_phone {
+        // Check for phone button selection
+            if self.in_phone && self.in_app.is_none() {
+                for (button_type, button) in &self.phone.big_phone_buttons {
+                    let pos = &button.position;
+                    if adjusted_mouse_x >= pos.x 
+                        && adjusted_mouse_x <= pos.x + pos.width
+                        && adjusted_mouse_y >= pos.y 
+                        && adjusted_mouse_y <= pos.y + pos.height {
+                        self.in_app = Some(button_type.clone());
+                    }
+                }
+            }
         }
 
 
@@ -819,6 +996,8 @@ impl GameState for WorldState {
         Some(UIChange {
             in_phone: Some(self.in_phone),
             small_phone_hover: Some(self.small_phone_hover),
+            phone_button_hover: self.phone_button_hover.clone(),
+            in_app: self.in_app.clone(),
         })
     }
 }

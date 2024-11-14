@@ -1,3 +1,4 @@
+use ggez::graphics::Vertex;
 use serde::{Serialize, Deserialize};
 use serde_json;
 use bincode;
@@ -30,9 +31,38 @@ pub struct Player {
     pub progress: HashMap<String, i32>,
     pub character_stats: HashMap<String, CharacterStats>,
     pub dev_mode: bool,
+    pub app_dev_mode: bool,
     pub day_of_the_week: u8,
     pub phone_background: String,
+    pub phone_state: PhoneState,
 }
+
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PhoneState {
+    pub phone_book: Vec<String>,
+    pub bangstar_access: bool,
+    pub messages: HashMap<i32, Message>,
+}
+
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub sender: String,
+    pub title: String,
+    pub message: String,
+}
+
+pub fn get_default_phone_state() -> PhoneState {
+    let phone_book = vec!["Sophia".to_string(), "Stella".to_string(), "Trucy".to_string()];
+    PhoneState {
+        phone_book: phone_book,
+        bangstar_access: false,
+        messages: HashMap::new(),
+    }
+}
+
+
 
 
 pub fn save_player(player: &Player, save: &str) {
@@ -78,8 +108,10 @@ fn default_player() -> Player {
         progress: HashMap::new(),
         character_stats: get_all_character_stats().unwrap(),
         dev_mode: false,
+        app_dev_mode: false,
         day_of_the_week: 0,
         phone_background: "Lin".to_string(),
+        phone_state: get_default_phone_state(),
     };
     default_player
 }
