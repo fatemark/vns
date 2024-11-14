@@ -73,13 +73,15 @@ pub struct PhonePhysicalButtonsState {
     phone_physical_buttons: PhonePhysicalButtons,
     phone_physical_home_button_hover: bool,
     phone_physical_back_button_hover: bool,
-    phone_physical_home_button_clicked: bool,
     phone_physical_back_button_clicked: bool,
+    phone_physical_forward_button_hover: bool,
+    phone_physical_forward_button_clicked: bool,
 }
 
 pub struct DevMode {
     home_button_select:bool,
     back_button_select: bool,
+    forward_button_select: bool,
     dev_phone_selected: bool,
     dev_phone_button_selected: bool,
     dev_phone_button_hover_name: Option<String>,
@@ -127,6 +129,7 @@ impl WorldState {
         let dev_mode_options = DevMode {
             home_button_select: false,
             back_button_select: false,
+            forward_button_select: false,
             dev_phone_selected: false,
             dev_phone_button_selected: false,
             dev_phone_button_hover_name: None,
@@ -139,8 +142,9 @@ impl WorldState {
             phone_physical_buttons: get_phone_physical_buttons(),
             phone_physical_home_button_hover: false,
             phone_physical_back_button_hover: false,
-            phone_physical_home_button_clicked: false,
             phone_physical_back_button_clicked: false,
+            phone_physical_forward_button_hover: false,
+            phone_physical_forward_button_clicked: false,
         };
 
         Ok(WorldState {
@@ -218,6 +222,11 @@ impl WorldState {
                 self.phone_physical_buttons_state.phone_physical_buttons.back_button.y += dy;
                 self.phone_physical_buttons_state.phone_physical_buttons.back_button.width += width;
                 self.phone_physical_buttons_state.phone_physical_buttons.back_button.height += height;
+            } else if self.dev_mode_options.forward_button_select {
+                self.phone_physical_buttons_state.phone_physical_buttons.forward_button.x += dx;
+                self.phone_physical_buttons_state.phone_physical_buttons.forward_button.y += dy;
+                self.phone_physical_buttons_state.phone_physical_buttons.forward_button.width += width;
+                self.phone_physical_buttons_state.phone_physical_buttons.forward_button.height += height;
             }
         }
     }
@@ -253,6 +262,8 @@ impl WorldState {
                     }
                     if self.dev_mode_options.home_button_select {
                         write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
+                    } if self.dev_mode_options.forward_button_select {
+                        write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
                     }
                 }
             }
@@ -263,6 +274,10 @@ impl WorldState {
 
 impl GameState for WorldState {
     fn update(&mut self, ctx: &mut Context) -> GameResult {
+
+        self.phone_physical_buttons_state.phone_physical_back_button_clicked = false;
+        self.phone_physical_buttons_state.phone_physical_forward_button_clicked = false;
+
 
         let window_size = ctx.gfx.window().inner_size();
         let window_width = window_size.width as f32;
@@ -743,6 +758,17 @@ impl GameState for WorldState {
             
             }
 
+            if self.dev_mode_options.forward_button_select {
+                let stats_text = graphics::Text::new(graphics::TextFragment::new("Forward button").scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
+                canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+            } else if self.dev_mode_options.back_button_select {
+                let stats_text = graphics::Text::new(graphics::TextFragment::new("Back button").scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
+                canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+            } else if self.dev_mode_options.home_button_select {
+                let stats_text = graphics::Text::new(graphics::TextFragment::new("Home button").scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
+                canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+            }
+
 
 
             // debug visualization for phone physical buttons
@@ -775,7 +801,19 @@ impl GameState for WorldState {
             )?;
             canvas.draw(&rect, DrawParam::default());
 
-
+            let pos = &self.phone_physical_buttons_state.phone_physical_buttons.forward_button;// big phone icon
+            let rect = graphics::Mesh::new_rectangle(
+                ctx,
+                graphics::DrawMode::fill(),
+                graphics::Rect::new(
+                    offset_x + pos.x * scale_x,
+                    offset_y + pos.y * scale_y,
+                    pos.width * scale_x,
+                    pos.height * scale_y
+                ),
+                graphics::Color::new(1.0, 0.7, 0.3, 0.8), // Green tint for small phone
+            )?;
+            canvas.draw(&rect, DrawParam::default());
 
         }
 
@@ -790,6 +828,8 @@ impl GameState for WorldState {
         x: f32,
         y: f32
     ) -> GameResult {
+
+    
         let window_size = ctx.gfx.window().inner_size();
         let (viewport_width, viewport_height, offset_x, offset_y) = 
             self.get_scaled_dimensions(window_size.width as f32, window_size.height as f32);
@@ -886,6 +926,15 @@ impl GameState for WorldState {
                 return Ok(());
             }
 
+            let pos = &self.phone_physical_buttons_state.phone_physical_buttons.forward_button;
+            if adjusted_mouse_x >= pos.x 
+                && adjusted_mouse_x <= pos.x + pos.width
+                && adjusted_mouse_y >= pos.y 
+                && adjusted_mouse_y <= pos.y + pos.height {
+                self.dev_mode_options.forward_button_select = true;
+                return Ok(());
+            }
+
 
             // Check for phone selection
             let pos = &self.phone.small_phone_position;
@@ -909,7 +958,7 @@ impl GameState for WorldState {
 
 
 
-
+            self.dev_mode_options.forward_button_select = false;
             self.dev_mode_options.back_button_select = false;
             self.dev_mode_options.home_button_select = false;
             // Clicking outside any hitbox deselects everything
@@ -967,7 +1016,7 @@ impl GameState for WorldState {
 
         if button == MouseButton::Left && self.in_phone {
         // Check for phone button selection
-            if self.in_phone && self.in_app.is_none() {
+            if self.in_app.is_none() {
                 for (button_type, button) in &self.phone.big_phone_buttons {
                     let pos = &button.position;
                     if adjusted_mouse_x >= pos.x 
@@ -977,10 +1026,48 @@ impl GameState for WorldState {
                         self.in_app = Some(button_type.clone());
                     }
                 }
+
+                let back_pos = &self.phone_physical_buttons_state.phone_physical_buttons.back_button;
+                if adjusted_mouse_x >= back_pos.x 
+                    && adjusted_mouse_x <= back_pos.x + back_pos.width
+                    && adjusted_mouse_y >= back_pos.y 
+                    && adjusted_mouse_y <= back_pos.y + back_pos.height {
+                    self.phone_physical_buttons_state.phone_physical_back_button_clicked = true;
+                    self.in_phone = false;
+                }
+                let home_pos = &self.phone_physical_buttons_state.phone_physical_buttons.home_button;
+                if adjusted_mouse_x >= home_pos.x 
+                    && adjusted_mouse_x <= home_pos.x + home_pos.width
+                    && adjusted_mouse_y >= home_pos.y 
+                    && adjusted_mouse_y <= home_pos.y + home_pos.height {
+                    self.in_phone = false;
+                }
+            } else {
+                let back_pos = &self.phone_physical_buttons_state.phone_physical_buttons.back_button;
+                if adjusted_mouse_x >= back_pos.x 
+                    && adjusted_mouse_x <= back_pos.x + back_pos.width
+                    && adjusted_mouse_y >= back_pos.y 
+                    && adjusted_mouse_y <= back_pos.y + back_pos.height {
+                    self.phone_physical_buttons_state.phone_physical_back_button_clicked = true;
+                }
+                let forward_pos = &self.phone_physical_buttons_state.phone_physical_buttons.forward_button;
+                if adjusted_mouse_x >= forward_pos.x 
+                    && adjusted_mouse_x <= forward_pos.x + forward_pos.width
+                    && adjusted_mouse_y >= forward_pos.y 
+                    && adjusted_mouse_y <= forward_pos.y + forward_pos.height {
+                    self.phone_physical_buttons_state.phone_physical_forward_button_clicked = true;
+                }
+                let home_pos = &self.phone_physical_buttons_state.phone_physical_buttons.home_button;
+                if adjusted_mouse_x >= home_pos.x 
+                    && adjusted_mouse_x <= home_pos.x + home_pos.width
+                    && adjusted_mouse_y >= home_pos.y 
+                    && adjusted_mouse_y <= home_pos.y + home_pos.height {
+                    self.in_app = None;
+                }
             }
         }
 
-
+        
 
         // check clicks inside big phone
         // self.in_phone = false;
@@ -1021,6 +1108,8 @@ impl GameState for WorldState {
             small_phone_hover: Some(self.small_phone_hover),
             phone_button_hover: self.phone_button_hover.clone(),
             in_app: self.in_app.clone(),
+            back_button_click: Some(self.phone_physical_buttons_state.phone_physical_back_button_clicked),
+            forward_button_click: Some(self.phone_physical_buttons_state.phone_physical_forward_button_clicked),
         })
     }
 }

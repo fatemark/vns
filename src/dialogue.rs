@@ -891,6 +891,8 @@ impl GameState for DialogueState {
             small_phone_hover: Some(false),
             phone_button_hover: None,
             in_app: None,
+            back_button_click: None,
+            forward_button_click: None,
         })
     }
 }

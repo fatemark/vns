@@ -24,6 +24,7 @@ pub struct Location {
 pub struct PhonePhysicalButtons {
     pub home_button: Location,
     pub back_button: Location,
+    pub forward_button: Location,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -153,6 +154,7 @@ pub fn get_default_phone_physical_buttons() -> PhonePhysicalButtons {
     PhonePhysicalButtons {
         home_button: DEFAULT_POSITION,
         back_button: DEFAULT_POSITION,
+        forward_button: DEFAULT_POSITION,
     }
 }
 

@@ -2,6 +2,8 @@ use ggez::{Context, GameResult};
 use ggez::graphics::{self, DrawParam, Image, Drawable};
 use ggez::event::{self, EventHandler};
 use ggez::input::keyboard::{KeyCode, KeyInput};
+use ggez::audio::{self, SoundSource};
+
 use std::path::Path;
 use std::collections::HashMap;
 use serde_json::Value;
@@ -60,6 +62,8 @@ pub struct UIChange {
     pub small_phone_hover: Option<bool>,
     pub phone_button_hover: Option<String>,
     pub in_app: Option<String>,
+    pub back_button_click: Option<bool>,
+    pub forward_button_click: Option<bool>,
 }
 
 pub trait ScaledDrawing {
@@ -117,6 +121,13 @@ struct MainState {
     phone_book_images: Vec<PhoneBookImage>,
     phone_book_hover: Option<String>,
     calling_active_page: i32,
+    background_music: BackgroundMusic,
+}
+
+struct BackgroundMusic {
+    background_music: audio::Source,
+    background_music_volume: f32,
+    background_music_playing: bool,
 }
 
 struct PhoneBookImage {
@@ -217,6 +228,9 @@ impl MainState {
 
 
 
+        let mut background_music = audio::Source::new(ctx, "/sounds/background.mp3")?;
+        background_music.set_repeat(true);  // Set music to loop
+        background_music.play(ctx)?;  // Play music
         
         if player.in_dialogue {
             Ok(MainState {
@@ -246,6 +260,11 @@ impl MainState {
                 phone_book_images,
                 phone_book_hover: None,
                 calling_active_page: 0,
+                background_music: BackgroundMusic {
+                    background_music,
+                    background_music_volume: 0.5,
+                    background_music_playing: true,
+                },
             })
         } else {
             Ok(MainState {
@@ -275,6 +294,11 @@ impl MainState {
                 phone_book_images,
                 phone_book_hover: None,
                 calling_active_page: 0,
+                background_music: BackgroundMusic {
+                    background_music,
+                    background_music_volume: 0.5,
+                    background_music_playing: true,
+                },
             })
         }
     }
@@ -488,10 +512,29 @@ impl EventHandler for MainState {
                 self.in_app = None;
             }
 
+            if let Some(back_button_click) = ui_change.back_button_click {
+                if self.in_phone && self.in_app.is_some() && back_button_click {
+                    if self.in_app.as_deref() == Some("calling") {
+                        if self.calling_active_page > 0 {
+                            self.calling_active_page -= 1;
+                        }
+                    }
+                }
+            }
+            if let Some(forward_button_click) = ui_change.forward_button_click {
+                if self.in_phone && self.in_app.is_some() && forward_button_click {
+                    if self.in_app.as_deref() == Some("calling") {
+                        self.calling_active_page += 1;
+                    }
+                }
+            }
+
         }
 
-        //todo: remove this temporary code
-        // self.in_phone = true; //temporary
+        // set in_phone to true if phone_dev_mode is true
+        if self.player.phone_dev_mode {
+            self.in_phone = true;
+        }
         // self.in_app = Some("calling".to_string()); //temporary
     
         self.current_state.update(ctx)
@@ -606,11 +649,14 @@ pub fn main() -> GameResult {
     
     let args: Vec<String> = std::env::args().collect();
     let dev_mode = args.contains(&"--dev".to_string());
+    let phone_dev_mode = args.contains(&"--phone".to_string());
     let app_dev_mode = args.contains(&"--app".to_string());
 
     let mut player = player::read_player_json("0");
     player.dev_mode = dev_mode;  // Set the dev_mode flag
     player.app_dev_mode = app_dev_mode;
+    player.phone_dev_mode = phone_dev_mode;
+
 
     let game = 1;
     if game == 1 {
