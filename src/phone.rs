@@ -189,3 +189,33 @@ pub fn create_phone_book_offsets_config() -> (f32, f32) {
     let _ = std::fs::write(path, serde_json::to_string_pretty(&(phone_book_offset_x, phone_book_offset_y)).unwrap());
     (phone_book_offset_x, phone_book_offset_y)
 }
+
+pub fn get_phone_book_image_dimensions_from_config() -> (f32, f32) {
+    let path = "resources/phone_ui/phone_book_image_dimensions_config.json";
+    match std::fs::read_to_string(path) {
+        Ok(content) => serde_json::from_str(&content).unwrap(),
+        Err(_) => create_phone_book_offsets_config(),
+    }
+}
+
+
+pub fn create_first_phonebook_area_config() -> (Location) {
+    let path = "resources/phone_ui/init_phonebook_area.json";
+    let location = Location {
+       x: DEFAULT_POSITION.x,
+       y: DEFAULT_POSITION.y,
+       width: DEFAULT_POSITION.width,
+       height: DEFAULT_POSITION.height,
+    };
+    let _ = std::fs::write(path, serde_json::to_string_pretty(&location).unwrap());
+    location
+}
+
+
+pub fn get_first_phonebook_area_from_config() -> (Location) {
+    let path = "resources/phone_ui/init_phonebook_area.json";
+    match std::fs::read_to_string(path) {
+        Ok(content) => serde_json::from_str(&content).unwrap(),
+        Err(_) => create_first_phonebook_area_config(),
+    }
+}

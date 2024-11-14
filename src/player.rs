@@ -54,7 +54,8 @@ pub struct Message {
 }
 
 pub fn get_default_phone_state() -> PhoneState {
-    let phone_book = vec!["Sophia".to_string(), "Stella".to_string(), "Trucy".to_string()];
+    let phone_book = vec!["Stella".to_string(), "Mina".to_string(), "Rose".to_string(), "Trucy".to_string(), "Lin".to_string(), "Sophia".to_string(),  
+    "Isabel".to_string(), "Susan".to_string()];
     PhoneState {
         phone_book: phone_book,
         bangstar_access: false,

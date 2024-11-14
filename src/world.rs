@@ -18,7 +18,7 @@ use crate::player::{Player, PlayerStats};
 use crate::locations::{Location, get_location, write_gateways, write_character_position};
 use crate::helper::{format_number, format_bank_balance};
 use crate::constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
-use crate::phone::{Phone, write_phone, get_phone, get_phone_physical_buttons, write_phone_physical_buttons, PhonePhysicalButtons};
+use crate::phone::{Phone, write_phone, get_phone, get_phone_physical_buttons, write_phone_physical_buttons, PhonePhysicalButtons, get_first_phonebook_area_from_config};
 
 
 const STATS_FONT: &str = "MeowScript";
@@ -102,7 +102,6 @@ impl WorldState {
 
 
 
-        println!("Getting new location for {} in {}", player.location, player.building);  // Added more detailed logging
 
         let location = get_location(&player);
         
@@ -264,7 +263,7 @@ impl WorldState {
 
 impl GameState for WorldState {
     fn update(&mut self, ctx: &mut Context) -> GameResult {
-        println!("Is hovering: {}", self.is_hovering);
+
         let window_size = ctx.gfx.window().inner_size();
         let window_width = window_size.width as f32;
         let window_height = window_size.height as f32;
@@ -282,6 +281,7 @@ impl GameState for WorldState {
 
         // Add keyboard movement in dev mode
         if self.dev_mode {
+            
             use ggez::input::keyboard::KeyCode;
             const MOVE_SPEED: f32 = 1.0;
             
@@ -338,6 +338,7 @@ impl GameState for WorldState {
             && adjusted_mouse_y >= big_phone_pos.y 
             && adjusted_mouse_y <= big_phone_pos.y + big_phone_pos.height {
                 self.phone_hover = true;
+
             } else {
                 self.phone_hover = false;
             }
@@ -470,6 +471,23 @@ impl GameState for WorldState {
 
         // Add debug visualization before canvas.finish
         if self.dev_mode {
+
+            // debug visualization for phone book
+            let pos = &get_first_phonebook_area_from_config(); 
+            let rect = graphics::Mesh::new_rectangle(
+                ctx,
+                graphics::DrawMode::fill(),
+                graphics::Rect::new(
+                    offset_x + pos.x * scale_x,
+                    offset_y + pos.y * scale_y,
+                    pos.width * scale_x,
+                    pos.height * scale_y
+                ),
+                graphics::Color::new(0.4, 0.4, 0.4, 1.0), 
+            )?;
+            canvas.draw(&rect, DrawParam::default());
+
+
             if let Some(character) = &self.current_location.character {
                 let pos = &character.position;
                 let color = if self.selected_character {
@@ -640,6 +658,10 @@ impl GameState for WorldState {
 
         // Add debug visualization for phone
         if self.dev_mode {
+
+
+
+
             let pos = &self.phone.small_phone_position; // small phone icon
             let rect = graphics::Mesh::new_rectangle(
                 ctx,
@@ -752,6 +774,7 @@ impl GameState for WorldState {
                 graphics::Color::new(1.0, 0.7, 0.3, 0.8), // Green tint for small phone
             )?;
             canvas.draw(&rect, DrawParam::default());
+
 
 
         }

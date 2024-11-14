@@ -27,7 +27,8 @@ use player::Player;
 use world::WorldState;
 use dialogue::DialogueState;
 use locations::get_location;
-use phone::{get_phone_book_offsets_from_config, get_phone_book_offsets};
+use phone::{get_phone_book_offsets_from_config, get_phone_book_offsets, get_first_phonebook_area_from_config};
+use constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
 enum GameStateType {
     Dialogue,
     World,
@@ -115,13 +116,16 @@ struct MainState {
     phone_messages_read_message: Image,
     phone_book_images: Vec<PhoneBookImage>,
     phone_book_hover: Option<String>,
+    calling_active_page: i32,
 }
 
 struct PhoneBookImage {
     image: Image,
+    hover_image: Image,
     name: String,
     col_x: f32,
     row_y: f32,
+    page: i32,
 }
 
 
@@ -174,13 +178,18 @@ impl MainState {
         let phone_quick_save: Image = Image::from_path(ctx, format!("/phone_ui/quick_save.png"))?;
         // calling
         let phone_calling_home: Image = Image::from_path(ctx, format!("/phone_ui/calling/home.png"))?;
-    
+        let mut page = 0;
         let mut phone_book_images = Vec::new();
         for (i, name) in player.phone_state.phone_book.iter().enumerate() {
             let image = Image::from_path(ctx, format!("/phone_ui/calling/icons/{}.png", name))?;
+            let hover_image = Image::from_path(ctx, format!("/phone_ui/calling/icons/{}_hover.png", name))?;
             
-            let row = i / 2;
-            let col = i % 2;
+            // Calculate row and column within the current page
+            let row = (i % 6) / 2;
+            let col = (i % 6) % 2;
+            
+            // Calculate page number
+            page = i / 6;
             
             let col_x = col as f32;
             let row_y = row as f32;
@@ -190,6 +199,8 @@ impl MainState {
                 name: name.clone(),
                 col_x,
                 row_y,
+                hover_image,
+                page: page as i32,
             });
         }
     
@@ -203,6 +214,8 @@ impl MainState {
         let phone_messages_full_message: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/messages/full_message.png", &player.phone_background.to_lowercase()))?;
         let phone_messages_home: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/messages/home.png", &player.phone_background.to_lowercase()))?;
         let phone_messages_read_message: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/messages/read_message.png", &player.phone_background.to_lowercase()))?;
+
+
 
         
         if player.in_dialogue {
@@ -232,6 +245,7 @@ impl MainState {
                 phone_messages_read_message,
                 phone_book_images,
                 phone_book_hover: None,
+                calling_active_page: 0,
             })
         } else {
             Ok(MainState {
@@ -260,6 +274,7 @@ impl MainState {
                 phone_messages_read_message,
                 phone_book_images,
                 phone_book_hover: None,
+                calling_active_page: 0,
             })
         }
     }
@@ -370,9 +385,10 @@ impl MainState {
 
 
 
-        // handle drawing for in_app home screen
-        if let Some(in_app) = &self.in_app {
 
+
+        // Handle drawing for in_app home screen
+        if let Some(in_app) = &self.in_app {
             let image: Option<&Image> = match in_app.as_str() {
                 "bank" => Some(&self.phone_bank),
                 "date_app" => Some(&self.phone_dating_home),
@@ -383,30 +399,55 @@ impl MainState {
             };
 
             if let Some(image) = image {
-                canvas.draw(image, DrawParam::default()
-                    .scale([scale_x, scale_y])
-                    .dest([offset_x, offset_y])
-                    .color([1.0, 1.0, 1.0, 1.0]));
+                canvas.draw(
+                    image,
+                    DrawParam::default()
+                        .scale([scale_x, scale_y])
+                        .dest([offset_x, offset_y])
+                        .color([1.0, 1.0, 1.0, 1.0]),
+                );
             }
-
 
             if in_app == "calling" {
                 let (phone_book_offset_x, phone_book_offset_y) = get_phone_book_offsets_from_config();
                 for phone_book_image in &self.phone_book_images {
-                    let scaled_offset_x = phone_book_image.col_x * phone_book_offset_x * scale_x;
-                    let scaled_offset_y = phone_book_image.row_y * phone_book_offset_y * scale_y;
-        
-                    canvas.draw(
-                        &phone_book_image.image,
-                        DrawParam::default()
-                            .scale([scale_x, scale_y])
-                            .dest([offset_x + scaled_offset_x, offset_y + scaled_offset_y]),
-                    );
+                    if phone_book_image.page == self.calling_active_page {
+                        let scaled_offset_x = phone_book_image.col_x * phone_book_offset_x * scale_x;
+                        let scaled_offset_y = phone_book_image.row_y * phone_book_offset_y * scale_y;
+
+                        canvas.draw(
+                            &phone_book_image.image,
+                            DrawParam::default()
+                                .scale([scale_x, scale_y])
+                                .dest([offset_x + scaled_offset_x, offset_y + scaled_offset_y]),
+                        );
+
+                        // Draw hover image if applicable
+                        if Some(&phone_book_image.name) == self.phone_book_hover.as_ref() {
+                            let hover_image_path = format!(
+                                "/phone_ui/calling/icons/{}_hover.png",
+                                phone_book_image.name
+                            );
+
+                            if let Ok(hover_image) = Image::from_path(ctx, hover_image_path) {
+                                canvas.draw(
+                                    &hover_image,
+                                    DrawParam::default()
+                                        .scale([scale_x, scale_y])
+                                        .dest([offset_x + scaled_offset_x, offset_y + scaled_offset_y]),
+                                );
+                            }
+                        }
+                    }
                 }
             }
-
-
         }
+
+
+
+        
+
+
 
 
         Ok(())
@@ -432,8 +473,7 @@ impl EventHandler for MainState {
             if let Some(ui_change) = ui_change.small_phone_hover {
                 self.small_phone_hover = ui_change;
             }
-            println!("ui change phone button hover: {:?}", ui_change.small_phone_hover);
-            println!("hovering button: {}", self.small_phone_hover);
+
             // Reset hovering state before checking new hover
             self.hovering_button = false;
             self.hovering_button_type = None;
@@ -449,6 +489,10 @@ impl EventHandler for MainState {
             }
 
         }
+
+        //todo: remove this temporary code
+        // self.in_phone = true; //temporary
+        // self.in_app = Some("calling".to_string()); //temporary
     
         self.current_state.update(ctx)
     }
@@ -483,6 +527,57 @@ impl EventHandler for MainState {
 
     fn text_input_event(&mut self, ctx: &mut Context, character: char) -> GameResult {
         self.current_state.text_input_event(ctx, character)
+    }
+
+    fn mouse_motion_event(
+        &mut self,
+        ctx: &mut Context,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    ) -> GameResult {
+        let window_size = ctx.gfx.window().inner_size();
+        let window_width = window_size.width as f32;
+        let window_height = window_size.height as f32;
+        let (viewport_width, viewport_height, offset_x, offset_y) = 
+            self.current_state.get_scaled_dimensions(window_width, window_height);
+        let mouse_pos = &ctx.mouse.position();
+
+        // Use actual background dimensions instead of constants
+        let scale_x = viewport_width / self.background.width() as f32;
+        let scale_y = viewport_height / self.background.height() as f32;
+        let adjusted_mouse_x = (mouse_pos.x - offset_x) / scale_x;
+        let adjusted_mouse_y = (mouse_pos.y - offset_y) / scale_y;
+
+
+
+        if self.in_app.is_some() && self.in_app.as_deref() == Some("calling") {
+            let (offset_x, offset_y) = get_phone_book_offsets_from_config();
+            let pos = get_first_phonebook_area_from_config();
+            
+            // Reset hover state
+            self.phone_book_hover = None;
+            
+            // Check each phone book image
+            for phone_book_image in &self.phone_book_images {
+                // Calculate position for this specific image
+                let image_x = pos.x + (phone_book_image.col_x * offset_x);
+                let image_y = pos.y + (phone_book_image.row_y * offset_y);
+                
+                if adjusted_mouse_x >= image_x 
+                    && adjusted_mouse_x <= image_x + pos.width
+                    && adjusted_mouse_y >= image_y 
+                    && adjusted_mouse_y <= image_y + pos.height 
+                {
+                    self.phone_book_hover = Some(phone_book_image.name.clone());
+                    break;
+                }
+            }
+        }
+        
+
+        Ok(())
     }
 
 
