@@ -4,7 +4,7 @@ use serde_json;
 use bincode;
 use std::collections::HashMap;
 use crate::progress::{AllCharacterStats, make_default_progress, };
-
+use crate::quests::{Quest, get_all_quests};
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct PlayerStats {
@@ -33,6 +33,7 @@ pub struct Player {
     pub in_quest_story_progress: Option<i32>,
     pub main_story_progress: i32,
     pub character_stats: AllCharacterStats,
+    pub all_quests: HashMap<String, Vec<Quest>>,
     pub dev_mode: bool,
     pub app_dev_mode: bool,
     pub phone_dev_mode: bool,
@@ -107,6 +108,7 @@ fn default_player() -> Player {
             loyalty: 100,
             infamy: 0,
         },
+        all_quests: get_all_quests(),
         time: 0,
         active_dialogue: "Lin".to_string(),
         in_dialogue: false,
