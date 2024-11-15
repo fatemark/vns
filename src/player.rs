@@ -3,10 +3,10 @@ use serde::{Serialize, Deserialize};
 use serde_json;
 use bincode;
 use std::collections::HashMap;
-use crate::progress::{CharacterStats, get_all_character_stats};
+use crate::progress::{AllCharacterStats, make_default_progress, };
 
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct PlayerStats {
     pub money: i64,
     pub health: i64,
@@ -27,9 +27,12 @@ pub struct Player {
     pub player_stats: PlayerStats,
     pub time: u8, // 0 for morning, 1 for afternoon, 2 for evening, 3 for night
     pub active_dialogue: String,
+    pub in_main_story: bool,
     pub in_dialogue: bool,
-    pub progress: HashMap<String, i32>,
-    pub character_stats: HashMap<String, CharacterStats>,
+    pub in_quest_story_quest_id: Option<i32>,
+    pub in_quest_story_progress: Option<i32>,
+    pub main_story_progress: i32,
+    pub character_stats: AllCharacterStats,
     pub dev_mode: bool,
     pub app_dev_mode: bool,
     pub phone_dev_mode: bool,
@@ -107,8 +110,11 @@ fn default_player() -> Player {
         time: 0,
         active_dialogue: "Lin".to_string(),
         in_dialogue: false,
-        progress: HashMap::new(),
-        character_stats: get_all_character_stats().unwrap(),
+        in_main_story: false,
+        in_quest_story_quest_id: None,
+        in_quest_story_progress: None,
+        main_story_progress: 0,
+        character_stats: make_default_progress(),
         dev_mode: false,
         app_dev_mode: false,
         phone_dev_mode: false,

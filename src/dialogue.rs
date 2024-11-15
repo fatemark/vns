@@ -207,11 +207,25 @@ impl DialogueState {
         let dev_mode = player.dev_mode;
 
 
-        // Load dialogue sequence from file
-     
-        let progress = player.progress.get(&player.active_dialogue).unwrap_or(&0);
-        let dialogue_path = format!("resources/dialogues/{}/{}/{}.txt", &player.location.to_lowercase(), &player.active_dialogue.to_lowercase(), progress);
-        let initial_dialogue = DialogueSequence::from_file(&dialogue_path, &player)?;
+        // Load location specific dialogue sequence from file
+        let progress = player.character_stats.characters.get(&player.active_dialogue).unwrap().character_progress;
+
+        let (dialogue_path, initial_dialogue) = if player.in_main_story {
+            let dialogue_path = format!("resources/dialogues/main/{}/{}.txt", &player.location.to_lowercase(), &player.active_dialogue.to_lowercase());
+            (dialogue_path.clone(), DialogueSequence::from_file(&dialogue_path, &player)?)
+        } else if player.in_quest_story_quest_id.is_some() {
+            let quest_id = player.in_quest_story_quest_id.as_ref().unwrap();
+            let quest_progress = player.in_quest_story_progress.unwrap();
+            let quest_main_character = player.character_stats.characters.values()
+                .find(|character| character.quests.iter().any(|quest| quest.quest_id == *quest_id))
+                .map(|character| character.character.clone())
+                .unwrap();
+            let dialogue_path = format!("resources/dialogues/quest/{}/{}/{}.txt", &quest_main_character,quest_id, quest_progress);
+            (dialogue_path.clone(), DialogueSequence::from_file(&dialogue_path, &player)?)
+        } else {
+            let dialogue_path = format!("resources/dialogues/location_dialogue/{}/{}/{}.txt", &player.location.to_lowercase(), &player.active_dialogue.to_lowercase(), progress);
+            (dialogue_path.clone(), DialogueSequence::from_file(&dialogue_path, &player)?)
+        };
 
 
             

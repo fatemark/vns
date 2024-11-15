@@ -24,6 +24,9 @@ mod progress;
 mod helper;
 mod constants;
 mod phone;
+mod quests;
+mod characters;
+
 
 use player::Player;
 use world::WorldState;
@@ -231,6 +234,7 @@ impl MainState {
         let mut background_music = audio::Source::new(ctx, "/sounds/background.mp3")?;
         background_music.set_repeat(true);  // Set music to loop
         background_music.play(ctx)?;  // Play music
+        background_music.set_volume(0.3);
         
         if player.in_dialogue {
             Ok(MainState {
