@@ -1,5 +1,5 @@
 use ggez::{Context, GameResult};
-use ggez::graphics::{self, DrawParam, Image, Drawable};
+use ggez::graphics::{self, DrawParam, Image, Drawable, FontData};
 use ggez::event::{self, EventHandler};
 use ggez::input::keyboard::{KeyCode, KeyInput};
 use ggez::audio::{self, SoundSource};
@@ -26,14 +26,17 @@ mod constants;
 mod phone;
 mod quests;
 mod characters;
-
+mod phone_apps;
 
 use player::Player;
 use world::WorldState;
 use dialogue::DialogueState;
 use locations::get_location;
-use phone::{get_phone_book_offsets_from_config, get_phone_book_offsets, get_first_phonebook_area_from_config};
+use phone::{get_phone_book_offsets_from_config, get_phone_book_offsets, get_first_phonebook_area_from_config, get_small_phone_icon_debug_config};
 use constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
+
+
+
 enum GameStateType {
     Dialogue,
     World,
@@ -125,6 +128,10 @@ struct MainState {
     phone_book_hover: Option<String>,
     calling_active_page: i32,
     background_music: BackgroundMusic,
+    phone_message_notifications_alerts: Vec<(String, i16)>,
+    phone_message_notifications_first_draw: Vec<bool>,
+    extra_small_icons: HashMap<String, Image>,
+    small_phone_notification_image: Image,
 }
 
 struct BackgroundMusic {
@@ -146,7 +153,14 @@ struct PhoneBookImage {
 
 impl MainState {
     fn new(ctx: &mut Context, player: Player) -> GameResult<MainState> {
-        
+        // add fonts
+        ctx.gfx.add_font("MeowScript", FontData::from_path(ctx, "/fonts/MeowScript-Regular.ttf")?);
+        ctx.gfx.add_font("HostGroteskBold", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-Bold.ttf")?);
+        ctx.gfx.add_font("HostGroteskBoldExtra", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-ExtraBold.ttf")?);
+        ctx.gfx.add_font("HostGroteskBoldLight", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-Light.ttf")?);
+        ctx.gfx.add_font("HostGroteskBoldRegular", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-Regular.ttf")?);
+
+
         // Load stats menu overlay
         let stats_menu = Image::from_path(ctx, format!("/phone_ui/{}/stats_ui.png", player.phone_background.to_lowercase()))?;
         let stats_menu_small_phone_hover = Image::from_path(ctx, format!("/phone_ui/{}/stats_ui_phone_light.png", player.phone_background.to_lowercase()))?;
@@ -231,10 +245,30 @@ impl MainState {
 
 
 
+        // load small_phone_notification_image
+        let small_phone_notification_image = Image::from_path(ctx, "/phone_ui/small_phone_notification.png")?;
+
+        // extra small icons
+        let mut extra_small_icons = HashMap::new();
+        let extra_small_icons_path = "/phone_ui/small_icons";
+        // Load all extra small icon images from the directory
+        let entries = ctx.fs.read_dir(extra_small_icons_path)?;
+        for entry in entries {
+            if let Some(name) = entry.file_stem() {
+                if let Some(name_str) = name.to_str() {
+                    let image = Image::from_path(ctx, format!("{}/{}.png", extra_small_icons_path, name_str))?;
+                    extra_small_icons.insert(name_str.to_lowercase(), image);
+                }
+            }
+        }
+
+
+        // music
         let mut background_music = audio::Source::new(ctx, "/sounds/background.mp3")?;
         background_music.set_repeat(true);  // Set music to loop
         background_music.play(ctx)?;  // Play music
-        background_music.set_volume(0.3);
+        background_music.set_volume(0.0);
+        
         
         if player.in_dialogue {
             Ok(MainState {
@@ -265,10 +299,14 @@ impl MainState {
                 phone_book_hover: None,
                 calling_active_page: 0,
                 background_music: BackgroundMusic {
-                    background_music,
-                    background_music_volume: 0.5,
-                    background_music_playing: true,
+                background_music,
+                background_music_volume: 0.5,
+                background_music_playing: true,
                 },
+                phone_message_notifications_alerts: Vec::new(),
+                phone_message_notifications_first_draw: Vec::new(),
+                extra_small_icons,
+                small_phone_notification_image
             })
         } else {
             Ok(MainState {
@@ -299,19 +337,27 @@ impl MainState {
                 phone_book_hover: None,
                 calling_active_page: 0,
                 background_music: BackgroundMusic {
-                    background_music,
-                    background_music_volume: 0.5,
-                    background_music_playing: true,
+                background_music,
+                background_music_volume: 0.5,
+                background_music_playing: true,
                 },
+                phone_message_notifications_alerts: Vec::new(),
+                phone_message_notifications_first_draw: Vec::new(),
+                extra_small_icons,
+                small_phone_notification_image
             })
         }
     }
 
     fn transition_state(&mut self, ctx: &mut Context, state_type: GameStateType) -> GameResult {
         // Get updated player state
-        self.player = self.current_state.get_player();
+        let previous_state_player = self.current_state.get_player();
+        // location changes are handled in the world state or dialogue state
+        self.player.location = previous_state_player.location;
+        
         self.in_dialogue = matches!(state_type, GameStateType::Dialogue);
-    
+
+        
         // Update background and hover images when transitioning to World state
         if matches!(state_type, GameStateType::World) {
             // Load new location and images
@@ -352,6 +398,7 @@ impl MainState {
     }
 
     fn draw_shared_elements(&self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
+        
         let window_size = ctx.gfx.window().inner_size();
         let window_width = window_size.width as f32;
         let window_height = window_size.height as f32;
@@ -469,11 +516,70 @@ impl MainState {
                     }
                 }
             }
+
+        }
+
+
+        // draw phone message notifications alerts if not in_phone
+        if !self.in_phone && !self.in_dialogue {
+            // Draw message notifications
+            for (i, (sender, remaining_time)) in self.phone_message_notifications_alerts.iter().enumerate() {
+                // Calculate opacity based on remaining time (5000ms total duration)
+                let opacity = if *remaining_time > 3000 { 1.0 } else { *remaining_time as f32 / 3000.0};
+
+                canvas.draw(&self.small_phone_notification_image, DrawParam::default()
+                .dest([offset_x, offset_y])
+                    .scale([scale_x, scale_y])
+                    .color([1.0, 1.0, 1.0, opacity]));     
+        
+        
+                // Load and draw the notification icon
+                let icon = self.extra_small_icons.get(&sender.to_lowercase())
+                    .expect("Icon should exist in extra_small_icons");
+                
+                canvas.draw(icon, DrawParam::default()
+                .dest([offset_x + 75.0 * scale_x, offset_y + 1665.0 * scale_y])
+                .scale([scale_x * 0.68, scale_y * 0.68])
+                .color([1.0, 1.0, 1.0, opacity]));
+            
+                let sender_as_string = &sender.to_string();
+                let character_length = sender_as_string.len() as f32;
+                let name = graphics::Text::new(graphics::TextFragment::new(sender_as_string).scale(70.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
+
+                
+                canvas.set_premultiplied_text(false);
+        
+                canvas.draw(&name, 
+                    DrawParam::new()
+                        .color(graphics::Color::new(1.0, 1.0, 1.0, opacity))
+                        .dest([offset_x + 215.0 * scale_x, offset_y + 1945.0 * scale_y])
+                        .rotation(0.0)
+                        .offset([0.5, 0.0])
+                        );
+                        
+        
+                let new = graphics::Text::new(graphics::TextFragment::new("New").scale(50.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
+                canvas.draw(&new, 
+                    DrawParam::new()
+                        .color(graphics::Color::new(1.54, 0.0, 0.0, opacity))
+                        .dest([offset_x + 215.0 * scale_x, offset_y + 2045.0 * scale_y])
+                        .rotation(0.0)
+                        .offset([0.5, 0.0])
+                        );
+                let message = graphics::Text::new(graphics::TextFragment::new("Message").scale(50.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
+                canvas.draw(&message, 
+                    DrawParam::new()
+                        .color(graphics::Color::new(1.54, 0.0, 0.0, opacity))
+                        .dest([offset_x + 215.0 * scale_x, offset_y + 2075.0 * scale_y])
+                        .rotation(0.0)
+                        .offset([0.5, 0.0])
+                        );
+
+            }
         }
 
 
 
-        
 
 
 
@@ -497,6 +603,10 @@ impl EventHandler for MainState {
         if let Some(ui_change) = self.current_state.request_ui_change() {
             if let Some(in_phone) = ui_change.in_phone {
                 self.in_phone = in_phone;
+                if in_phone {
+                    self.phone_message_notifications_alerts.clear();
+                    self.phone_message_notifications_first_draw.clear();
+                }
             }
             if let Some(ui_change) = ui_change.small_phone_hover {
                 self.small_phone_hover = ui_change;
@@ -534,6 +644,50 @@ impl EventHandler for MainState {
             }
 
         }
+
+
+
+        if !self.in_phone && !self.in_dialogue {
+            // check if any messages have been received and not notified
+            if !self.player.phone_state.messages.messages.is_empty() {
+                let mut senders_to_update = Vec::new();
+                for (sender, messages_by_sender) in &self.player.phone_state.messages.messages {
+                    if !messages_by_sender.notified_last_message {
+                        
+                        self.phone_message_notifications_alerts.push((sender.clone(), 5000));
+                        self.phone_message_notifications_first_draw.push(true);
+                        senders_to_update.push(sender.clone());
+                    }
+                }
+                
+                for sender in senders_to_update {
+                    if let Some(messages_by_sender) = self.player.phone_state.messages.messages.get_mut(&sender) {
+                        messages_by_sender.notified_last_message = true;
+                    }
+                }
+            }
+
+            // Update notification timers and remove expired ones
+            let mut notifications_to_remove = Vec::new();
+            for (i, (_sender, remaining_time)) in self.phone_message_notifications_alerts.iter_mut().enumerate() {
+                if self.phone_message_notifications_first_draw[i] {
+                    self.phone_message_notifications_first_draw[i] = false;
+                    continue;
+                }
+                *remaining_time = remaining_time.saturating_sub((ctx.time.delta().as_millis() as i16));
+                if *remaining_time <= 0 {
+                    notifications_to_remove.push(i);
+                }
+            }
+
+            // Remove expired notifications
+            for &index in notifications_to_remove.iter().rev() {
+                self.phone_message_notifications_alerts.remove(index);
+                self.phone_message_notifications_first_draw.remove(index);
+            }
+        }
+
+
 
         // set in_phone to true if phone_dev_mode is true
         if self.player.phone_dev_mode {

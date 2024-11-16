@@ -18,8 +18,16 @@ use crate::player::{Player, PlayerStats};
 use crate::locations::{Location, get_location, write_gateways, write_character_position};
 use crate::helper::{format_number, format_bank_balance};
 use crate::constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
-use crate::phone::{Phone, write_phone, get_phone, get_phone_physical_buttons, write_phone_physical_buttons, PhonePhysicalButtons, get_first_phonebook_area_from_config};
-
+use crate::phone::{
+    Phone,
+     write_phone,
+     get_phone, 
+     get_phone_physical_buttons, 
+     write_phone_physical_buttons, 
+     PhonePhysicalButtons, 
+     get_first_phonebook_area_from_config,
+     get_small_phone_icon_debug_config};
+use crate::phone_apps::messages::{Messages, MessagesBySender, Message, get_unix_time};
 
 const STATS_FONT: &str = "MeowScript";
 const DEFAULT_STAT_TEXT_COLOR: graphics::Color = graphics::Color::new(0.0, 0.0, 0.0, 1.0);
@@ -64,7 +72,7 @@ pub struct WorldState {
     phone: Phone,
     phone_hover: bool,
     phone_button_hover: Option<String>,
-    dev_mode_options: DevMode,
+    phone_dev_mode_options: DevMode,
     in_app: Option<String>,
     phone_physical_buttons_state: PhonePhysicalButtonsState,
 }
@@ -79,6 +87,7 @@ pub struct PhonePhysicalButtonsState {
 }
 
 pub struct DevMode {
+    phone_dev_mode: bool,
     home_button_select:bool,
     back_button_select: bool,
     forward_button_select: bool,
@@ -126,7 +135,8 @@ impl WorldState {
 
         let phone = get_phone();
     
-        let dev_mode_options = DevMode {
+        let phone_dev_mode_options = DevMode {
+            phone_dev_mode: player.phone_dev_mode,
             home_button_select: false,
             back_button_select: false,
             forward_button_select: false,
@@ -165,7 +175,7 @@ impl WorldState {
             phone,
             phone_hover: false,
             phone_button_hover: None,
-            dev_mode_options,
+            phone_dev_mode_options,
             in_app: None,
             phone_physical_buttons_state,
         })
@@ -190,44 +200,50 @@ impl WorldState {
                         gateway.position.height += height;
                     }
                 }
-            } else if self.dev_mode_options.dev_small_phone_selected {
-                self.phone.small_phone_position.x += dx;
-                self.phone.small_phone_position.y += dy;
-                self.phone.small_phone_position.width += width;
-                self.phone.small_phone_position.height += height;
-            } else if let Some(button_name) = self.dev_mode_options.dev_phone_button_hover_name.as_ref() {
-                let button = self.phone.phone_buttons.get_mut(button_name).unwrap();
-                button.position.x += dx;
-                button.position.y += dy;
-                button.position.width += width;
-                button.position.height += height;
-            } else if self.dev_mode_options.dev_big_phone_selected {
-                self.phone.position.x += dx;
-                self.phone.position.y += dy;
-                self.phone.position.width += width;
-                self.phone.position.height += height;
-            } else if let Some(button_name) = self.dev_mode_options.big_phone_button_hover_name.as_ref() {
-                let button = self.phone.big_phone_buttons.get_mut(button_name).unwrap();
-                button.position.x += dx;
-                button.position.y += dy;
-                button.position.width += width;
-                button.position.height += height;
-            } else if self.dev_mode_options.home_button_select {
-                self.phone_physical_buttons_state.phone_physical_buttons.home_button.x += dx;
-                self.phone_physical_buttons_state.phone_physical_buttons.home_button.y += dy;
-                self.phone_physical_buttons_state.phone_physical_buttons.home_button.width += width;
-                self.phone_physical_buttons_state.phone_physical_buttons.home_button.height += height;
-            } else if self.dev_mode_options.back_button_select {
-                self.phone_physical_buttons_state.phone_physical_buttons.back_button.x += dx;
-                self.phone_physical_buttons_state.phone_physical_buttons.back_button.y += dy;
-                self.phone_physical_buttons_state.phone_physical_buttons.back_button.width += width;
-                self.phone_physical_buttons_state.phone_physical_buttons.back_button.height += height;
-            } else if self.dev_mode_options.forward_button_select {
-                self.phone_physical_buttons_state.phone_physical_buttons.forward_button.x += dx;
-                self.phone_physical_buttons_state.phone_physical_buttons.forward_button.y += dy;
-                self.phone_physical_buttons_state.phone_physical_buttons.forward_button.width += width;
-                self.phone_physical_buttons_state.phone_physical_buttons.forward_button.height += height;
             }
+            
+            if self.phone_dev_mode_options.phone_dev_mode {
+            
+                if self.phone_dev_mode_options.dev_small_phone_selected {
+                    self.phone.small_phone_position.x += dx;
+                    self.phone.small_phone_position.y += dy;
+                    self.phone.small_phone_position.width += width;
+                    self.phone.small_phone_position.height += height;
+                } else if let Some(button_name) = self.phone_dev_mode_options.dev_phone_button_hover_name.as_ref() {
+                    let button = self.phone.phone_buttons.get_mut(button_name).unwrap();
+                    button.position.x += dx;
+                    button.position.y += dy;
+                    button.position.width += width;
+                    button.position.height += height;
+                } else if self.phone_dev_mode_options.dev_big_phone_selected {
+                    self.phone.position.x += dx;
+                    self.phone.position.y += dy;
+                    self.phone.position.width += width;
+                    self.phone.position.height += height;
+                } else if let Some(button_name) = self.phone_dev_mode_options.big_phone_button_hover_name.as_ref() {
+                    let button = self.phone.big_phone_buttons.get_mut(button_name).unwrap();
+                    button.position.x += dx;
+                    button.position.y += dy;
+                    button.position.width += width;
+                    button.position.height += height;
+                } else if self.phone_dev_mode_options.home_button_select {
+                    self.phone_physical_buttons_state.phone_physical_buttons.home_button.x += dx;
+                    self.phone_physical_buttons_state.phone_physical_buttons.home_button.y += dy;
+                    self.phone_physical_buttons_state.phone_physical_buttons.home_button.width += width;
+                    self.phone_physical_buttons_state.phone_physical_buttons.home_button.height += height;
+                } else if self.phone_dev_mode_options.back_button_select {
+                    self.phone_physical_buttons_state.phone_physical_buttons.back_button.x += dx;
+                    self.phone_physical_buttons_state.phone_physical_buttons.back_button.y += dy;
+                    self.phone_physical_buttons_state.phone_physical_buttons.back_button.width += width;
+                    self.phone_physical_buttons_state.phone_physical_buttons.back_button.height += height;
+                } else if self.phone_dev_mode_options.forward_button_select {
+                    self.phone_physical_buttons_state.phone_physical_buttons.forward_button.x += dx;
+                    self.phone_physical_buttons_state.phone_physical_buttons.forward_button.y += dy;
+                    self.phone_physical_buttons_state.phone_physical_buttons.forward_button.width += width;
+                    self.phone_physical_buttons_state.phone_physical_buttons.forward_button.height += height;
+                }
+            }
+
         }
     }
 
@@ -245,25 +261,28 @@ impl WorldState {
                     if let Some(gateways) = &self.current_location.gateways {
                         write_gateways(&self.player.building, &self.current_location.name, &gateways);
                     }
-                    if self.dev_mode_options.dev_small_phone_selected {
-                        write_phone(&self.phone);
-                    }
-                    if let Some(button_name) = self.dev_mode_options.dev_phone_button_hover_name.as_ref() {
-                        write_phone(&self.phone);
-                    }
-                    if let Some(button_name) = self.dev_mode_options.big_phone_button_hover_name.as_ref() {
-                        write_phone(&self.phone);
-                    }
-                    if self.dev_mode_options.dev_big_phone_selected {
-                        write_phone(&self.phone);
-                    }
-                    if self.dev_mode_options.back_button_select {
-                        write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
-                    }
-                    if self.dev_mode_options.home_button_select {
-                        write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
-                    } if self.dev_mode_options.forward_button_select {
-                        write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
+
+                    if self.phone_dev_mode_options.phone_dev_mode {
+                        if self.phone_dev_mode_options.dev_small_phone_selected {
+                            write_phone(&self.phone);
+                        }
+                        if let Some(button_name) = self.phone_dev_mode_options.dev_phone_button_hover_name.as_ref() {
+                            write_phone(&self.phone);
+                        }
+                        if let Some(button_name) = self.phone_dev_mode_options.big_phone_button_hover_name.as_ref() {
+                            write_phone(&self.phone);
+                        }
+                        if self.phone_dev_mode_options.dev_big_phone_selected {
+                            write_phone(&self.phone);
+                        }
+                        if self.phone_dev_mode_options.back_button_select {
+                            write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
+                        }
+                        if self.phone_dev_mode_options.home_button_select {
+                            write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
+                        } if self.phone_dev_mode_options.forward_button_select {
+                            write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
+                        }
                     }
                 }
             }
@@ -405,6 +424,8 @@ impl GameState for WorldState {
                     }
                 }
             }
+
+
         }
 
 
@@ -457,6 +478,7 @@ impl GameState for WorldState {
 
 
 
+
         // Draw gateway hover images
         if let Some(gateways) = &self.current_location.gateways {
             for (i, (hover_image, is_hovering)) in self.gateway_hover_images.iter().enumerate() {
@@ -484,8 +506,9 @@ impl GameState for WorldState {
             }
         }
 
-        // Add debug visualization before canvas.finish
+        // Add debug visualization 
         if self.dev_mode {
+
 
             // debug visualization for phone book
             let pos = &get_first_phonebook_area_from_config(); 
@@ -672,7 +695,7 @@ impl GameState for WorldState {
 
 
         // Add debug visualization for phone
-        if self.dev_mode {
+        if self.dev_mode && self.phone_dev_mode_options.phone_dev_mode {
 
 
 
@@ -741,7 +764,7 @@ impl GameState for WorldState {
             }
 
             // Draw button name text if a button is selected
-            if let Some(button_name) = &self.dev_mode_options.dev_phone_button_hover_name {
+            if let Some(button_name) = &self.phone_dev_mode_options.dev_phone_button_hover_name {
                 let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
                 let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
                 let stats_text = graphics::Text::new(graphics::TextFragment::new(button_name).scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
@@ -750,7 +773,7 @@ impl GameState for WorldState {
             }
 
             // Draw button name text if a big button is selected
-            if let Some(button_name) = &self.dev_mode_options.big_phone_button_hover_name {
+            if let Some(button_name) = &self.phone_dev_mode_options.big_phone_button_hover_name {
                 let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
                 let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
                 let stats_text = graphics::Text::new(graphics::TextFragment::new(button_name).scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
@@ -758,13 +781,13 @@ impl GameState for WorldState {
             
             }
 
-            if self.dev_mode_options.forward_button_select {
+            if self.phone_dev_mode_options.forward_button_select {
                 let stats_text = graphics::Text::new(graphics::TextFragment::new("Forward button").scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
                 canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
-            } else if self.dev_mode_options.back_button_select {
+            } else if self.phone_dev_mode_options.back_button_select {
                 let stats_text = graphics::Text::new(graphics::TextFragment::new("Back button").scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
                 canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
-            } else if self.dev_mode_options.home_button_select {
+            } else if self.phone_dev_mode_options.home_button_select {
                 let stats_text = graphics::Text::new(graphics::TextFragment::new("Home button").scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
                 canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
             }
@@ -882,91 +905,97 @@ impl GameState for WorldState {
                 }
             }
 
-            // Check for phone button selection
-            for (button_type, button) in &self.phone.big_phone_buttons {
-                let pos = &button.position;
+
+
+            // phone buttons dev selection
+            if self.phone_dev_mode_options.phone_dev_mode {
+
+                    // Check for phone button selection
+                for (button_type, button) in &self.phone.big_phone_buttons {
+                    let pos = &button.position;
+                    if adjusted_mouse_x >= pos.x 
+                        && adjusted_mouse_x <= pos.x + pos.width
+                        && adjusted_mouse_y >= pos.y 
+                        && adjusted_mouse_y <= pos.y + pos.height {
+                        self.phone_dev_mode_options.big_phone_button_hover_name = Some(button_type.clone());
+                        return Ok(());
+                    }
+                }
+
+                // Check for phone button selection
+                for (button_type, button) in &self.phone.phone_buttons {
+                    let pos = &button.position;
+                    if adjusted_mouse_x >= pos.x 
+                        && adjusted_mouse_x <= pos.x + pos.width
+                        && adjusted_mouse_y >= pos.y 
+                        && adjusted_mouse_y <= pos.y + pos.height {
+                        self.phone_dev_mode_options.dev_phone_button_hover_name = Some(button_type.clone());
+                        return Ok(());
+                    }
+                }
+
+
+                // check for phone physical buttons selection
+                let pos = &self.phone_physical_buttons_state.phone_physical_buttons.home_button;
                 if adjusted_mouse_x >= pos.x 
                     && adjusted_mouse_x <= pos.x + pos.width
                     && adjusted_mouse_y >= pos.y 
                     && adjusted_mouse_y <= pos.y + pos.height {
-                    self.dev_mode_options.big_phone_button_hover_name = Some(button_type.clone());
+                    self.phone_dev_mode_options.home_button_select = true;
                     return Ok(());
                 }
-            }
 
-            // Check for phone button selection
-            for (button_type, button) in &self.phone.phone_buttons {
-                let pos = &button.position;
+                let pos = &self.phone_physical_buttons_state.phone_physical_buttons.back_button;
                 if adjusted_mouse_x >= pos.x 
                     && adjusted_mouse_x <= pos.x + pos.width
                     && adjusted_mouse_y >= pos.y 
                     && adjusted_mouse_y <= pos.y + pos.height {
-                    self.dev_mode_options.dev_phone_button_hover_name = Some(button_type.clone());
+                    self.phone_dev_mode_options.back_button_select = true;
                     return Ok(());
                 }
-            }
 
-
-            // check for phone physical buttons selection
-            let pos = &self.phone_physical_buttons_state.phone_physical_buttons.home_button;
-            if adjusted_mouse_x >= pos.x 
-                && adjusted_mouse_x <= pos.x + pos.width
-                && adjusted_mouse_y >= pos.y 
-                && adjusted_mouse_y <= pos.y + pos.height {
-                self.dev_mode_options.home_button_select = true;
-                return Ok(());
-            }
-
-            let pos = &self.phone_physical_buttons_state.phone_physical_buttons.back_button;
-            if adjusted_mouse_x >= pos.x 
-                && adjusted_mouse_x <= pos.x + pos.width
-                && adjusted_mouse_y >= pos.y 
-                && adjusted_mouse_y <= pos.y + pos.height {
-                self.dev_mode_options.back_button_select = true;
-                return Ok(());
-            }
-
-            let pos = &self.phone_physical_buttons_state.phone_physical_buttons.forward_button;
-            if adjusted_mouse_x >= pos.x 
-                && adjusted_mouse_x <= pos.x + pos.width
-                && adjusted_mouse_y >= pos.y 
-                && adjusted_mouse_y <= pos.y + pos.height {
-                self.dev_mode_options.forward_button_select = true;
-                return Ok(());
-            }
-
-
-            // Check for phone selection
-            let pos = &self.phone.small_phone_position;
-            if adjusted_mouse_x >= pos.x 
-                && adjusted_mouse_x <= pos.x + pos.width
-                && adjusted_mouse_y >= pos.y 
-                && adjusted_mouse_y <= pos.y + pos.height {
-                self.dev_mode_options.dev_small_phone_selected = true;
-                return Ok(());
-                }
-
-            // Check for phone selection
-            let pos = &self.phone.position;
-            if adjusted_mouse_x >= pos.x 
-                && adjusted_mouse_x <= pos.x + pos.width
-                && adjusted_mouse_y >= pos.y 
-                && adjusted_mouse_y <= pos.y + pos.height {
-                self.dev_mode_options.dev_big_phone_selected = true;
-                return Ok(());
+                let pos = &self.phone_physical_buttons_state.phone_physical_buttons.forward_button;
+                if adjusted_mouse_x >= pos.x 
+                    && adjusted_mouse_x <= pos.x + pos.width
+                    && adjusted_mouse_y >= pos.y 
+                    && adjusted_mouse_y <= pos.y + pos.height {
+                    self.phone_dev_mode_options.forward_button_select = true;
+                    return Ok(());
                 }
 
 
+                // Check for phone selection
+                let pos = &self.phone.small_phone_position;
+                if adjusted_mouse_x >= pos.x 
+                    && adjusted_mouse_x <= pos.x + pos.width
+                    && adjusted_mouse_y >= pos.y 
+                    && adjusted_mouse_y <= pos.y + pos.height {
+                    self.phone_dev_mode_options.dev_small_phone_selected = true;
+                    return Ok(());
+                    }
 
-            self.dev_mode_options.forward_button_select = false;
-            self.dev_mode_options.back_button_select = false;
-            self.dev_mode_options.home_button_select = false;
+                // Check for phone selection
+                let pos = &self.phone.position;
+                if adjusted_mouse_x >= pos.x 
+                    && adjusted_mouse_x <= pos.x + pos.width
+                    && adjusted_mouse_y >= pos.y 
+                    && adjusted_mouse_y <= pos.y + pos.height {
+                    self.phone_dev_mode_options.dev_big_phone_selected = true;
+                    return Ok(());
+                    }
+            }
+            // end of phone dev mode selection
+
+
+            self.phone_dev_mode_options.forward_button_select = false;
+            self.phone_dev_mode_options.back_button_select = false;
+            self.phone_dev_mode_options.home_button_select = false;
             // Clicking outside any hitbox deselects everything
-            self.dev_mode_options.dev_big_phone_selected = false;
+            self.phone_dev_mode_options.dev_big_phone_selected = false;
             self.selected_character = false;
             self.selected_gateway_index = None;
-            self.dev_mode_options.dev_small_phone_selected = false;
-            self.dev_mode_options.dev_phone_button_hover_name = None;
+            self.phone_dev_mode_options.dev_small_phone_selected = false;
+            self.phone_dev_mode_options.dev_phone_button_hover_name = None;
         }
 
         // Handle existing character hover click

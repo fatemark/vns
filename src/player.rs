@@ -3,8 +3,12 @@ use serde::{Serialize, Deserialize};
 use serde_json;
 use bincode;
 use std::collections::HashMap;
+
+
+
 use crate::progress::{AllCharacterStats, make_default_progress, };
 use crate::quests::{Quest, get_all_quests};
+use crate::phone_apps::messages::{Messages, Message, receive_message};
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct PlayerStats {
@@ -47,24 +51,30 @@ pub struct Player {
 pub struct PhoneState {
     pub phone_book: Vec<String>,
     pub bangstar_access: bool,
-    pub messages: HashMap<i32, Message>,
+    pub messages: Messages,
 }
 
 
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Message {
-    pub sender: String,
-    pub title: String,
-    pub message: String,
-}
 
 pub fn get_default_phone_state() -> PhoneState {
     let phone_book = vec!["Stella".to_string(), "Mina".to_string(), "Rose".to_string(), "Trucy".to_string(), "Lin".to_string(), "Sophia".to_string(),  
     "Isabel".to_string(), "Susan".to_string()];
+
+    let mut messages: Messages = Messages { messages: HashMap::new() };
+
+    let initial_messages = receive_message(
+        messages, 
+        "Amy".to_string(), 
+        "How's life?".to_string(), 
+        "Hey [mc], how's it going? I just wanted to check in on you. We all miss you. Mom is so busy now. I don't think
+        she can handle all this trouble much longer. I'm glad i'm not in her shoes. Banks really are the worst. I wish dad was still here to help 🥺".to_string()
+    );
+
+
     PhoneState {
         phone_book: phone_book,
         bangstar_access: false,
-        messages: HashMap::new(),
+        messages: initial_messages,
     }
 }
 

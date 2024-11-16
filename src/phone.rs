@@ -221,3 +221,26 @@ pub fn get_first_phonebook_area_from_config() -> (Location) {
         Err(_) => create_first_phonebook_area_config(),
     }
 }
+
+
+pub fn create_small_phone_icon_debug_config() -> (Location) {
+    let path = "resources/phone_ui/small_phone_icon_debug.json";
+    let location = Location {
+       x: DEFAULT_POSITION.x,
+       y: DEFAULT_POSITION.y,
+       width: DEFAULT_POSITION.width,
+       height: DEFAULT_POSITION.height,
+    };
+    let _ = std::fs::write(path, serde_json::to_string_pretty(&location).unwrap());
+    location
+}
+
+
+pub fn get_small_phone_icon_debug_config() -> (Location) {
+    let path = "resources/phone_ui/small_phone_icon_debug.json";
+    match std::fs::read_to_string(path) {
+        Ok(content) => serde_json::from_str(&content).unwrap(),
+        Err(_) => create_small_phone_icon_debug_config(),
+    }
+}
+
