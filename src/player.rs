@@ -65,28 +65,35 @@ pub fn get_default_phone_state() -> PhoneState {
     let mut initial_messages = receive_message(
         messages, 
         "Amy".to_string(), 
-        "How's life?".to_string(), 
         "Hey [mc], how's it going? I just wanted to check in on you. We all miss you. Mom is so busy now. I don't think
-        she can handle all this trouble much longer. I'm glad i'm not in her shoes. Banks really are the worst. I wish dad was still here to help 🥺".to_string()
-    );
-    initial_messages = receive_message(
-        initial_messages, 
-        "Stella".to_string(), 
-        "Did you steal my ipad?".to_string(), 
-        "I looked for it everywhere. Did you take it when you moved to California? 😡".to_string()
+        she can handle all this trouble much longer. I'm glad i'm not in her shoes. Banks really are the worst. I wish dad was still here to help 🥺".to_string(),
+        None
     );
 
     initial_messages = receive_message(
         initial_messages, 
         "Stella".to_string(), 
-        "Where is it?".to_string(), 
-        "Still haven't found it. I bet you took it. Or Amy did.".to_string()
+        "I cannot find my ps5 anywhere. Did you take it?".to_string(),
+        None
+    );
+
+    initial_messages = receive_message(
+        initial_messages, 
+        "Stella".to_string(), 
+        "Still haven't found it. I bet you took it. Or Amy did.".to_string(),
+        None
+    );
+
+    initial_messages = receive_message(
+        initial_messages, 
+        "Stella".to_string(), 
+        "I looked for it everywhere. Did you take it when you moved to California? 😡 \u{1F621}".to_string(),
+        None
     );
 
     initial_messages = receive_message(
         initial_messages, 
         "Rose".to_string(), 
-        "Your father's son".to_string(), 
         "My dearest [mc], I hope this message finds you well. 
         These past few months since your father's passing have been difficult for all of us. 
         I want you to know that letting you stay with Mina wasn't an easy decision, but with all these creditors and legal matters to deal with, I needed to ensure you had stability. 
@@ -96,53 +103,61 @@ pub fn get_default_phone_state() -> PhoneState {
         [mc], no matter how strong a woman might be - and heaven knows I've had to be strong - every family needs a man who can stand tall and proud at its head. 
         It's the natural order of things. Your father understood this, and I believe you will too. You're his son, after all. His only son. 
         I pray every day that you'll grow into the kind of man he was. The kind of man who can protect and lead his family. 
-        Take care of Mina, and take care of yourself. Remember who you are - you're your father's son. With all my love, Mom".to_string()
+        Take care of Mina, and take care of yourself. Remember who you are - you're your father's son. With all my love, Mom".to_string(),
+        None
     );
 
     initial_messages = receive_message(
         initial_messages, 
         "Mina".to_string(), 
-        "[mc], forgot to buy milk and i really want to make it!".to_string(), 
-        "Pretty please could you go by the store after school?".to_string()
+        "[mc], forgot to buy milk and i really want to make pancaks! Pretty please could you go by the store after school?".to_string(),
+        None
     );
 
     initial_messages = receive_message(
         initial_messages, 
         "Susan".to_string(), 
-        "Appointment reminder".to_string(), 
-        "Hi [mc], you didn't forget your appointment, did you?".to_string()
+        "Hi [mc], you didn't forget your appointment, did you?".to_string(),
+        None
     );
 
     initial_messages = receive_message(
         initial_messages, 
         "Kathy".to_string(), 
-        "Sorry".to_string(), 
-        "Sorry [mc], I know it was a bit much. I hope I can make it up to you. Isabel gave me your number. Don't be mad at her please?".to_string()
+        "Sorry [mc], I know it was a bit much. I hope I can make it up to you. Isabel gave me your number. Don't be mad at her please?".to_string(),
+        None
     );
+
+
 
 
     initial_messages = receive_message(
         initial_messages, 
         "Isabel".to_string(), 
-        "School".to_string(), 
-        "Hey [mc], I haven't seen you around school much lately. Are you okay?".to_string()
+        "Hey [mc], I haven't seen you around school much lately. Are you okay?".to_string(),
+        None
     );
 
     initial_messages = send_message(
         initial_messages, 
         "Stella".to_string(), 
-        "I didn't take it".to_string(), 
-        "I didn't take it. I swear. I'm not even sure who took it. You're being annoying".to_string()
+        "I didn't take it. I swear. I'm not even sure who took it. You're being annoying".to_string(),
+        None
     );
 
     initial_messages = receive_message(
         initial_messages, 
         "Stella".to_string(), 
-        "Sorry".to_string(), 
-        "I'm sorry [mc]. I'm sure someone else took it. Miss you xxx".to_string()
+        "I'm sorry [mc]. I'm sure someone else took it. Miss you xxx".to_string(),
+        None
     );
 
-    println!("initial_messages: {:?}", initial_messages);
+    initial_messages = receive_message(
+        initial_messages, 
+        "Kathy".to_string(), 
+        "Miss you xx".to_string(),
+        Some("heart.png".to_string())
+    );
 
     PhoneState {
         phone_book: phone_book,

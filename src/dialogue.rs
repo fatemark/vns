@@ -784,7 +784,7 @@ impl GameState for DialogueState {
         ctx: &mut Context,
         button: event::MouseButton,
         x: f32,
-        y: f32,
+        y: f32
     ) -> GameResult {
         let window_size = ctx.gfx.window().inner_size();
         let (viewport_width, viewport_height, offset_x, offset_y) = 
