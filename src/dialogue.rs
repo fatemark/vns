@@ -54,6 +54,15 @@ struct Dialogue {
     image_offset_x: f32,
     image_offset_y: f32,
     choice_menu: Option<ChoiceMenu>,
+    scene: Option<DialogueScene>,
+    audio: Option<String>,
+}
+
+#[derive(Clone)]
+struct DialogueScene {
+    image: Option<Image>,
+    name: Option<String>,
+    text: Option<String>,
 }
 
 #[derive(Clone)]
@@ -182,7 +191,11 @@ impl DialogueSequence {
                     image_offset_x: 0.0,
                     image_offset_y: 0.0,
                     choice_menu: Some(ChoiceMenu { choices: choices_in_menu }),
+                    scene: None,
+                    audio: None,
                 });
+            } else if line.starts_with("$scene") {
+        
             } else {
                 // Normal dialogue
                 dialogues.push(parse_dialogue(&parts, player));
@@ -939,6 +952,8 @@ fn parse_dialogue(parts: &Vec<&str>, player: &Player) -> Dialogue {
         image_offset_x: num_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0.0),
         image_offset_y: num_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.0),
         choice_menu: None,
+        scene: None,
+        audio: None,
     }
 }
 
