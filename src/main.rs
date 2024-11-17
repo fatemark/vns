@@ -32,9 +32,9 @@ use player::Player;
 use world::WorldState;
 use dialogue::DialogueState;
 use locations::get_location;
-use phone::{get_phone_book_offsets_from_config, get_phone_book_offsets, get_first_phonebook_area_from_config, get_small_phone_icon_debug_config};
+use phone::{get_phone_book_offsets_from_config, get_phone_book_offsets, get_first_phonebook_area_from_config, get_small_phone_icon_debug_config, get_read_unread_message_config};
 use constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
-
+use crate::phone_apps::messages::{Message, Messages, MessagesBySender, receive_message};
 
 
 enum GameStateType {
@@ -128,10 +128,18 @@ struct MainState {
     phone_book_hover: Option<String>,
     calling_active_page: i32,
     background_music: BackgroundMusic,
-    phone_message_notifications_alerts: Vec<(String, i16)>,
-    phone_message_notifications_first_draw: Vec<bool>,
+    phone_message_notifications_alerts: VecDeque<(String, i16)>,
+    phone_message_notifications_first_draw: VecDeque<bool>,
     extra_small_icons: HashMap<String, Image>,
     small_phone_notification_image: Image,
+    pending_notifications: Vec<String>,
+    read_message_image_bg: Image,
+    unread_message_image_bg: Image,
+    read_message_image_bg_hover: Image,
+    unread_message_image_bg_hover: Image,
+    hovering_read_unread_message: Option<u8>,
+    messages_y_offset: f32,
+    entered_messages_by_sender: Option<MessagesBySender>,
 }
 
 struct BackgroundMusic {
@@ -159,7 +167,7 @@ impl MainState {
         ctx.gfx.add_font("HostGroteskBoldExtra", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-ExtraBold.ttf")?);
         ctx.gfx.add_font("HostGroteskBoldLight", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-Light.ttf")?);
         ctx.gfx.add_font("HostGroteskBoldRegular", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-Regular.ttf")?);
-
+        ctx.gfx.add_font("HostGroteskLightItalic", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-LightItalic.ttf")?);
 
         // Load stats menu overlay
         let stats_menu = Image::from_path(ctx, format!("/phone_ui/{}/stats_ui.png", player.phone_background.to_lowercase()))?;
@@ -263,6 +271,13 @@ impl MainState {
         }
 
 
+        // load read and unread message background images
+        let read_message_image_bg = Image::from_path(ctx, "/phone_ui/messages/read_message.png")?;
+        let unread_message_image_bg = Image::from_path(ctx, "/phone_ui/messages/unread_message.png")?;
+        let read_message_image_bg_hover = Image::from_path(ctx, "/phone_ui/messages/read_message_hover.png")?;
+        let unread_message_image_bg_hover = Image::from_path(ctx, "/phone_ui/messages/unread_message_hover.png")?;
+
+
         // music
         let mut background_music = audio::Source::new(ctx, "/sounds/background.mp3")?;
         background_music.set_repeat(true);  // Set music to loop
@@ -303,10 +318,18 @@ impl MainState {
                 background_music_volume: 0.5,
                 background_music_playing: true,
                 },
-                phone_message_notifications_alerts: Vec::new(),
-                phone_message_notifications_first_draw: Vec::new(),
+                phone_message_notifications_alerts: VecDeque::new(),
+                phone_message_notifications_first_draw: VecDeque::new(),
                 extra_small_icons,
-                small_phone_notification_image
+                small_phone_notification_image,
+                pending_notifications: Vec::new(),
+                read_message_image_bg,
+                unread_message_image_bg,
+                read_message_image_bg_hover,
+                unread_message_image_bg_hover,
+                hovering_read_unread_message: None,
+                messages_y_offset: 0.0,
+                entered_messages_by_sender: None,
             })
         } else {
             Ok(MainState {
@@ -341,10 +364,18 @@ impl MainState {
                 background_music_volume: 0.5,
                 background_music_playing: true,
                 },
-                phone_message_notifications_alerts: Vec::new(),
-                phone_message_notifications_first_draw: Vec::new(),
+                phone_message_notifications_alerts: VecDeque::new(),
+                phone_message_notifications_first_draw: VecDeque::new(),
                 extra_small_icons,
-                small_phone_notification_image
+                small_phone_notification_image,
+                pending_notifications: Vec::new(),
+                read_message_image_bg,
+                unread_message_image_bg,
+                read_message_image_bg_hover,
+                unread_message_image_bg_hover,
+                hovering_read_unread_message: None,
+                messages_y_offset: 0.0,
+                entered_messages_by_sender: None,
             })
         }
     }
@@ -356,8 +387,10 @@ impl MainState {
         self.player.location = previous_state_player.location;
         
         self.in_dialogue = matches!(state_type, GameStateType::Dialogue);
+        self.player.active_dialogue = previous_state_player.active_dialogue;
 
-        
+
+
         // Update background and hover images when transitioning to World state
         if matches!(state_type, GameStateType::World) {
             // Load new location and images
@@ -376,6 +409,11 @@ impl MainState {
                     Image::from_path(ctx, &bg_path)?,
                     Some(Image::from_path(ctx, hover_path)?)
                 )
+            } else if matches!(state_type, GameStateType::Dialogue) {
+                let bg_path = format!("/locations/{}/{}/default.webp",
+                    &self.player.building.to_lowercase(),
+                    location.name.to_lowercase());
+                (Image::from_path(ctx, &bg_path)?, None)
             } else {
                 let bg_path = format!("/locations/{}/{}/default.webp",
                     &self.player.building.to_lowercase(),
@@ -410,6 +448,9 @@ impl MainState {
         // Calculate scaling factors
         let scale_x = viewport_width / self.background.width() as f32;
         let scale_y = viewport_height / self.background.height() as f32;
+
+
+
 
         // Draw background
         canvas.draw(&self.background, DrawParam::default()
@@ -464,6 +505,9 @@ impl MainState {
 
         // Handle drawing for in_app home screen
         if let Some(in_app) = &self.in_app {
+
+
+
             let image: Option<&Image> = match in_app.as_str() {
                 "bank" => Some(&self.phone_bank),
                 "date_app" => Some(&self.phone_dating_home),
@@ -517,6 +561,228 @@ impl MainState {
                 }
             }
 
+            if in_app == "messages" {
+
+                if self.entered_messages_by_sender.is_none() {
+
+                    // Start masked drawing
+                    canvas.set_screen_coordinates(graphics::Rect::new(0.0, 0.0, window_width, window_height));
+                    let _ = canvas.set_scissor_rect(graphics::Rect::new(
+                        0.0,
+                        offset_y + 140.0 * scale_y,  // Top boundary
+                        window_width,
+                        viewport_height - 510.0 * scale_y  // Height (adjusted for top and bottom margins)
+                    ));
+                
+                    // Collect and sort messages by time
+                    let mut recent_messages: Vec<(u32, &String, &Message)> = Vec::new();
+                    
+                    for (sender, messages_by_sender) in &self.player.phone_state.messages.messages {
+                        if let Some((time, message)) = messages_by_sender.messages
+                            .iter()
+                            .max_by_key(|(&time, _)| time) {
+                            recent_messages.push((*time, sender, message));
+                        }
+                    }
+                    
+                    // Sort by time (most recent first)
+                    recent_messages.sort_by(|a, b| b.0.cmp(&a.0));
+                    
+                    // Display messages
+                    for (i, (_time, sender, message)) in recent_messages.iter().enumerate() {
+                        // Calculate vertical offset for each message (adjust 150.0 to change spacing)
+                        let y_offset = 220.0 * i as f32 + self.messages_y_offset;
+                        
+                        // Draw message background based on read status
+                        let bg_image = if message.read {
+                            if self.hovering_read_unread_message.is_some() && i as u8 == self.hovering_read_unread_message.unwrap() {
+                                &self.read_message_image_bg_hover
+                            } else {
+                                &self.read_message_image_bg
+                            }
+                        } else {
+                            if self.hovering_read_unread_message.is_some() && i as u8 == self.hovering_read_unread_message.unwrap() {
+                                &self.unread_message_image_bg_hover
+                            } else {
+                                &self.unread_message_image_bg
+                            }
+                        };
+
+
+                        
+                        // draw message background
+                        canvas.draw(
+                            bg_image,
+                            DrawParam::default()
+                                .scale([scale_x, scale_y])
+                                .dest([offset_x, offset_y + y_offset * scale_y])
+                        );
+                        canvas.set_premultiplied_text(false);
+
+
+                        // draw sender name in message preview
+                        let title_text = graphics::Text::new(
+                            graphics::TextFragment::new(sender.to_string())
+                                .scale(70.0 * scale_x)
+                                .font("HostGroteskBoldExtra"),
+                        );
+                        
+                        canvas.draw(
+                            &title_text,
+                            DrawParam::default()
+                                .color(graphics::Color::BLACK)
+                                .dest([offset_x + 1820.0 * scale_x, offset_y + (y_offset + 425.0) * scale_y])
+                        );
+
+
+
+                        let title = &message.title.replace("[mc]", &self.player.name);
+                        // Draw message title
+                        let truncated_title = if title.len() < 20 {
+                            title.to_owned()
+                        } else {
+                            title[0..20].to_owned() + "..."
+                        };
+                        
+                        let title_text = graphics::Text::new(
+                            graphics::TextFragment::new(truncated_title)
+                                .scale(70.0 * scale_x)
+                                .font("HostGroteskLightItalic"),
+                        );
+                        
+                        canvas.draw(
+                            &title_text,
+                            DrawParam::default()
+                                .color(graphics::Color::BLACK)
+                                .dest([offset_x + 1820.0 * scale_x, offset_y + (y_offset + 485.0) * scale_y])
+                        );
+
+
+                        // Load and draw the message icon
+                        let icon = self.extra_small_icons.get(&message.sender.to_lowercase())
+                            .expect("Icon should exist in extra_small_icons");
+                        
+                        canvas.draw(icon, DrawParam::default()
+                        .dest([offset_x + 1574.0 * scale_x, offset_y + (393.0 + y_offset) * scale_y])
+                        .scale([scale_x * 0.46, scale_y * 0.46])
+                        .color([1.0, 1.0, 1.0, 1.0]));
+
+
+                    }
+                
+                } else {
+                // draw this message exchange
+                if let Some(messages_by_sender) = &self.entered_messages_by_sender {
+                    // Combine and sort all messages
+                    let mut all_messages: Vec<(u32, &Message, bool)> = Vec::new();
+                    
+                    // Add received messages (is_sent = false)
+                    for (time, message) in &messages_by_sender.messages {
+                        all_messages.push((*time, message, false));
+                    }
+                    
+                    // Add sent messages (is_sent = true)
+                    for (time, message) in &messages_by_sender.sent_messages {
+                        all_messages.push((*time, message, true));
+                    }
+                    
+                    // Sort by time
+                    all_messages.sort_by_key(|(time, _, _)| *time);
+
+                    // Start masked drawing for scrollable area
+                    canvas.set_scissor_rect(graphics::Rect::new(
+                        offset_x + 1750.0 * scale_x,
+                        offset_y + 400.0 * scale_y,
+                        720.0 * scale_x,
+                        480.0 * scale_y
+                    ));
+
+                    let mut current_y = 400.0 + self.messages_y_offset;
+                    
+                    for (_time, message, is_sent) in all_messages {
+                        
+                        // Calculate text dimensions
+                        let text = graphics::Text::new(
+                            graphics::TextFragment::new(&message.message)
+                                .scale(40.0 * scale_x)
+                                .font("HostGroteskBoldLight")
+                        );
+                        
+                        let text_dims = text.dimensions(ctx);
+                        let text_width = text_dims.unwrap().w / scale_x;
+                        let text_height = text_dims.unwrap().h / scale_y;
+                        
+                        // Calculate rectangle dimensions and position
+                        let max_width = 500.0; // Maximum width for message bubble
+                        let padding = 20.0; // Padding inside bubble
+                        let rect_width = (text_width + padding * 2.0).min(max_width);
+                        let rect_height = text_height + padding * 2.0;
+                        
+                        let rect_x = if is_sent {
+                            1750.0 + 720.0 - rect_width - 20.0 // Right align for sent messages
+                        } else {
+                            1770.0 // Left align for received messages
+                        };
+
+                        // Create and draw message bubble
+                        let rect = graphics::Mesh::new_rounded_rectangle(
+                            ctx,
+                            graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+                            graphics::Rect::new(
+                                offset_x + rect_x * scale_x,
+                                offset_y + current_y * scale_y,
+                                rect_width * scale_x,
+                                rect_height * scale_y
+                            ),
+                            20.0, // corner radius
+                            if is_sent {
+                                graphics::Color::new(0.8, 0.9, 1.0, 1.0) // Light blue for sent
+                            } else {
+                                graphics::Color::new(1.0, 0.8, 0.9, 1.0) // Light pink for received
+                            },
+                        )?;
+                        canvas.draw(&rect, DrawParam::default());
+
+                        // Draw message text
+                        canvas.draw(
+                            &text,
+                            DrawParam::default()
+                                .dest([
+                                    offset_x + (rect_x + padding) * scale_x,
+                                    offset_y + (current_y + padding) * scale_y
+                                ])
+                                .color(graphics::Color::BLACK)
+                        );
+
+                        current_y += rect_height + 10.0; // Add spacing between messages
+                    }
+
+                    // Reset scissor rect
+                    canvas.set_scissor_rect(graphics::Rect::new(
+                        0.0,
+                        0.0,
+                        window_width,
+                        window_height
+                    ));
+                    }
+
+
+                    // Draw a rectangle with rounded corners for the message view
+                    let rect = graphics::Mesh::new_rounded_rectangle(
+                        ctx,
+                        graphics::DrawMode::Stroke(graphics::StrokeOptions::DEFAULT), // 4.0 pixel stroke width
+                        graphics::Rect::new(
+                            offset_x + 1750.0 * scale_x,
+                            offset_y + 400.0 * scale_y, 
+                            720.0 * scale_x,
+                            480.0 * scale_y
+                        ),
+                        40.0, // 40 degree corner radius
+                        graphics::Color::BLACK,
+                    )?;
+                    canvas.draw(&rect, DrawParam::default());
+                }
+            }
         }
 
 
@@ -581,7 +847,12 @@ impl MainState {
 
 
 
-
+        canvas.set_scissor_rect(graphics::Rect::new(
+            0.0,
+            0.0,
+            window_width,
+            window_height
+        ));
 
 
         Ok(())
@@ -606,6 +877,8 @@ impl EventHandler for MainState {
                 if in_phone {
                     self.phone_message_notifications_alerts.clear();
                     self.phone_message_notifications_first_draw.clear();
+                } else {
+                    self.messages_y_offset = 0.0;
                 }
             }
             if let Some(ui_change) = ui_change.small_phone_hover {
@@ -624,6 +897,7 @@ impl EventHandler for MainState {
                 self.in_app = Some(in_app);
             } else {
                 self.in_app = None;
+                self.messages_y_offset = 0.0;
             }
 
             if let Some(back_button_click) = ui_change.back_button_click {
@@ -632,6 +906,8 @@ impl EventHandler for MainState {
                         if self.calling_active_page > 0 {
                             self.calling_active_page -= 1;
                         }
+                    } else if self.in_app.as_deref() == Some("messages") {
+                        self.entered_messages_by_sender = None;
                     }
                 }
             }
@@ -645,45 +921,52 @@ impl EventHandler for MainState {
 
         }
 
+        if !self.in_phone || self.in_app.is_none() {
+            self.entered_messages_by_sender = None;
+            self.calling_active_page = 0;
+        }
+
 
 
         if !self.in_phone && !self.in_dialogue {
-            // check if any messages have been received and not notified
+            // Check for new messages and add them to pending notifications
             if !self.player.phone_state.messages.messages.is_empty() {
-                let mut senders_to_update = Vec::new();
+                let mut senders_to_notify = Vec::new();
+                
+                // First pass: collect senders that need notifications
                 for (sender, messages_by_sender) in &self.player.phone_state.messages.messages {
                     if !messages_by_sender.notified_last_message {
-                        
-                        self.phone_message_notifications_alerts.push((sender.clone(), 5000));
-                        self.phone_message_notifications_first_draw.push(true);
-                        senders_to_update.push(sender.clone());
+                        senders_to_notify.push(sender.clone());
                     }
                 }
                 
-                for sender in senders_to_update {
+                // Second pass: update the notified status and add to pending
+                for sender in senders_to_notify {
+                    self.pending_notifications.push(sender.clone());
                     if let Some(messages_by_sender) = self.player.phone_state.messages.messages.get_mut(&sender) {
                         messages_by_sender.notified_last_message = true;
                     }
                 }
             }
 
-            // Update notification timers and remove expired ones
-            let mut notifications_to_remove = Vec::new();
-            for (i, (_sender, remaining_time)) in self.phone_message_notifications_alerts.iter_mut().enumerate() {
-                if self.phone_message_notifications_first_draw[i] {
-                    self.phone_message_notifications_first_draw[i] = false;
-                    continue;
-                }
-                *remaining_time = remaining_time.saturating_sub((ctx.time.delta().as_millis() as i16));
-                if *remaining_time <= 0 {
-                    notifications_to_remove.push(i);
-                }
+            // If there's no active notification and we have pending ones, show the next one
+            if self.phone_message_notifications_alerts.is_empty() && !self.pending_notifications.is_empty() {
+                let next_sender = self.pending_notifications.remove(0);
+                self.phone_message_notifications_alerts.push_back((next_sender, 5000));
+                self.phone_message_notifications_first_draw.push_back(true);
             }
 
-            // Remove expired notifications
-            for &index in notifications_to_remove.iter().rev() {
-                self.phone_message_notifications_alerts.remove(index);
-                self.phone_message_notifications_first_draw.remove(index);
+            // Update notification timers
+            if let Some((_, remaining_time)) = self.phone_message_notifications_alerts.front_mut() {
+                if !self.phone_message_notifications_first_draw[0] {
+                    *remaining_time = remaining_time.saturating_sub(ctx.time.delta().as_millis() as i16);
+                    if *remaining_time <= 0 {
+                        self.phone_message_notifications_alerts.pop_front();
+                        self.phone_message_notifications_first_draw.pop_front();
+                    }
+                } else {
+                    self.phone_message_notifications_first_draw[0] = false;
+                }
             }
         }
 
@@ -692,6 +975,10 @@ impl EventHandler for MainState {
         // set in_phone to true if phone_dev_mode is true
         if self.player.phone_dev_mode {
             self.in_phone = true;
+        }
+        if self.player.app_dev_mode.is_some() {
+            self.in_phone = true;
+            self.in_app = self.player.app_dev_mode.clone();
         }
         // self.in_app = Some("calling".to_string()); //temporary
     
@@ -776,6 +1063,67 @@ impl EventHandler for MainState {
                 }
             }
         }
+
+        if self.in_app.is_some() && self.in_app.as_deref() == Some("messages") {
+
+            // Handle scrolling
+            if ctx.mouse.button_pressed(event::MouseButton::Left) {
+                self.messages_y_offset += dy / scale_y;
+            }
+    
+            // Reset hover state
+            self.hovering_read_unread_message = None;
+    
+            if self.entered_messages_by_sender.is_none() {
+                // Get message configuration
+                let pos = get_read_unread_message_config();
+        
+                // Collect and sort messages by time (same logic as in draw)
+                let mut recent_messages: Vec<(u32, &String, &MessagesBySender)> = Vec::new();
+                for (sender, messages_by_sender) in &self.player.phone_state.messages.messages {
+                    if let Some((time, _)) = messages_by_sender.messages
+                        .iter()
+                        .max_by_key(|(&time, _)| time) {
+                        recent_messages.push((*time, sender, messages_by_sender));
+                    }
+                }
+                recent_messages.sort_by(|a, b| b.0.cmp(&a.0));
+        
+                // Check each message area for hover
+                for (i, (_time, _sender, messages_by_sender)) in recent_messages.iter().enumerate() {
+                    let y_offset = 220.0 * i as f32 + self.messages_y_offset;
+                    
+                    // Calculate message area position with current offset
+                    let message_x = pos.x;
+                    let message_y = pos.y + y_offset;
+                    
+                    // Check if mouse is within message area
+                    if adjusted_mouse_x >= message_x 
+                        && adjusted_mouse_x <= message_x + pos.width
+                        && adjusted_mouse_y >= message_y 
+                        && adjusted_mouse_y <= message_y + pos.height {
+                        self.hovering_read_unread_message = Some(i as u8);
+                        if ctx.mouse.button_pressed(event::MouseButton::Left) {
+                            self.entered_messages_by_sender = Some((*messages_by_sender).clone());
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+
+
+
+        // let y_offset = 220.0 * i as f32 + self.messages_y_offset;
+
+        // // draw message background
+        // canvas.draw(
+        //     bg_image,
+        //     DrawParam::default()
+        //         .scale([scale_x, scale_y])
+        //         .dest([offset_x, offset_y + y_offset * scale_y])
+        // );
         
 
         Ok(())
@@ -786,35 +1134,25 @@ impl EventHandler for MainState {
 }
 
 pub fn main() -> GameResult {
-    // println!("Starting menu...");
-    // let output = Command::new("python3")
-    //     .arg("menu/menu.py")
-    //     .output()
-    //     .expect("Failed to execute Python script");
-    
-    // println!("Python stdout: {:?}", String::from_utf8_lossy(&output.stdout));
-    // println!("Python stderr: {:?}", String::from_utf8_lossy(&output.stderr));
-    
-    // let game = String::from_utf8_lossy(&output.stdout)
-    //     .trim()
-    //     .split_whitespace()  // Split by whitespace
-    //     .next()  // Take the first number
-    //     .and_then(|s| s.parse::<i32>().ok())  // Parse it
-    //     .unwrap_or(0);  // Default to 0 if parsing fails
 
-    // println!("Game value: {}", game);
 
     
     let args: Vec<String> = std::env::args().collect();
     let dev_mode = args.contains(&"--dev".to_string());
     let phone_dev_mode = args.contains(&"--phone".to_string());
-    let app_dev_mode = args.contains(&"--app".to_string());
+    let app_dev_mode = args.iter()
+        .position(|arg| arg == "--app")
+        .and_then(|i| args.get(i + 1))
+        .map(|s| s.to_string());
 
     let mut player = player::read_player_json("0");
     player.dev_mode = dev_mode;  // Set the dev_mode flag
     player.app_dev_mode = app_dev_mode;
-    player.phone_dev_mode = phone_dev_mode;
 
+    player.phone_dev_mode = phone_dev_mode;
+    if player.app_dev_mode.is_some(){
+        player.phone_dev_mode = true;
+    }
 
     let game = 1;
     if game == 1 {

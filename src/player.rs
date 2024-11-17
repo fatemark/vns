@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use crate::progress::{AllCharacterStats, make_default_progress, };
 use crate::quests::{Quest, get_all_quests};
-use crate::phone_apps::messages::{Messages, Message, receive_message};
+use crate::phone_apps::messages::{Messages, Message, receive_message, send_message};
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct PlayerStats {
@@ -39,7 +39,7 @@ pub struct Player {
     pub character_stats: AllCharacterStats,
     pub all_quests: HashMap<String, Vec<Quest>>,
     pub dev_mode: bool,
-    pub app_dev_mode: bool,
+    pub app_dev_mode: Option<String>,
     pub phone_dev_mode: bool,
     pub day_of_the_week: u8,
     pub phone_background: String,
@@ -62,14 +62,87 @@ pub fn get_default_phone_state() -> PhoneState {
 
     let mut messages: Messages = Messages { messages: HashMap::new() };
 
-    let initial_messages = receive_message(
+    let mut initial_messages = receive_message(
         messages, 
         "Amy".to_string(), 
         "How's life?".to_string(), 
         "Hey [mc], how's it going? I just wanted to check in on you. We all miss you. Mom is so busy now. I don't think
         she can handle all this trouble much longer. I'm glad i'm not in her shoes. Banks really are the worst. I wish dad was still here to help 🥺".to_string()
     );
+    initial_messages = receive_message(
+        initial_messages, 
+        "Stella".to_string(), 
+        "Did you steal my ipad?".to_string(), 
+        "I looked for it everywhere. Did you take it when you moved to California? 😡".to_string()
+    );
 
+    initial_messages = receive_message(
+        initial_messages, 
+        "Stella".to_string(), 
+        "Where is it?".to_string(), 
+        "Still haven't found it. I bet you took it. Or Amy did.".to_string()
+    );
+
+    initial_messages = receive_message(
+        initial_messages, 
+        "Rose".to_string(), 
+        "Your father's son".to_string(), 
+        "My dearest [mc], I hope this message finds you well. 
+        These past few months since your father's passing have been difficult for all of us. 
+        I want you to know that letting you stay with Mina wasn't an easy decision, but with all these creditors and legal matters to deal with, I needed to ensure you had stability. 
+        Your father... he was an extraordinary man, [mc]. The kind of man who could shoulder the weight of our entire family's future. 
+        I see so much of him in you - that same quiet strength, that same wonderfully strong energy that seems to flow through your veins. 
+        You need to learn to harness that energy, just as he did. I know this might sound strange, but you'll understand in time. 
+        [mc], no matter how strong a woman might be - and heaven knows I've had to be strong - every family needs a man who can stand tall and proud at its head. 
+        It's the natural order of things. Your father understood this, and I believe you will too. You're his son, after all. His only son. 
+        I pray every day that you'll grow into the kind of man he was. The kind of man who can protect and lead his family. 
+        Take care of Mina, and take care of yourself. Remember who you are - you're your father's son. With all my love, Mom".to_string()
+    );
+
+    initial_messages = receive_message(
+        initial_messages, 
+        "Mina".to_string(), 
+        "[mc], forgot to buy milk and i really want to make it!".to_string(), 
+        "Pretty please could you go by the store after school?".to_string()
+    );
+
+    initial_messages = receive_message(
+        initial_messages, 
+        "Susan".to_string(), 
+        "Appointment reminder".to_string(), 
+        "Hi [mc], you didn't forget your appointment, did you?".to_string()
+    );
+
+    initial_messages = receive_message(
+        initial_messages, 
+        "Kathy".to_string(), 
+        "Sorry".to_string(), 
+        "Sorry [mc], I know it was a bit much. I hope I can make it up to you. Isabel gave me your number. Don't be mad at her please?".to_string()
+    );
+
+
+    initial_messages = receive_message(
+        initial_messages, 
+        "Isabel".to_string(), 
+        "School".to_string(), 
+        "Hey [mc], I haven't seen you around school much lately. Are you okay?".to_string()
+    );
+
+    initial_messages = send_message(
+        initial_messages, 
+        "Stella".to_string(), 
+        "I didn't take it".to_string(), 
+        "I didn't take it. I swear. I'm not even sure who took it. You're being annoying".to_string()
+    );
+
+    initial_messages = receive_message(
+        initial_messages, 
+        "Stella".to_string(), 
+        "Sorry".to_string(), 
+        "I'm sorry [mc]. I'm sure someone else took it. Miss you xxx".to_string()
+    );
+
+    println!("initial_messages: {:?}", initial_messages);
 
     PhoneState {
         phone_book: phone_book,
@@ -104,7 +177,7 @@ pub fn read_player_json(save: &str) -> Player {
 
 fn default_player() -> Player {
     let default_player = Player {
-        name: "MC".to_string(),
+        name: "Kas".to_string(),
         location: "school_main_hallway".to_string(),
         building: "school".to_string(),
         inventory: HashMap::new(),
@@ -128,7 +201,7 @@ fn default_player() -> Player {
         main_story_progress: 0,
         character_stats: make_default_progress(),
         dev_mode: false,
-        app_dev_mode: false,
+        app_dev_mode: None,
         phone_dev_mode: false,
         day_of_the_week: 0,
         phone_background: "Lin".to_string(),

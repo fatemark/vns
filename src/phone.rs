@@ -1,6 +1,6 @@
 use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
-pub const DEFAULT_POSITION: Location = Location {
+pub const DEFAULT_POSITION: PhoneLocation = PhoneLocation {
     x: 1000.0, 
     y: 300.0, 
     width: 100.0, 
@@ -12,7 +12,7 @@ const PHONE_BOOK_OFFSET_Y: f32 = 100.0;
 
 #[derive(Clone, Serialize, Deserialize)] 
  
-pub struct Location {
+pub struct PhoneLocation {
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -22,15 +22,15 @@ pub struct Location {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PhonePhysicalButtons {
-    pub home_button: Location,
-    pub back_button: Location,
-    pub forward_button: Location,
+    pub home_button: PhoneLocation,
+    pub back_button: PhoneLocation,
+    pub forward_button: PhoneLocation,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Phone {
-    pub position: Location,
-    pub small_phone_position: Location,
+    pub position: PhoneLocation,
+    pub small_phone_position: PhoneLocation,
     pub active_button: PhoneButton,
     pub in_app: bool,
     pub phone_buttons: HashMap<String, PhoneButton>,
@@ -39,7 +39,7 @@ pub struct Phone {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PhoneButton {
-    pub position: Location,
+    pub position: PhoneLocation,
     pub button_type: String,
 }
 
@@ -201,9 +201,9 @@ pub fn get_phone_book_image_dimensions_from_config() -> (f32, f32) {
 }
 
 
-pub fn create_first_phonebook_area_config() -> (Location) {
+pub fn create_first_phonebook_area_config() -> (PhoneLocation) {
     let path = "resources/phone_ui/init_phonebook_area.json";
-    let location = Location {
+    let location = PhoneLocation {
        x: DEFAULT_POSITION.x,
        y: DEFAULT_POSITION.y,
        width: DEFAULT_POSITION.width,
@@ -214,7 +214,7 @@ pub fn create_first_phonebook_area_config() -> (Location) {
 }
 
 
-pub fn get_first_phonebook_area_from_config() -> (Location) {
+pub fn get_first_phonebook_area_from_config() -> (PhoneLocation) {
     let path = "resources/phone_ui/init_phonebook_area.json";
     match std::fs::read_to_string(path) {
         Ok(content) => serde_json::from_str(&content).unwrap(),
@@ -223,9 +223,9 @@ pub fn get_first_phonebook_area_from_config() -> (Location) {
 }
 
 
-pub fn create_small_phone_icon_debug_config() -> (Location) {
+pub fn create_small_phone_icon_debug_config() -> (PhoneLocation) {
     let path = "resources/phone_ui/small_phone_icon_debug.json";
-    let location = Location {
+    let location = PhoneLocation {
        x: DEFAULT_POSITION.x,
        y: DEFAULT_POSITION.y,
        width: DEFAULT_POSITION.width,
@@ -236,7 +236,7 @@ pub fn create_small_phone_icon_debug_config() -> (Location) {
 }
 
 
-pub fn get_small_phone_icon_debug_config() -> (Location) {
+pub fn get_small_phone_icon_debug_config() -> (PhoneLocation) {
     let path = "resources/phone_ui/small_phone_icon_debug.json";
     match std::fs::read_to_string(path) {
         Ok(content) => serde_json::from_str(&content).unwrap(),
@@ -244,3 +244,30 @@ pub fn get_small_phone_icon_debug_config() -> (Location) {
     }
 }
 
+
+
+pub fn read_unread_message_config() -> (PhoneLocation) {
+    let path = "resources/phone_ui/read_unread_message.json";
+    let location = PhoneLocation {
+       x: DEFAULT_POSITION.x,
+       y: DEFAULT_POSITION.y,
+       width: DEFAULT_POSITION.width,
+       height: DEFAULT_POSITION.height,
+    };
+    let _ = std::fs::write(path, serde_json::to_string_pretty(&location).unwrap());
+    location
+}
+
+
+pub fn get_read_unread_message_config() -> (PhoneLocation) {
+    let path = "resources/phone_ui/read_unread_message.json";
+    match std::fs::read_to_string(path) {
+        Ok(content) => serde_json::from_str(&content).unwrap(),
+        Err(_) => read_unread_message_config(),
+    }
+}
+
+pub fn write_read_unread_message_config(location: &PhoneLocation) {
+    let path = "resources/phone_ui/read_unread_message.json";
+    let _ = std::fs::write(path, serde_json::to_string_pretty(location).unwrap());
+}

@@ -26,7 +26,10 @@ use crate::phone::{
      write_phone_physical_buttons, 
      PhonePhysicalButtons, 
      get_first_phonebook_area_from_config,
-     get_small_phone_icon_debug_config};
+     get_small_phone_icon_debug_config,
+     get_read_unread_message_config,
+     write_read_unread_message_config,
+     PhoneLocation};
 use crate::phone_apps::messages::{Messages, MessagesBySender, Message, get_unix_time};
 
 const STATS_FONT: &str = "MeowScript";
@@ -97,7 +100,8 @@ pub struct DevMode {
     dev_small_phone_selected: bool,
     dev_big_phone_selected: bool,
     big_phone_button_hover_name: Option<String>,
-
+    dev_read_unread_message_selected: bool,
+    dev_read_unread_message_hover_postion: PhoneLocation,
 }
 
 
@@ -146,6 +150,8 @@ impl WorldState {
             dev_small_phone_selected: false,
             dev_big_phone_selected: false,
             big_phone_button_hover_name: None,
+            dev_read_unread_message_selected: false,
+            dev_read_unread_message_hover_postion: get_read_unread_message_config(),
         };
 
         let phone_physical_buttons_state = PhonePhysicalButtonsState {
@@ -241,6 +247,11 @@ impl WorldState {
                     self.phone_physical_buttons_state.phone_physical_buttons.forward_button.y += dy;
                     self.phone_physical_buttons_state.phone_physical_buttons.forward_button.width += width;
                     self.phone_physical_buttons_state.phone_physical_buttons.forward_button.height += height;
+                } else if self.phone_dev_mode_options.dev_read_unread_message_selected {
+                    self.phone_dev_mode_options.dev_read_unread_message_hover_postion.x += dx;
+                    self.phone_dev_mode_options.dev_read_unread_message_hover_postion.y += dy;
+                    self.phone_dev_mode_options.dev_read_unread_message_hover_postion.width += width;
+                    self.phone_dev_mode_options.dev_read_unread_message_hover_postion.height += height;
                 }
             }
 
@@ -282,6 +293,9 @@ impl WorldState {
                             write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
                         } if self.phone_dev_mode_options.forward_button_select {
                             write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
+                        }
+                        if self.phone_dev_mode_options.dev_read_unread_message_selected {
+                            write_read_unread_message_config(&self.phone_dev_mode_options.dev_read_unread_message_hover_postion);
                         }
                     }
                 }
@@ -509,6 +523,20 @@ impl GameState for WorldState {
         // Add debug visualization 
         if self.dev_mode {
 
+            let pos = &self.phone_dev_mode_options.dev_read_unread_message_hover_postion; 
+            let rect = graphics::Mesh::new_rectangle(
+                ctx,
+                graphics::DrawMode::fill(),
+                graphics::Rect::new(
+                    offset_x + pos.x * scale_x,
+                    offset_y + pos.y * scale_y,
+                    pos.width * scale_x,
+                    pos.height * scale_y
+                ),
+                graphics::Color::new(1.0, 0.0, 0.0, 1.0), 
+            )?;
+            canvas.draw(&rect, DrawParam::default());
+
 
             // debug visualization for phone book
             let pos = &get_first_phonebook_area_from_config(); 
@@ -696,6 +724,8 @@ impl GameState for WorldState {
 
         // Add debug visualization for phone
         if self.dev_mode && self.phone_dev_mode_options.phone_dev_mode {
+
+
 
 
 
@@ -909,6 +939,17 @@ impl GameState for WorldState {
 
             // phone buttons dev selection
             if self.phone_dev_mode_options.phone_dev_mode {
+                // Check for read unread message selection
+                let pos = &self.phone_dev_mode_options.dev_read_unread_message_hover_postion;
+                if adjusted_mouse_x >= pos.x 
+                    && adjusted_mouse_x <= pos.x + pos.width
+                    && adjusted_mouse_y >= pos.y 
+                    && adjusted_mouse_y <= pos.y + pos.height {
+                    self.phone_dev_mode_options.dev_read_unread_message_selected = true;
+                    println!("read unread message selected");
+                    return Ok(());
+                }
+
 
                     // Check for phone button selection
                 for (button_type, button) in &self.phone.big_phone_buttons {
