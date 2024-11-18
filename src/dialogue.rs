@@ -54,16 +54,11 @@ struct Dialogue {
     image_offset_x: f32,
     image_offset_y: f32,
     choice_menu: Option<ChoiceMenu>,
-    scene: Option<DialogueScene>,
+    scene_image: Option<String>,
     audio: Option<String>,
 }
 
-#[derive(Clone)]
-struct DialogueScene {
-    image: Option<Image>,
-    name: Option<String>,
-    text: Option<String>,
-}
+
 
 #[derive(Clone)]
 struct ChoiceMenu {
@@ -191,7 +186,7 @@ impl DialogueSequence {
                     image_offset_x: 0.0,
                     image_offset_y: 0.0,
                     choice_menu: Some(ChoiceMenu { choices: choices_in_menu }),
-                    scene: None,
+                    scene_image: None,
                     audio: None,
                 });
             } else if line.starts_with("$scene") {
@@ -222,9 +217,10 @@ impl DialogueState {
 
         // Load location specific dialogue sequence from file
         let progress = player.character_stats.characters.get(&player.active_dialogue).unwrap().character_progress;
+        let mut dialogue_path = String::new();
 
         let (dialogue_path, initial_dialogue) = if player.in_main_story {
-            let dialogue_path = format!("resources/dialogues/main/{}/{}.txt", &player.location.to_lowercase(), &player.active_dialogue.to_lowercase());
+            dialogue_path = format!("resources/dialogues/main/{}/{}.txt", &player.location.to_lowercase(), &player.active_dialogue.to_lowercase());
             (dialogue_path.clone(), DialogueSequence::from_file(&dialogue_path, &player)?)
         } else if player.in_quest_story_quest_id.is_some() {
             let quest_id = player.in_quest_story_quest_id.as_ref().unwrap();
@@ -233,10 +229,10 @@ impl DialogueState {
                 .find(|character| character.quests.iter().any(|quest| quest.quest_id == *quest_id))
                 .map(|character| character.character.clone())
                 .unwrap();
-            let dialogue_path = format!("resources/dialogues/quest/{}/{}/{}.txt", &quest_main_character,quest_id, quest_progress);
+            dialogue_path = format!("resources/dialogues/quest/{}/{}/{}.txt", &quest_main_character,quest_id, quest_progress);
             (dialogue_path.clone(), DialogueSequence::from_file(&dialogue_path, &player)?)
         } else {
-            let dialogue_path = format!("resources/dialogues/location_dialogue/{}/{}/{}.txt", &player.location.to_lowercase(), &player.active_dialogue.to_lowercase(), progress);
+            dialogue_path = format!("resources/dialogues/location_dialogue/{}/{}/{}.txt", &player.location.to_lowercase(), &player.active_dialogue.to_lowercase(), progress);
             (dialogue_path.clone(), DialogueSequence::from_file(&dialogue_path, &player)?)
         };
 
@@ -952,7 +948,7 @@ fn parse_dialogue(parts: &Vec<&str>, player: &Player) -> Dialogue {
         image_offset_x: num_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0.0),
         image_offset_y: num_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.0),
         choice_menu: None,
-        scene: None,
+        scene_image: None,
         audio: None,
     }
 }
@@ -973,4 +969,36 @@ fn parse_consequences(parts: &Vec<&str>, player: &Player) -> Vec<Consequence> {
         i += 3;
     }
     consequences
+}
+
+
+// example of a scene dialogue line:
+// $scene rainy_new_york_day rose "This is where he was born. Our hero. My hero..." 0.mp3
+fn parse_scene_dialogue(parts: &Vec<&str>, mut dialogue_path: &str) -> Dialogue {
+    // Extract the directory path and number from the dialogue file path
+    let path = Path::new(dialogue_path);
+    let parent_dir = path.parent().unwrap_or(Path::new("")).to_str().unwrap_or("");
+    let file_stem = path.file_stem().unwrap_or_default().to_str().unwrap_or("");
+    dialogue_path = parent_dir;
+
+
+    let scene_image = parts[1];
+    let name = parts[2];
+    let text = parts[3];
+    let audio = parts[4];
+ 
+
+    let scene_image_path = format!(parent_dir + "/{}/{}.png", &file_stem, &scene_image);
+    let scene_image = Image::from_path(ctx, Path::new(&scene_image_path)).unwrap();
+    Dialogue {
+        text: text.to_string(),
+        name: name.to_string(),
+        character_emotion: "none".to_string(),
+        image_scale: 1.0,
+        image_offset_x: 0.0,
+        image_offset_y: 0.0,
+        choice_menu: None,
+        scene_image: scene_image,
+        audio: Some(audio.to_string()),
+        
 }
