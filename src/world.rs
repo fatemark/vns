@@ -109,8 +109,11 @@ pub struct DevMode {
 impl WorldState {
     pub fn new(ctx: &mut Context, player: Player) -> GameResult<WorldState> {
 
-        let dev_mode = player.dev_mode;
-
+        let mut dev_mode = player.dev_mode;
+        if player.dialogue_dev_mode {
+            dev_mode = false;
+        }
+        println!("dev_mode: {:?}", dev_mode);
         let font_data = FontData::from_path(ctx, "/fonts/MeowScript-Regular.ttf")?;
         ctx.gfx.add_font("MeowScript", font_data);
 

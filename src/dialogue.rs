@@ -14,7 +14,7 @@ use std::any::Any;
 use crate::constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
 use crate::{GameState, MainState, ScaledDrawing, GameStateType, UIChange};
 use crate::player::Player;
-use crate::quests::{check_active_quest};
+use crate::quests::{check_active_quest, increase_progress};
 
 
 const MAX_CACHED_IMAGES: usize = 30;
@@ -35,6 +35,8 @@ pub struct DialogueState {
     dev_mode: bool,
     draw_scene_image: bool,
     current_audio: Option<audio::Source>,
+    quest_character: String,
+    play_quest_dialogue: bool,
 }
 
 
@@ -97,6 +99,7 @@ enum ButtonAction {
     Back,
     Save,
 }
+
 
 impl DialogueSequence {
     pub fn from_file(file_path: &str, player: &Player) -> GameResult<DialogueSequence> {
@@ -303,6 +306,8 @@ impl DialogueState {
             dev_mode,
             draw_scene_image: false,
             current_audio: None,
+            quest_character,
+            play_quest_dialogue,
         };
         // Preload initial images
         if let Some(dialogue_sequence) = &state.current_dialogue_sequence {
@@ -399,11 +404,11 @@ impl DialogueState {
                 let current_dialogue = &mut dialogue_sequence.dialogues[self.current_dialogue_index];
                 
                 // Handle image scaling with + and - keys
-                if ctx.keyboard.is_key_pressed(KeyCode::Equals) {
-                    current_dialogue.image_scale += 0.1;
+                if ctx.keyboard.is_key_pressed(KeyCode::W) {
+                    current_dialogue.image_scale += 0.01;
                 }
-                if ctx.keyboard.is_key_pressed(KeyCode::Minus) {
-                    current_dialogue.image_scale -= 0.1;
+                if ctx.keyboard.is_key_pressed(KeyCode::S) {
+                    current_dialogue.image_scale -= 0.01;
                 }
 
                 // Handle image position with arrow keys
@@ -427,7 +432,11 @@ impl DialogueState {
 
             // Save changes if needed
             if should_save {
-                //println!("Current image with scale {} and offset {} {}", &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].image_scale, &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].image_offset_x, &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].image_offset_y);
+                println!("image scale: {:?}", current_dialogue.image_scale);
+                println!("image offset x: {:?}", current_dialogue.image_offset_x);
+                println!("image offset y: {:?}", current_dialogue.image_offset_y);
+
+
             }
         }
         
@@ -494,9 +503,12 @@ impl DialogueState {
                 self.image_load_queue.clear();
                 self.preloaded_images.clear();
 
+                if self.play_quest_dialogue {
+                    self.player = increase_progress(self.player.clone(), self.quest_character.clone());
+                    self.player.in_quest_story_quest_id = None;
+                    self.player.in_quest_story_progress = None;
+                }
 
-                self.player.in_quest_story_quest_id = None;
-                self.player.in_quest_story_progress = None;
                 self.should_transition_to_world = true;
                 self.player.in_dialogue = false;
             } else {
@@ -715,16 +727,42 @@ impl GameState for DialogueState {
 
         // Adjust other drawing coordinates based on the viewport
         // Draw character (adjust position based on viewport)
-        if let (Some(dialogue_sequence), Some(character_image)) = (&self.current_dialogue_sequence, &self.current_character_image) {
-            let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
-            canvas.draw(character_image, DrawParam::default()
-                .scale([scale_x * current_dialogue.image_scale, scale_y * current_dialogue.image_scale])
-                .dest([
-                    offset_x + current_dialogue.image_offset_x,
-                    offset_y + current_dialogue.image_offset_y
-                ]));
-        }
+        // if let (Some(dialogue_sequence), Some(character_image)) = (&self.current_dialogue_sequence, &self.current_character_image) {
+        //     let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
+        //     canvas.draw(character_image, DrawParam::default()
+        //         .scale([scale_x * current_dialogue.image_scale, scale_y * current_dialogue.image_scale])
+        //         .dest([
+        //             offset_x + current_dialogue.image_offset_x,
+        //             offset_y + current_dialogue.image_offset_y
+        //         ]));
+        // }
         
+
+        if let (Some(dialogue_sequence), Some(character_image)) = (&self.current_dialogue_sequence, &self.current_character_image) {
+            // Get image dimensions
+            let image_width = character_image.width() as f32;
+            let image_height = character_image.height() as f32;
+            
+            // Calculate target height (3/4 of viewport height)
+            let target_height = viewport_height * 0.8;  // This will make the image start 1/4 from top
+
+            // Calculate scale to fit height
+            let image_scale = target_height / image_height;
+            
+            // Calculate scaled dimensions
+            let scaled_width = image_width * image_scale;
+            let scaled_height = image_height * image_scale;
+            
+            // Center horizontally and align bottom with viewport bottom
+            let x = offset_x + (viewport_width - scaled_width) / 2.0;
+            let y = offset_y + viewport_height - scaled_height;
+            
+            canvas.draw(character_image, DrawParam::default()
+                .scale([image_scale, image_scale])
+                .dest([x, y]));
+        }
+
+
         // Draw dialogue box (adjust position based on viewport)
         if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
             let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];

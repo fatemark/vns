@@ -38,7 +38,7 @@ use phone::{get_phone_book_offsets_from_config, get_phone_book_offsets, get_firs
 use constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
 use crate::phone_apps::messages::{Message, Messages, MessagesBySender, receive_message};
 use crate::helper::create_mixed_text;
-
+use crate::quests::{check_active_quest};
 enum GameStateType {
     Dialogue,
     World,
@@ -109,6 +109,7 @@ struct MainState {
     background: Image,
     character_hover_image: Option<Image>,
     stats_menu: Image,
+    small_phone: Image,
     stats_menu_small_phone_hover: Image,
     in_phone: bool,
     big_phone_homepage: Image,
@@ -184,8 +185,9 @@ impl MainState {
 
 
         // Load stats menu overlay
-        let stats_menu = Image::from_path(ctx, format!("/phone_ui/{}/stats_ui.png", player.phone_background.to_lowercase()))?;
-        let stats_menu_small_phone_hover = Image::from_path(ctx, format!("/phone_ui/{}/stats_ui_phone_light.png", player.phone_background.to_lowercase()))?;
+        let stats_menu = Image::from_path(ctx, format!("/phone_ui/ui.png"))?;
+        let stats_menu_small_phone_hover = Image::from_path(ctx, format!("/phone_ui/{}/small_phone_hover.png", player.phone_background.to_lowercase()))?;
+        let small_phone = Image::from_path(ctx, format!("/phone_ui/{}/small_phone.png", player.phone_background.to_lowercase()))?;
         let big_phone_homepage = Image::from_path(ctx, format!("/phone_ui/{}/big.png", player.phone_background.to_lowercase()))?;
         
         let mut phone_button_hover_images = HashMap::new();
@@ -307,6 +309,7 @@ impl MainState {
                 background,
                 character_hover_image,
                 stats_menu,
+                small_phone,
                 in_phone: false,
                 small_phone_hover: false,
                 stats_menu_small_phone_hover,
@@ -355,6 +358,7 @@ impl MainState {
                 background,
                 character_hover_image,
                 stats_menu,
+                small_phone,
                 in_phone: false,
                 small_phone_hover: false,
                 stats_menu_small_phone_hover,
@@ -398,7 +402,7 @@ impl MainState {
         }
     }
 
-    fn transition_state(&mut self, ctx: &mut Context, state_type: GameStateType) -> GameResult {
+    fn transition_state(&mut self, ctx: &mut Context, mut state_type: GameStateType) -> GameResult {
         // Get updated player state
         let previous_state_player = self.current_state.get_player();
        // location changes are handled in the world state or dialogue state
@@ -444,7 +448,25 @@ impl MainState {
             // Update the MainState images
             self.background = new_background;
             self.character_hover_image = new_hover_image;
+
+            // check for auto initiator quest dialogue
+            println!("player progress: {:?}", self.player.all_quests);
+            println!("player building: {:?}", self.player.building);
+            println!("player location: {:?}", self.player.location);
+            println!("player time: {:?}", self.player.time);
+            let quest_dialogue = check_active_quest(&self.player, &self.player.building, &self.player.location, &self.player.time);            
+            println!("quest_dialogue: {:?}", quest_dialogue);
+            let auto_initiator = if quest_dialogue.is_some() {
+                quest_dialogue.as_ref().unwrap().3.clone()
+            } else {
+                false
+            };
+            if auto_initiator {
+                state_type = GameStateType::Dialogue;
+            }
         }
+
+
     
         // Create new state
         self.current_state = match state_type {
@@ -495,8 +517,14 @@ impl MainState {
         canvas.draw(&self.stats_menu, DrawParam::default()
             .scale([scale_x, scale_y])
             .dest([offset_x, offset_y])
-            .color([1.0, 1.0, 1.0, if self.in_dialogue || self.in_phone || self.small_phone_hover || self.hovering_button { 0.0 } else { 1.0 }]));
+            .color([1.0, 1.0, 1.0, if self.in_dialogue { 0.0 } else { 1.0 }]));
     
+        // draw small phone
+        canvas.draw(&self.small_phone, DrawParam::default()
+            .scale([scale_x, scale_y])
+            .dest([offset_x, offset_y])
+            .color([1.0, 1.0, 1.0, if self.in_dialogue || self.in_phone { 0.0 } else { 1.0 }]));
+
 
         canvas.draw(&self.stats_menu_small_phone_hover, DrawParam::default()
             .scale([scale_x, scale_y])
@@ -1336,8 +1364,11 @@ pub fn main() -> GameResult {
         .position(|arg| arg == "--app")
         .and_then(|i| args.get(i + 1))
         .map(|s| s.to_string());
+    let dialogue_dev_mode = args.contains(&"--dialogue".to_string());
 
     let mut player = player::read_player_json("0");
+    player.dialogue_dev_mode = dialogue_dev_mode;
+
     player.dev_mode = dev_mode;  // Set the dev_mode flag
     player.app_dev_mode = app_dev_mode;
 

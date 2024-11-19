@@ -24,8 +24,52 @@ pub struct CharacterStats {
 
 
 pub fn get_all_characters() -> Vec<String> {
-    vec!["Stella".to_string(), "Mina".to_string(), "Rose".to_string(), "Trucy".to_string(), "Lin".to_string(), "Sophia".to_string(),  
-    "Isabel".to_string(), "Susan".to_string(), "Kathy".to_string()]
+    vec![
+        // mc family
+        "Stella".to_string(),
+        "Amy".to_string(), 
+        "Rose".to_string(), 
+
+        // mc step family
+        "Mina".to_string(), 
+        "Trucy".to_string(),
+
+        // students
+        // lin family
+        "Lin".to_string(),
+
+        // lisa family
+        "Lisa".to_string(),
+
+        // isabel family
+        "Isabel".to_string(),
+
+        // esther family
+        "Esther".to_string(),
+        "Leah".to_string(),
+
+        // melissa family
+        "Melissa".to_string(),
+
+        // kathy family
+        "Kathy".to_string(),
+        "Margaret".to_string(),
+        "Thomas".to_string(),
+
+        // teachers
+        "Sophia".to_string(),
+        "Gwen".to_string(),
+        "Jada".to_string(),
+        "Kira".to_string(),
+        
+        // hospital
+        "Susan".to_string(),
+        
+        // others
+        "Lola".to_string(),
+        "Claire".to_string(),
+        
+         ]
 }
 
 
@@ -43,7 +87,7 @@ pub fn make_default_progress() -> AllCharacterStats {
     set_number_true("Stella", true, &mut progress);
     set_number_true("Mina", true, &mut progress);
     set_number_true("Rose", true, &mut progress);
-    set_number_true("Trucy", true, &mut progress);
+    set_number_true("Amy", true, &mut progress);
 
     progress
 }
