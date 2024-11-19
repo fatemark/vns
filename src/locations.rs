@@ -172,7 +172,22 @@ pub fn get_location(player: &Player) -> Location {
                     gateways
                 },
             }
-        } else {
+        } else if player.location == "lunchroom" {
+            Location { 
+                name: player.location.clone(), 
+                character: if player.time == 1 && !(6..=7).contains(&player.day_of_the_week) {
+                    Some(Character { 
+                        name: "Kathy".to_string(), 
+                        position: get_character_position(&player.building, &player.location, &player.time, "Kathy")
+                    })
+                } else {
+                    None
+                },
+                exit_location: "school_main_hallway".to_string(),
+                exit,
+                gateways: None,
+            }
+        } else {            
             Location { name: player.location.clone(), character: None, exit_location: "".to_string(), exit: false, gateways: None }
         }
     } else {

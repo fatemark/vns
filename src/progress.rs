@@ -25,7 +25,7 @@ pub struct CharacterStats {
 
 pub fn get_all_characters() -> Vec<String> {
     vec!["Stella".to_string(), "Mina".to_string(), "Rose".to_string(), "Trucy".to_string(), "Lin".to_string(), "Sophia".to_string(),  
-    "Isabel".to_string(), "Susan".to_string()]
+    "Isabel".to_string(), "Susan".to_string(), "Kathy".to_string()]
 }
 
 

@@ -165,6 +165,11 @@ struct PhoneBookImage {
 
 impl MainState {
     fn new(ctx: &mut Context, player: Player) -> GameResult<MainState> {
+
+        let quests = quests::get_all_quests(&player);
+        let mut player = player;
+        player.all_quests = quests;
+
         // add fonts
         ctx.gfx.add_font("MeowScript", FontData::from_path(ctx, "/fonts/MeowScript-Regular.ttf")?);
         ctx.gfx.add_font("HostGroteskBold", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-Bold.ttf")?);
@@ -291,7 +296,7 @@ impl MainState {
         let mut background_music = audio::Source::new(ctx, "/sounds/background.mp3")?;
         background_music.set_repeat(true);  // Set music to loop
         background_music.play(ctx)?;  // Play music
-        background_music.set_volume(0.0);
+        background_music.set_volume(0.3);
         
         
         if player.in_dialogue {
@@ -396,18 +401,18 @@ impl MainState {
     fn transition_state(&mut self, ctx: &mut Context, state_type: GameStateType) -> GameResult {
         // Get updated player state
         let previous_state_player = self.current_state.get_player();
-        // location changes are handled in the world state or dialogue state
-        self.player.location = previous_state_player.location;
-        
-        self.in_dialogue = matches!(state_type, GameStateType::Dialogue);
-        self.player.active_dialogue = previous_state_player.active_dialogue;
+       // location changes are handled in the world state or dialogue state
 
+        
+        self.player = previous_state_player;
+        self.in_dialogue = matches!(state_type, GameStateType::Dialogue);
 
 
         // Update background and hover images when transitioning to World state
         if matches!(state_type, GameStateType::World) {
             // Load new location and images
             let location = get_location(&self.player);
+
             let (new_background, new_hover_image) = if let Some(character) = &location.character {
                 let bg_path = format!("/locations/{}/{}/{}.webp", 
                     &self.player.building.to_lowercase(), 
@@ -423,6 +428,8 @@ impl MainState {
                     Some(Image::from_path(ctx, hover_path)?)
                 )
             } else if matches!(state_type, GameStateType::Dialogue) {
+
+
                 let bg_path = format!("/locations/{}/{}/default.webp",
                     &self.player.building.to_lowercase(),
                     location.name.to_lowercase());
@@ -461,7 +468,6 @@ impl MainState {
         // Calculate scaling factors
         let scale_x = viewport_width / self.background.width() as f32;
         let scale_y = viewport_height / self.background.height() as f32;
-
 
 
 
@@ -511,7 +517,7 @@ impl MainState {
                         .color([1.0, 1.0, 1.0, 1.0]));
                 }
             }
-
+        
 
 
 
@@ -1088,10 +1094,6 @@ impl EventHandler for MainState {
                     }
                 }
             }
-
-
-
-            
 
         }
 

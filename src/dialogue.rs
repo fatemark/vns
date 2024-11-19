@@ -1,6 +1,7 @@
 use ggez::{Context, GameResult};
 use ggez::graphics::{self, DrawParam, Image, Drawable};
 use ggez::input::keyboard::KeyCode;
+use ggez::audio::{self, SoundSource};
 use std::fs::File;
 use std::path::Path;
 use std::collections::HashMap;
@@ -13,7 +14,7 @@ use std::any::Any;
 use crate::constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
 use crate::{GameState, MainState, ScaledDrawing, GameStateType, UIChange};
 use crate::player::Player;
-
+use crate::quests::{check_active_quest};
 
 
 const MAX_CACHED_IMAGES: usize = 30;
@@ -32,6 +33,8 @@ pub struct DialogueState {
     player: Player,
     should_transition_to_world: bool,
     dev_mode: bool,
+    draw_scene_image: bool,
+    current_audio: Option<audio::Source>,
 }
 
 
@@ -118,7 +121,7 @@ impl DialogueSequence {
             // Split the line into parts
             let parts: Vec<&str> = line.split_whitespace().collect();
             // Skip if we don't have at least a name and emotion
-            if parts.len() < 2 {
+            if parts.len() == 1 {
                 continue;
             }
 
@@ -169,8 +172,6 @@ impl DialogueSequence {
                     let consequence_parts: Vec<&str> = consequence_line.split_whitespace().collect();
                     let consequences = parse_consequences(&consequence_parts, &player);
                     
-                    println!("Choice dialogue: {}", choice_dialogue.text);
-                    println!("Response dialogue: {}", response_dialogue.text);
                     choices_in_menu.push(ChoiceOption { 
                         choice_dialogue, 
                         response_dialogue, 
@@ -190,7 +191,7 @@ impl DialogueSequence {
                     audio: None,
                 });
             } else if line.starts_with("$scene") {
-        
+                dialogues.push(parse_scene_dialogue(&parts, &file_path, &player));
             } else {
                 // Normal dialogue
                 dialogues.push(parse_dialogue(&parts, player));
@@ -208,30 +209,43 @@ impl DialogueSequence {
 
 impl DialogueState {
 
-    pub fn new(ctx: &mut Context, player: Player) -> GameResult<DialogueState> {
+    pub fn new(ctx: &mut Context, mut player: Player) -> GameResult<DialogueState> {
         // Get command line arguments
 
 
         let dev_mode = player.dev_mode;
+        let quest_dialogue = check_active_quest(&player, &player.building, &player.location, &player.time);
+        println!("building: {:?}, location: {:?}, time: {:?}", player.building, player.location, player.time);
+        let mut play_quest_dialogue = false;
+        let mut quest_character = String::new();
+        if quest_dialogue.is_some() {
+            player.in_quest_story_quest_id = Some(quest_dialogue.as_ref().unwrap().0);
+            player.in_quest_story_progress = Some(quest_dialogue.as_ref().unwrap().1);
+            quest_character = quest_dialogue.as_ref().unwrap().2.clone();
+            play_quest_dialogue = true;
+        }
 
 
         // Load location specific dialogue sequence from file
-        let progress = player.character_stats.characters.get(&player.active_dialogue).unwrap().character_progress;
+        
+        
         let mut dialogue_path = String::new();
 
         let (dialogue_path, initial_dialogue) = if player.in_main_story {
-            dialogue_path = format!("resources/dialogues/main/{}/{}.txt", &player.location.to_lowercase(), &player.active_dialogue.to_lowercase());
+            player.in_main_story = false;
+            let main_story_quests = player.all_quests.quests.get("main").unwrap();
+            let current_quest_item_id = main_story_quests.get(player.main_story_progress as usize).unwrap().active_quest_item_id;
+            dialogue_path = format!("resources/dialogues/main/{}/{}.txt", &player.main_story_progress, &current_quest_item_id);
             (dialogue_path.clone(), DialogueSequence::from_file(&dialogue_path, &player)?)
-        } else if player.in_quest_story_quest_id.is_some() {
-            let quest_id = player.in_quest_story_quest_id.as_ref().unwrap();
-            let quest_progress = player.in_quest_story_progress.unwrap();
-            let quest_main_character = player.character_stats.characters.values()
-                .find(|character| character.quests.iter().any(|quest| quest.quest_id == *quest_id))
-                .map(|character| character.character.clone())
-                .unwrap();
-            dialogue_path = format!("resources/dialogues/quest/{}/{}/{}.txt", &quest_main_character,quest_id, quest_progress);
+            
+        } else if play_quest_dialogue {
+
+            dialogue_path = format!("resources/dialogues/quest/{}/{}/{}.txt", &quest_character, &player.in_quest_story_quest_id.unwrap(), &player.in_quest_story_progress.unwrap());
+            println!("dialogue_path: {:?}", dialogue_path);
             (dialogue_path.clone(), DialogueSequence::from_file(&dialogue_path, &player)?)
         } else {
+            println!("active dialogue: {:?}", player.active_dialogue);
+            let progress = player.character_stats.characters.get(&player.active_dialogue).unwrap().character_progress;
             dialogue_path = format!("resources/dialogues/location_dialogue/{}/{}/{}.txt", &player.location.to_lowercase(), &player.active_dialogue.to_lowercase(), progress);
             (dialogue_path.clone(), DialogueSequence::from_file(&dialogue_path, &player)?)
         };
@@ -287,6 +301,8 @@ impl DialogueState {
             player,
             should_transition_to_world: false,
             dev_mode,
+            draw_scene_image: false,
+            current_audio: None,
         };
         // Preload initial images
         if let Some(dialogue_sequence) = &state.current_dialogue_sequence {
@@ -325,6 +341,15 @@ impl DialogueState {
                         }
                     }
                 }
+                if dialogue.scene_image.is_some() &&
+                 !self.preloaded_images.contains_key(&dialogue.scene_image.as_ref().unwrap().to_string()) &&
+                 !self.image_load_queue.contains(&dialogue.scene_image.as_ref().unwrap().to_string()) {
+                    if i < priority_end {
+                        priority_queue.push(dialogue.scene_image.as_ref().unwrap().to_string());
+                    } else {
+                        normal_queue.push(dialogue.scene_image.as_ref().unwrap().to_string());
+                    }
+                }
             }
     
             // Add priority images first, then normal ones
@@ -339,6 +364,12 @@ impl DialogueState {
                         let expected_path = format!("/characters/{}/{}.png",
                             if dialogue.name == "mc_thoughts" { "mc" } else { &dialogue.name }.to_lowercase(),
                             dialogue.character_emotion.to_lowercase());
+                        if image_path == &expected_path {
+                            return true;
+                        }
+                    }
+                    if dialogue.scene_image.is_some() {
+                        let expected_path = dialogue.scene_image.as_ref().unwrap().to_string();
                         if image_path == &expected_path {
                             return true;
                         }
@@ -396,7 +427,7 @@ impl DialogueState {
 
             // Save changes if needed
             if should_save {
-                println!("Current image with scale {} and offset {} {}", &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].image_scale, &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].image_offset_x, &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].image_offset_y);
+                //println!("Current image with scale {} and offset {} {}", &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].image_scale, &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].image_offset_x, &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].image_offset_y);
             }
         }
         
@@ -404,15 +435,7 @@ impl DialogueState {
     }
 
 
-    fn save_dialogue_changes(&mut self) -> GameResult {
-        
-        for dialogue in &mut self.current_dialogue_sequence.as_mut().unwrap().dialogues {
-            println!("Dialogue: {}", dialogue.text);
-        }
 
-
-        Ok(())
-    }
 
     // Update go_back_dialogue method similarly
     fn go_back_dialogue(&mut self, ctx: &mut Context) -> GameResult {
@@ -422,6 +445,26 @@ impl DialogueState {
                 let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
                 self.dialogue = Some(current_dialogue.text.clone());
                 
+
+
+            // Play audio if present
+            if let Some(audio_path) = &current_dialogue.audio {
+                println!("playing audio: {:?}", audio_path);
+                // Stop previous audio if it exists
+                if let Some(current_audio) = &mut self.current_audio {
+                    current_audio.stop(ctx)?;
+                }
+                
+                match audio::Source::new(ctx, format!("{}", audio_path)) {
+                    Ok(mut audio) => {
+                        audio.set_volume(5.0);
+                        audio.play(ctx)?;
+                        self.current_audio = Some(audio);
+                    },
+                    Err(e) => println!("Failed to load audio {}: {}", audio_path, e)
+                    }
+                }
+
                 if current_dialogue.character_emotion.to_lowercase() != "none" && !current_dialogue.character_emotion.is_empty() {
                     let image_path = format!("/characters/{}/{}.png", 
                         if current_dialogue.name == "mc_thoughts" { "mc" } else { &current_dialogue.name }.to_lowercase(),
@@ -450,11 +493,34 @@ impl DialogueState {
                 self.current_character_image = None;
                 self.image_load_queue.clear();
                 self.preloaded_images.clear();
+
+
+                self.player.in_quest_story_quest_id = None;
+                self.player.in_quest_story_progress = None;
                 self.should_transition_to_world = true;
+                self.player.in_dialogue = false;
             } else {
                 let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
                 self.dialogue = Some(current_dialogue.text.clone());
                 
+            // Play audio if present
+            if let Some(audio_path) = &current_dialogue.audio {
+                println!("playing audio: {:?}", audio_path);
+                // Stop previous audio if it exists
+                if let Some(current_audio) = &mut self.current_audio {
+                    current_audio.stop(ctx)?;
+                }
+                
+                match audio::Source::new(ctx, format!("{}", audio_path)) {
+                    Ok(mut audio) => {
+                        audio.set_volume(5.0);
+                        audio.play(ctx)?;
+                        self.current_audio = Some(audio);
+                    },
+                    Err(e) => println!("Failed to load audio {}: {}", audio_path, e)
+                }
+            }
+
                 // Only attempt to load an image if character_emotion is not "none" and not empty
                 if current_dialogue.character_emotion.to_lowercase() != "none" && !current_dialogue.character_emotion.is_empty() {
                     let image_path = format!("/characters/{}/{}.png", 
@@ -466,7 +532,6 @@ impl DialogueState {
                     
                     // If not preloaded, add to queue for future loading
                     if self.current_character_image.is_none() && !self.image_load_queue.contains(&image_path) {
-                        println!("Image not found in preloaded images, queueing: {}", image_path);
                         self.image_load_queue.push(image_path);
                     }
                 } else {
@@ -582,11 +647,11 @@ impl GameState for DialogueState {
                             self.preloaded_images.insert(image_path, image);
                         }
                         Err(e) => {
-                            println!("Failed to load image {}: {}", image_path, e);
+                          // println!("Failed to load image in fn update {}: {}", image_path, e);
                         }
                     }
                 } else {
-                    println!("Image {} does not exist", image_path);
+                  // println!("Image {} does not exist in fn update", image_path);
                 }
             }
         }
@@ -615,6 +680,38 @@ impl GameState for DialogueState {
         let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
         let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
         
+
+        self.draw_scene_image = false;
+        // Draw scene image if present
+        if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
+            let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
+            if let Some(scene_image_path) = &current_dialogue.scene_image {
+                // Try to get from preloaded images first
+              //  println!("scene_image_path drawing: {:?}", scene_image_path);
+                let scene_image = if let Some(preloaded) = self.preloaded_images.get(scene_image_path) {
+                    preloaded
+                } else {
+                    // Load directly if not preloaded
+                    match Image::from_path(ctx, scene_image_path) {
+                        Ok(img) => {
+                            self.preloaded_images.insert(scene_image_path.clone(), img);
+                            self.preloaded_images.get(scene_image_path).unwrap()
+                        },
+                        Err(error) => {
+                            return Ok(());
+                        }
+                    }
+                };
+
+                canvas.draw(scene_image, DrawParam::default()
+                    .scale([scale_x, scale_y])
+                    .dest([offset_x, offset_y]));
+
+                self.draw_scene_image = true;
+              //  println!("draw_scene_image in dialogue.rs: {:?}", self.draw_scene_image);
+                
+            }
+        }
 
         // Adjust other drawing coordinates based on the viewport
         // Draw character (adjust position based on viewport)
@@ -857,10 +954,10 @@ impl GameState for DialogueState {
                                 
                                 // If image wasn't preloaded, load it directly
                                 if self.current_character_image.is_none() {
-                                    println!("Image not found in preloaded images, loading: {}", image_path);
+                                  //  println!("Image not found in preloaded images, loading: {}", image_path);
                                     match Image::from_path(ctx, Path::new(&image_path)) {
                                         Ok(image) => self.current_character_image = Some(image),
-                                        Err(e) => println!("Failed to load image {}: {}", image_path, e)
+                                        Err(e) =>  println!("Failed to load image {}: {}", image_path, e)
                                     }
                                 }
                             } else {
@@ -924,15 +1021,19 @@ impl GameState for DialogueState {
 
 fn parse_dialogue(parts: &Vec<&str>, player: &Player) -> Dialogue {
     // Reconstruct the dialogue text which might contain spaces
+    // println!("parts: {:?}", parts);
+
     let text_parts: Vec<&str> = parts[2..].iter()
         .take_while(|s| !s.parse::<f32>().is_ok())
         .map(|&s| s)
         .collect();
+    // println!("text_parts: {:?}", text_parts);
     let mut text = if !text_parts.is_empty() {
         text_parts.join(" ").trim_matches('"').to_string()
     } else {
         "...".to_string() // Default text if none provided
     };
+    // println!("text: {:?}", text);
 
     // Replace [mc] with player name
     text = text.replace("[mc]", &player.name);
@@ -953,6 +1054,73 @@ fn parse_dialogue(parts: &Vec<&str>, player: &Player) -> Dialogue {
     }
 }
 
+// example of a scene dialogue line:
+// $scene rainy_new_york_day rose "This is where he was born. Our hero. My hero..." 0.mp3
+fn parse_scene_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player) -> Dialogue {
+    if parts.len() > 2 {
+        let name = parts[2];
+        
+        // Get text parts starting from index 3 (after $scene, scene_name, and character_name)
+        let text_parts: Vec<&str> = parts[3..].iter()
+            .take_while(|s| !s.ends_with(".mp3"))
+            .map(|&s| s)
+            .collect();
+            
+        let mut text = if !text_parts.is_empty() {
+            text_parts.join(" ").trim_matches('"').to_string()
+        } else {
+            "...".to_string()
+        };
+        
+        // Replace [mc] with player name
+        text = text.replace("[mc]", &player.name);
+
+        // Get audio file (last part that ends with .mp3)
+        let audio = parts.iter()
+            .find(|&&s| s.ends_with(".mp3"))
+            .map(|&s| s.to_string());
+
+        // Update scene image path construction
+        let scene_image = parts[1];
+        println!("{}", dialogue_path);
+        
+        let scene_image_path = format!("{}/{}.png", dialogue_path.trim_start_matches("resources").trim_end_matches(".txt"), scene_image);
+        let audio_path = format!("{}/{}", dialogue_path.trim_start_matches("resources").trim_end_matches(".txt"), audio.unwrap());
+
+       
+        Dialogue {
+            text,
+            name: name.to_string(),
+            character_emotion: "none".to_string(),
+            image_scale: 1.0,
+            image_offset_x: 0.0,
+            image_offset_y: 0.0,
+            choice_menu: None,
+            scene_image: Some(scene_image_path),
+            audio: Some(audio_path),
+        }
+    } else {
+        // Update scene image path construction in the else block too
+        let scene_image = if parts.len() > 1 { parts[1] } else { "none" };
+        let scene_image_path = format!("/dialogues/main/0/0/{}.png", scene_image);
+        
+        Dialogue {
+            text: "none".to_string(),
+            name: "none".to_string(),
+            character_emotion: "none".to_string(),
+            image_scale: 1.0,
+            image_offset_x: 0.0,
+            image_offset_y: 0.0,
+            choice_menu: None,
+            scene_image: Some(scene_image_path),
+            audio: None,
+        }
+    }
+}
+
+
+
+
 
 fn parse_consequences(parts: &Vec<&str>, player: &Player) -> Vec<Consequence> {
     let mut consequences = Vec::new();
@@ -972,33 +1140,3 @@ fn parse_consequences(parts: &Vec<&str>, player: &Player) -> Vec<Consequence> {
 }
 
 
-// example of a scene dialogue line:
-// $scene rainy_new_york_day rose "This is where he was born. Our hero. My hero..." 0.mp3
-fn parse_scene_dialogue(parts: &Vec<&str>, mut dialogue_path: &str) -> Dialogue {
-    // Extract the directory path and number from the dialogue file path
-    let path = Path::new(dialogue_path);
-    let parent_dir = path.parent().unwrap_or(Path::new("")).to_str().unwrap_or("");
-    let file_stem = path.file_stem().unwrap_or_default().to_str().unwrap_or("");
-    dialogue_path = parent_dir;
-
-
-    let scene_image = parts[1];
-    let name = parts[2];
-    let text = parts[3];
-    let audio = parts[4];
- 
-
-    let scene_image_path = format!(parent_dir + "/{}/{}.png", &file_stem, &scene_image);
-    let scene_image = Image::from_path(ctx, Path::new(&scene_image_path)).unwrap();
-    Dialogue {
-        text: text.to_string(),
-        name: name.to_string(),
-        character_emotion: "none".to_string(),
-        image_scale: 1.0,
-        image_offset_x: 0.0,
-        image_offset_y: 0.0,
-        choice_menu: None,
-        scene_image: scene_image,
-        audio: Some(audio.to_string()),
-        
-}

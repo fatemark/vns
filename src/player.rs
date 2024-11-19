@@ -3,11 +3,12 @@ use serde::{Serialize, Deserialize};
 use serde_json;
 use bincode;
 use std::collections::HashMap;
+use std::default::Default;
 
 
 
 use crate::progress::{AllCharacterStats, make_default_progress, };
-use crate::quests::{Quest, get_all_quests};
+use crate::quests::{Quest, get_all_quests, AllProgress, Item};
 use crate::phone_apps::messages::{Messages, Message, receive_message, send_message};
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -22,12 +23,27 @@ pub struct PlayerStats {
     pub infamy: i64,
 }
 
+impl Default for PlayerStats {
+    fn default() -> Self {
+        PlayerStats {
+            money: 0,
+            health: 0,
+            energy: 0,
+            intelligence: 0,
+            strength: 0,
+            fame: 0,
+            loyalty: 0,
+            infamy: 0,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Player {
     pub name: String,
     pub location: String,
     pub building: String,
-    pub inventory: HashMap<String, i32>,
+    pub inventory: Vec<Item>,
     pub player_stats: PlayerStats,
     pub time: u8, // 0 for morning, 1 for afternoon, 2 for evening, 3 for night
     pub active_dialogue: String,
@@ -37,7 +53,7 @@ pub struct Player {
     pub in_quest_story_progress: Option<i32>,
     pub main_story_progress: i32,
     pub character_stats: AllCharacterStats,
-    pub all_quests: HashMap<String, Vec<Quest>>,
+    pub all_quests: AllProgress,
     pub dev_mode: bool,
     pub app_dev_mode: Option<String>,
     pub phone_dev_mode: bool,
@@ -193,9 +209,9 @@ pub fn read_player_json(save: &str) -> Player {
 fn default_player() -> Player {
     let default_player = Player {
         name: "Kas".to_string(),
-        location: "school_main_hallway".to_string(),
+        location: "lunchroom".to_string(),
         building: "school".to_string(),
-        inventory: HashMap::new(),
+        inventory: Vec::new(),
         player_stats: PlayerStats {
             money: 101_000_000_000,
             health: 9,
@@ -206,9 +222,11 @@ fn default_player() -> Player {
             loyalty: 100,
             infamy: 0,
         },
-        all_quests: get_all_quests(),
-        time: 0,
-        active_dialogue: "Lin".to_string(),
+        all_quests: AllProgress {
+            quests: HashMap::new(),
+        },
+        time: 1,
+        active_dialogue: "main".to_string(),
         in_dialogue: false,
         in_main_story: false,
         in_quest_story_quest_id: None,
