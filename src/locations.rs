@@ -13,7 +13,8 @@ pub const DEFAULT_POSITION: Position = Position {
 pub struct Location {
     pub name: String, // Make these public
     pub character: Option<Character>,
-    pub exit_location: String,
+    pub exit_location: Option<String>,
+    pub exit_building: Option<String>,
     pub exit: bool,
     pub gateways: Option<Vec<GateWay>>,
 }
@@ -29,169 +30,429 @@ pub fn get_location(player: &Player) -> Location {
     let exit = true;
     let gateways = get_gateways(&player.building, &player.location);
     if player.building == "school" {
-        if player.location == "sophia_classroom" {
-            Location { 
-                name: player.location.clone(), 
-                character: if player.time == 0 && !(6..=7).contains(&player.day_of_the_week){
-                    Some(Character { 
-                        name: "Sophia".to_string(), 
-                        position: get_character_position(&player.building, &player.location, &player.time, "Sophia")
-                    })
-                } else {
-                    None
-                },
-                exit_location: "school_main_hallway".to_string(),
-                exit,
-                gateways,
-            }
-        } else if player.location == "school_main_hallway" {
-            Location { 
-                name: player.location.clone(), 
-                character: if player.time == 0 && !(6..=7).contains(&player.day_of_the_week){
-                    Some(Character { 
-                        name: "Lin".to_string(), 
-                        position: get_character_position(&player.building, &player.location, &player.time, "Lin")
-                    })
-                } else {
-                    None
-                },
-                exit_location: "school_entrance".to_string(),
-                exit,
-                gateways,
-            }
-        } else if player.location == "computer_lab" {
-            Location { 
-                name: player.location.clone(), 
-                character: if player.time == 0 && !(6..=7).contains(&player.day_of_the_week){
-                    Some(Character { 
-                        name: "Melissa".to_string(), 
-                        position: get_character_position(&player.building, &player.location, &player.time, "Melissa")
-                    })
-                } else {
-                    None
-                },
-                exit_location: "school_main_hallway".to_string(),
-                exit,
-                gateways,
-            }
-        } else if player.location == "gwen_classroom" {
-            Location { 
-                name: player.location.clone(), 
-                character: if player.time == 0 && !(6..=7).contains(&player.day_of_the_week){
-                    Some(Character { 
-                        name: "Gwen".to_string(), 
-                        position: get_character_position(&player.building, &player.location, &player.time, "Gwen")
-                    })
-                } else {
-                    None
-                },
-                exit_location: "school_entrance".to_string(),
-                exit,
-                gateways,
-            }
-        } else if player.location == "gwen_office" {
-            Location { 
-                name: player.location.clone(), 
-                character: if player.time == 1 && !(6..=7).contains(&player.day_of_the_week) {
-                    Some(Character { 
-                        name: "Gwen".to_string(), 
-                        position: get_character_position(&player.building, &player.location, &player.time, "Gwen")
-                    })
-                } else {
-                    None
-                },
-                exit_location: "school_entrance".to_string(),
-                exit,
-                gateways,
-            }
-        } else if player.location == "jada_classroom" {
-            Location { 
-                name: player.location.clone(), 
-                character: if player.time == 0 && !(6..=7).contains(&player.day_of_the_week) {
-                    Some(Character { 
-                        name: "Jada".to_string(), 
-                        position: get_character_position(&player.building, &player.location, &player.time, "Jada")
-                    })
-                } else {
-                    None
-                },
-                exit_location: "school_entrance".to_string(),
-                exit,
-                gateways,
-            }
-        } else if player.location == "jada_office" {
-            Location { 
-                name: player.location.clone(), 
-                character: if player.time == 1 && !(6..=7).contains(&player.day_of_the_week) {
-                    Some(Character { 
-                        name: "Jada".to_string(), 
-                        position: get_character_position(&player.building, &player.location, &player.time, "Jada")
-                    })
-                } else {
-                    None
-                },
-                exit_location: "school_entrance".to_string(),
-                exit,
-                gateways,
-            }
-        } else if player.location == "lockers" {
-            Location { 
-                name: player.location.clone(), 
-                character: if player.time == 1 && !(6..=7).contains(&player.day_of_the_week) {
-                    Some(Character { 
-                        name: "Lisa".to_string(), 
-                        position: get_character_position(&player.building, &player.location, &player.time, "Lisa")
-                    })
-                } else {
-                    None
-                },
-                exit_location: "school_entrance".to_string(),
-                exit,
-                gateways,
-            }
-        } else if player.location == "school_entrance" {
-            Location { 
-                name: player.location.clone(), 
-                character: if player.time == 1 && !(6..=7).contains(&player.day_of_the_week) {
-                    Some(Character { 
-                        name: "Isabel".to_string(), 
-                        position: get_character_position(&player.building, &player.location, &player.time, "Isabel")
-                    })
-                } else {
-                    None
-                },
-                exit_location: "city".to_string(),
-                exit,
-                gateways: if player.time == 1 && !(6..=7).contains(&player.day_of_the_week) {
-                    let mut real_gateways = gateways;
-                    if let Some(ref mut gw) = real_gateways {
-                        gw.retain(|g| g.leading_to_location != "lockers"); // Example of removing a gateway
-                    }
-                    real_gateways
-                } else {
-                    gateways
-                },
-            }
-        } else if player.location == "lunchroom" {
-            Location { 
-                name: player.location.clone(), 
-                character: if player.time == 1 && !(6..=7).contains(&player.day_of_the_week) {
-                    Some(Character { 
-                        name: "Kathy".to_string(), 
-                        position: get_character_position(&player.building, &player.location, &player.time, "Kathy")
-                    })
-                } else {
-                    None
-                },
-                exit_location: "school_main_hallway".to_string(),
-                exit,
-                gateways: None,
-            }
-        } else {            
-            Location { name: player.location.clone(), character: None, exit_location: "".to_string(), exit: false, gateways: None }
+        get_school_location(&player, exit, gateways)
+    } else if player.building == "mina_home" {
+        get_mina_home_location(&player, exit, gateways)
+    } else if player.building == "world" {
+        get_world_location(&player, exit, gateways)
+    } else {
+        Location { name: player.location.clone(), character: None, exit_location: None, exit_building: None, exit: false, gateways: None }
+    }
+}
+
+pub fn get_default_location(building: &str) -> String {
+    if building == "world" {
+        "city".to_string()
+    } else if building == "school" {
+        "front_door".to_string()
+    } else if building == "mina_home" {
+        "facade".to_string()
+    } else {
+        "".to_string()
+    }
+}
+
+
+fn get_world_location(player: &Player, exit: bool, gateways: Option<Vec<GateWay>>) -> Location {
+    if player.location == "city" {
+        Location { 
+            name: player.location.clone(), 
+            character: None,
+            exit_location: None,
+            exit_building: None,
+            exit: false,
+            gateways,
         }
     } else {
-        Location { name: player.location.clone(), character: None, exit_location: "".to_string(), exit: false, gateways: None }
+        get_school_location(player, exit, gateways)
+    }
+}
+
+
+
+fn get_mina_home_location(player: &Player, exit: bool, gateways: Option<Vec<GateWay>>) -> Location {
+    if player.location == "facade" {
+        Location { 
+            name: player.location.clone(), 
+            character: None,
+            exit_location: Some("city".to_string()),
+            exit_building: Some("world".to_string()),
+            exit,
+            gateways: if player.time <= 1 { gateways } else { None },
+        }
+    } else if player.location == "hall" {
+        let character = if false { // TODO: add character for quest
+            Some(Character { 
+                name: "Mina".to_string(), 
+                position: get_character_position(&player.building, &player.location, &player.time, "Mina")
+            })
+        } else {
+            None
+        };
+        Location { 
+            name: player.location.clone(), 
+            character: character.clone(),
+            exit_location: Some("facade".to_string()),
+            exit_building: None,
+            exit,
+            gateways: if character.is_some() && gateways.is_some() {
+                Some(exclude_gateways(gateways.as_ref().unwrap(), "stairs_hallway"))
+            } else {
+                gateways
+            },
+        }
+    } else if player.location == "bathroom" {
+        let character = if false{ // TODO: add character for quest
+            Some(Character { 
+                name: "Mina".to_string(), 
+                position: get_character_position(&player.building, &player.location, &player.time, "Mina")
+            })
+        } else {
+            None
+        };
+        Location { 
+            name: player.location.clone(), 
+            character: character.clone(),
+            exit_location: Some("hall".to_string()),
+            exit_building: None,
+            exit,
+            gateways,
+        }
+    } else if player.location == "living_room" {
+        let character = if player.time == 2 { // TODO: add character for quest
+            Some(Character { 
+                name: "Mina".to_string(), 
+                position: get_character_position(&player.building, &player.location, &player.time, "Mina")
+            })
+        } else {
+            None
+        };
+        Location { 
+            name: player.location.clone(), 
+            character: character.clone(),
+            exit_location: Some("hall".to_string()),
+            exit_building: None,
+            exit,
+            gateways,
+        }
+    } else if player.location == "stairs_hallway" {
+        let character = if false { // TODO: add character for quest
+            Some(Character { 
+                name: "Chris".to_string(), 
+                position: get_character_position(&player.building, &player.location, &player.time, "Chris")
+            })
+        } else {
+            None
+        };
+        Location { 
+            name: player.location.clone(), 
+            character: character.clone(),
+            exit_location: Some("hall".to_string()),
+            exit_building: None,
+            exit,
+            gateways: if character.is_some() && gateways.is_some() {
+                Some(exclude_gateways(gateways.as_ref().unwrap(), "upstairs_hallway"))
+            } else {
+                gateways
+            },    
+        }
+    } else if player.location == "upstairs_hallway" {
+        let character = if false { // TODO: add character for quest
+            Some(Character { 
+                name: "Chris".to_string(), 
+                position: get_character_position(&player.building, &player.location, &player.time, "Puck")
+            })
+        } else {
+            None
+        };
+        Location { 
+            name: player.location.clone(), 
+            character: character.clone(),
+            exit_location: Some("stairs_hallway".to_string()),
+            exit_building: None,
+            exit,
+            gateways: if character.is_some() && gateways.is_some() {
+                Some(exclude_gateways(gateways.as_ref().unwrap(), "mina_bedroom"))
+            } else {
+                gateways
+            },    
+        }
+    } else if player.location == "mina_bedroom" {
+        let character = if player.time == 0 { // TODO: add character for quest
+            Some(Character { 
+                name: "Mina".to_string(), 
+                position: get_character_position(&player.building, &player.location, &player.time, "Mina")
+            })
+        } else {
+            None
+        };
+        Location { 
+            name: player.location.clone(), 
+            character: character.clone(),
+            exit_location: Some("upstairs_hallway".to_string()),
+            exit_building: None,
+            exit,
+            gateways,    
+        }
+    } else if player.location == "balcony" {
+        let character = if false { // TODO: add character for quest
+            Some(Character { 
+                name: "Mina".to_string(), 
+                position: get_character_position(&player.building, &player.location, &player.time, "Mina")
+            })
+        } else {
+            None
+        };
+        Location { 
+            name: player.location.clone(), 
+            character: character.clone(),
+            exit_location: Some("mina_bedroom".to_string()),
+            exit_building: None,
+            exit,
+            gateways,    
+        }
+    } else if player.location == "mc_bedroom" {
+        let character = if false { // TODO: add character for quest
+            Some(Character { 
+                name: "Casey".to_string(), 
+                position: get_character_position(&player.building, &player.location, &player.time, "Casey")
+            })
+        } else {
+            None
+        };
+        Location { 
+            name: player.location.clone(), 
+            character: character.clone(),
+            exit_location: Some("upstairs_hallway".to_string()),
+            exit_building: None,
+            exit,
+            gateways,    
+        }
+    } else if player.location == "kitchen" {
+        let character = if false { // TODO: add character for quest
+            Some(Character { 
+                name: "Mina".to_string(), 
+                position: get_character_position(&player.building, &player.location, &player.time, "Mina")
+            })
+        } else {
+            None
+        };
+        Location { 
+            name: player.location.clone(), 
+            character: character.clone(),
+            exit_location: Some("stairs_hallway".to_string()),
+            exit_building: None,
+            exit,
+            gateways,
+        }
+    } else if player.location == "basement" {
+        let character = if false { // TODO: add character for quest
+            Some(Character { 
+                name: "Casey".to_string(), 
+                position: get_character_position(&player.building, &player.location, &player.time, "Casey")
+            })
+        } else {
+            None
+        };
+        Location { 
+            name: player.location.clone(), 
+            character: character.clone(),
+            exit_location: Some("kitchen".to_string()),
+            exit_building: None,
+            exit,
+            gateways,
+        }
+    }
+    
+    else {           
+        Location { name: player.location.clone(), character: None, exit_location: None, exit_building: None, exit: false, gateways: None }
+    }
+}
+
+
+
+
+
+fn get_school_location(player: &Player, exit: bool, gateways: Option<Vec<GateWay>>) -> Location {
+    if player.location == "sophia_classroom" {
+        Location { 
+            name: player.location.clone(), 
+            character: if player.time == 0 && !(6..=7).contains(&player.day_of_the_week){
+                Some(Character { 
+                    name: "Sophia".to_string(), 
+                    position: get_character_position(&player.building, &player.location, &player.time, "Sophia")
+                })
+            } else {
+                None
+            },
+            exit_location: Some("school_main_hallway".to_string()),
+            exit_building: None,
+            exit,
+            gateways,
+        }
+    } else if player.location == "school_main_hallway" {
+        Location { 
+            name: player.location.clone(), 
+            character: if player.time == 0 && !(6..=7).contains(&player.day_of_the_week){
+                Some(Character { 
+                    name: "Lin".to_string(), 
+                    position: get_character_position(&player.building, &player.location, &player.time, "Lin")
+                })
+            } else {
+                None
+            },
+            exit_location: Some("school_entrance".to_string()),
+            exit_building: None,
+            exit,
+            gateways,
+        }
+    } else if player.location == "computer_lab" {
+        Location { 
+            name: player.location.clone(), 
+            character: if player.time == 0 && !(6..=7).contains(&player.day_of_the_week){
+                Some(Character { 
+                    name: "Melissa".to_string(), 
+                    position: get_character_position(&player.building, &player.location, &player.time, "Melissa")
+                })
+            } else {
+                None
+            },
+            exit_location: Some("school_main_hallway".to_string()),
+            exit_building: None,
+            exit,
+            gateways,
+        }
+    } else if player.location == "gwen_classroom" {
+        Location { 
+            name: player.location.clone(), 
+            character: if player.time == 0 && !(6..=7).contains(&player.day_of_the_week){
+                Some(Character { 
+                    name: "Gwen".to_string(), 
+                    position: get_character_position(&player.building, &player.location, &player.time, "Gwen")
+                })
+            } else {
+                None
+            },
+            exit_location: Some("school_entrance".to_string()),
+            exit_building: None,
+            exit,
+            gateways,
+        }
+    } else if player.location == "gwen_office" {
+        Location { 
+            name: player.location.clone(), 
+            character: if player.time == 1 && !(6..=7).contains(&player.day_of_the_week) {
+                Some(Character { 
+                    name: "Gwen".to_string(), 
+                    position: get_character_position(&player.building, &player.location, &player.time, "Gwen")
+                })
+            } else {
+                None
+            },
+            exit_location: Some("school_entrance".to_string()),
+            exit_building: None,
+            exit,
+            gateways,
+        }
+    } else if player.location == "jada_classroom" {
+        Location { 
+            name: player.location.clone(), 
+            character: if player.time == 0 && !(6..=7).contains(&player.day_of_the_week) {
+                Some(Character { 
+                    name: "Jada".to_string(), 
+                    position: get_character_position(&player.building, &player.location, &player.time, "Jada")
+                })
+            } else {
+                None
+            },
+            exit_location: Some("school_entrance".to_string()),
+            exit_building: None,
+            exit,
+            gateways,
+        }
+    } else if player.location == "jada_office" {
+        Location { 
+            name: player.location.clone(), 
+            character: if player.time == 1 && !(6..=7).contains(&player.day_of_the_week) {
+                Some(Character { 
+                    name: "Jada".to_string(), 
+                    position: get_character_position(&player.building, &player.location, &player.time, "Jada")
+                })
+            } else {
+                None
+            },
+            exit_location: Some("school_entrance".to_string()),
+            exit_building: None,
+            exit,
+            gateways,
+        }
+    } else if player.location == "lockers" {
+        Location { 
+            name: player.location.clone(), 
+            character: if player.time == 1 && !(6..=7).contains(&player.day_of_the_week) {
+                Some(Character { 
+                    name: "Lisa".to_string(), 
+                    position: get_character_position(&player.building, &player.location, &player.time, "Lisa")
+                })
+            } else {
+                None
+            },
+            exit_location: Some("school_entrance".to_string()),
+            exit_building: None,
+            exit,
+            gateways,
+        }
+    } else if player.location == "school_entrance" {
+        Location { 
+            name: player.location.clone(), 
+            character: if player.time == 1 && !(6..=7).contains(&player.day_of_the_week) {
+                Some(Character { 
+                    name: "Isabel".to_string(), 
+                    position: get_character_position(&player.building, &player.location, &player.time, "Isabel")
+                })
+            } else {
+                None
+            },
+            exit_location: Some("front_door".to_string()),
+            exit_building: None,
+            exit,
+            gateways: if player.time == 1 && !(6..=7).contains(&player.day_of_the_week) {
+                let mut real_gateways = gateways;
+                if let Some(ref mut gw) = real_gateways {
+                    gw.retain(|g| g.leading_to_location != "lockers"); // Example of removing a gateway
+                }
+                real_gateways
+            } else {
+                gateways
+            },
+        }
+    } else if player.location == "lunchroom" {
+        Location { 
+            name: player.location.clone(), 
+            character: if player.time == 1 && !(6..=7).contains(&player.day_of_the_week) {
+                Some(Character { 
+                    name: "Kathy".to_string(), 
+                    position: get_character_position(&player.building, &player.location, &player.time, "Kathy")
+                })
+            } else {
+                None
+            },
+            exit_location: Some("school_main_hallway".to_string()),
+            exit_building: None,
+            exit,
+            gateways: None,
+        }
+    } else if player.location == "front_door" {
+        Location { 
+            name: player.location.clone(), 
+            character: None,
+            exit_location: Some("city".to_string()),
+            exit_building: Some("world".to_string()),
+            exit,
+            gateways: if player.time <= 1 { gateways } else { None },
+        }
+    } else {           
+        Location { name: player.location.clone(), character: None, exit_location: None, exit_building: None, exit: false, gateways: None }
     }
 }
 
@@ -312,3 +573,12 @@ pub fn write_gateways(building: &str, location: &str, gateways: &Vec<GateWay>) {
         .unwrap_or_default();
     let _ = std::fs::write(&path, json);
 }
+
+
+fn exclude_gateways(gateways: &Vec<GateWay>, exclude: &str) -> Vec<GateWay> {
+    gateways.iter()
+        .filter(|g| g.leading_to_location != exclude)
+        .cloned()
+        .collect()
+}
+

@@ -15,7 +15,7 @@ use crate::{GameState, MainState, ScaledDrawing, DialogueState, GameStateType, U
 
 
 use crate::player::{Player, PlayerStats};
-use crate::locations::{Location, get_location, write_gateways, write_character_position};
+use crate::locations::{Location, get_location, write_gateways, write_character_position, get_default_location};
 use crate::helper::{format_number, format_bank_balance};
 use crate::constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
 use crate::phone::{
@@ -263,7 +263,10 @@ impl WorldState {
 
         fn save_positions(&self) {
             if self.dev_mode {
+                if let Some(gateways) = &self.current_location.gateways {
 
+                    write_gateways(&self.player.building, &self.current_location.name, &gateways);
+                }
                 if let Some(character) = &self.current_location.character {
                     write_character_position(
                         &self.player.building,
@@ -272,9 +275,6 @@ impl WorldState {
                         &character.name,
                         &character.position
                     );
-                    if let Some(gateways) = &self.current_location.gateways {
-                        write_gateways(&self.player.building, &self.current_location.name, &gateways);
-                    }
 
                     if self.phone_dev_mode_options.phone_dev_mode {
                         if self.phone_dev_mode_options.dev_small_phone_selected {
@@ -328,12 +328,12 @@ impl GameState for WorldState {
         let adjusted_mouse_y = (mouse_pos.y - offset_y) / scale_y;
         // Check if mouse is hovering over character position with scaling
 
+        use ggez::input::keyboard::KeyCode;
 
 
         // Add keyboard movement in dev mode
         if self.dev_mode {
             
-            use ggez::input::keyboard::KeyCode;
             const MOVE_SPEED: f32 = 1.0;
             
             if ctx.keyboard.is_key_pressed(KeyCode::Left) {
@@ -366,9 +366,16 @@ impl GameState for WorldState {
                 ctx.keyboard.is_key_pressed(KeyCode::RControl)
             ) {
                 self.save_positions();
-         }
+            }
         }
 
+
+            if ctx.keyboard.is_key_pressed(KeyCode::D) && ctx.keyboard.is_key_pressed(KeyCode::LControl) {
+                self.dev_mode = true;
+            }
+            if ctx.keyboard.is_key_pressed(KeyCode::D) && ctx.keyboard.is_key_pressed(KeyCode::RControl) {
+                self.dev_mode = false;
+            }
 
         self.phone_button_hover = None;
         // Check for phone button selection
@@ -394,6 +401,23 @@ impl GameState for WorldState {
                 self.phone_hover = false;
             }
         }
+
+
+        
+        if !self.in_phone {
+            let pos = &self.phone.small_phone_position;
+            let small_phone_rect = graphics::Rect::new(
+                        offset_x + pos.x * scale_x,
+                        offset_y + pos.y * scale_y,
+                        pos.width * scale_x,
+                        pos.height * scale_y
+            );
+
+            self.small_phone_hover = small_phone_rect.contains([mouse_pos.x, mouse_pos.y]);
+        } else {
+            self.small_phone_hover = false;
+        }
+
 
 
         // Check if mouse is hovering over character position with scaling
@@ -425,19 +449,21 @@ impl GameState for WorldState {
                 self.is_hovering_gateway = false;
                 self.hover_gateway_index = None;
 
+                if !self.small_phone_hover {
                 // Update hover state for each gateway
-                for (i, gateway) in gateways.iter().enumerate() {
-                    let pos = &gateway.position;
-                    let is_hovering = adjusted_mouse_x >= pos.x 
-                        && adjusted_mouse_x <= pos.x + pos.width
-                        && adjusted_mouse_y >= pos.y 
-                        && adjusted_mouse_y <= pos.y + pos.height;
-                    
-                    self.gateway_hover_images[i].1 = is_hovering;
-                    
-                    if is_hovering {
-                        self.is_hovering_gateway = true;
-                        self.hover_gateway_index = Some(i);
+                    for (i, gateway) in gateways.iter().enumerate() {
+                        let pos = &gateway.position;
+                        let is_hovering = adjusted_mouse_x >= pos.x 
+                            && adjusted_mouse_x <= pos.x + pos.width
+                            && adjusted_mouse_y >= pos.y 
+                            && adjusted_mouse_y <= pos.y + pos.height;
+                        
+                        self.gateway_hover_images[i].1 = is_hovering;
+                        
+                        if is_hovering {
+                            self.is_hovering_gateway = true;
+                            self.hover_gateway_index = Some(i);
+                        }
                     }
                 }
             }
@@ -460,19 +486,7 @@ impl GameState for WorldState {
         }
 
 
-        if !self.in_phone {
-            let pos = &self.phone.small_phone_position;
-            let small_phone_rect = graphics::Rect::new(
-                        offset_x + pos.x * scale_x,
-                        offset_y + pos.y * scale_y,
-                        pos.width * scale_x,
-                        pos.height * scale_y
-            );
 
-            self.small_phone_hover = small_phone_rect.contains([mouse_pos.x, mouse_pos.y]);
-        } else {
-            self.small_phone_hover = false;
-        }
 
 
         Ok(())
@@ -910,6 +924,8 @@ impl GameState for WorldState {
             let adjusted_mouse_x = (x - offset_x) / scale_x;
             let adjusted_mouse_y = (y - offset_y) / scale_y;
 
+
+            
             // Check for character selection
             if let Some(character) = &self.current_location.character {
                 let pos = &character.position;
@@ -1042,6 +1058,21 @@ impl GameState for WorldState {
             self.phone_dev_mode_options.dev_phone_button_hover_name = None;
         }
 
+
+
+        // handle small phone click
+        if button == MouseButton::Left && self.small_phone_hover {
+            self.in_phone = true;
+
+            return Ok(());
+        }
+
+        if button == MouseButton::Left && !self.phone_hover && self.in_phone{
+            self.in_phone = false;
+            self.in_app = None;
+        }
+
+
         // Handle existing character hover click
         if button == MouseButton::Left && self.is_hovering && !self.in_phone {
            self.player.active_dialogue = self.current_location.character.as_ref().unwrap().name.clone();
@@ -1053,7 +1084,12 @@ impl GameState for WorldState {
         if button == MouseButton::Left && self.is_hovering_gateway {
             if let Some(gateways) = &self.current_location.gateways {
                 if let Some(hover_gateway_index) = self.hover_gateway_index {
-                    self.player.location = gateways[hover_gateway_index].leading_to_location.clone();
+                    if self.player.building == "world" {
+                        self.player.building = gateways[hover_gateway_index].leading_to_location.clone();
+                        self.player.location = get_default_location(&gateways[hover_gateway_index].leading_to_location.clone());
+                    } else {
+                        self.player.location = gateways[hover_gateway_index].leading_to_location.clone();
+                    }
                     self.should_reload_world = true;
                 }
             }
@@ -1069,22 +1105,18 @@ impl GameState for WorldState {
                     self.in_app = None;
                 }
             } else {
-                self.player.location = self.current_location.exit_location.clone();
+                if let Some(exit_location) = &self.current_location.exit_location {
+                    self.player.location = exit_location.clone();
+                }
+                if let Some(exit_building) = &self.current_location.exit_building {
+                    self.player.building = exit_building.clone();
+                }
                 self.should_reload_world = true;
             }
             return Ok(());
         }
 
-        // handle small phone click
-        if button == MouseButton::Left && self.small_phone_hover {
-            self.in_phone = true;
-            return Ok(());
-        }
 
-        if button == MouseButton::Left && !self.phone_hover && self.in_phone{
-            self.in_phone = false;
-            self.in_app = None;
-        }
 
 
         if button == MouseButton::Left && self.in_phone {

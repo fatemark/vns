@@ -39,6 +39,9 @@ use constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
 use crate::phone_apps::messages::{Message, Messages, MessagesBySender, receive_message};
 use crate::helper::create_mixed_text;
 use crate::quests::{check_active_quest};
+
+
+
 enum GameStateType {
     Dialogue,
     World,
@@ -488,8 +491,8 @@ impl MainState {
             self.current_state.get_scaled_dimensions(window_width, window_height);
         
         // Calculate scaling factors
-        let scale_x = viewport_width / self.background.width() as f32;
-        let scale_y = viewport_height / self.background.height() as f32;
+        let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
+        let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
 
 
 
@@ -497,6 +500,7 @@ impl MainState {
         canvas.draw(&self.background, DrawParam::default()
             .scale([scale_x, scale_y])
             .dest([offset_x, offset_y]));
+
 
         // Draw character hover image if present
         if let Some(hover_image) = &self.character_hover_image {
@@ -513,39 +517,118 @@ impl MainState {
         }
 
 
+
+        Ok(())
+    }
+
+
+    fn draw_ui(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
+        let window_size = ctx.gfx.window().inner_size();
+        let window_width = window_size.width as f32;
+        let window_height = window_size.height as f32;
+        
+        // Get scaled dimensions
+        let (viewport_width, viewport_height, offset_x, offset_y) = 
+            self.current_state.get_scaled_dimensions(window_width, window_height);
+        
+        // Calculate scaling factors
+        let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
+        let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
+
         // Draw stats menu
         canvas.draw(&self.stats_menu, DrawParam::default()
             .scale([scale_x, scale_y])
             .dest([offset_x, offset_y])
             .color([1.0, 1.0, 1.0, if self.in_dialogue { 0.0 } else { 1.0 }]));
-    
-        // draw small phone
-        canvas.draw(&self.small_phone, DrawParam::default()
-            .scale([scale_x, scale_y])
-            .dest([offset_x, offset_y])
-            .color([1.0, 1.0, 1.0, if self.in_dialogue || self.in_phone { 0.0 } else { 1.0 }]));
-
-
-        canvas.draw(&self.stats_menu_small_phone_hover, DrawParam::default()
-            .scale([scale_x, scale_y])
-            .dest([offset_x, offset_y])
-            .color([1.0, 1.0, 1.0, if self.small_phone_hover { 1.0 } else { 0.0 }]));
-
-        canvas.draw(&self.big_phone_homepage, DrawParam::default()
-            .scale([scale_x, scale_y])
-            .dest([offset_x, offset_y])
-            .color([1.0, 1.0, 1.0, if self.in_phone && !self.hovering_button { 1.0 } else { 0.0 }]));
-
-            if self.hovering_button && self.hovering_button_type.is_some() {
-                let hover_image = self.phone_button_hover_images.get(self.hovering_button_type.as_ref().unwrap());
-                if let Some(image) = hover_image {
-                    canvas.draw(image, DrawParam::default()
-                        .scale([scale_x, scale_y])
-                        .dest([offset_x, offset_y])
-                        .color([1.0, 1.0, 1.0, 1.0]));
-                }
-            }
         
+            // draw small phone
+            canvas.draw(&self.small_phone, DrawParam::default()
+                .scale([scale_x, scale_y])
+                .dest([offset_x, offset_y])
+                .color([1.0, 1.0, 1.0, if self.in_dialogue || self.in_phone { 0.0 } else { 1.0 }]));
+    
+    
+            canvas.draw(&self.stats_menu_small_phone_hover, DrawParam::default()
+                .scale([scale_x, scale_y])
+                .dest([offset_x, offset_y])
+                .color([1.0, 1.0, 1.0, if self.small_phone_hover { 1.0 } else { 0.0 }]));
+    
+            canvas.draw(&self.big_phone_homepage, DrawParam::default()
+                .scale([scale_x, scale_y])
+                .dest([offset_x, offset_y])
+                .color([1.0, 1.0, 1.0, if self.in_phone && !self.hovering_button { 1.0 } else { 0.0 }]));
+    
+                if self.hovering_button && self.hovering_button_type.is_some() {
+                    let hover_image = self.phone_button_hover_images.get(self.hovering_button_type.as_ref().unwrap());
+                    if let Some(image) = hover_image {
+                        canvas.draw(image, DrawParam::default()
+                            .scale([scale_x, scale_y])
+                            .dest([offset_x, offset_y])
+                            .color([1.0, 1.0, 1.0, 1.0]));
+                    }
+            }
+
+
+
+        // draw phone message notifications alerts if not in_phone
+        if !self.in_phone && !self.in_dialogue {
+            // Draw message notifications
+            for (i, (sender, remaining_time)) in self.phone_message_notifications_alerts.iter().enumerate() {
+                // Calculate opacity based on remaining time (5000ms total duration)
+                let opacity = if *remaining_time > 3000 { 1.0 } else { *remaining_time as f32 / 3000.0};
+
+                canvas.draw(&self.small_phone_notification_image, DrawParam::default()
+                .dest([offset_x, offset_y])
+                    .scale([scale_x, scale_y])
+                    .color([1.0, 1.0, 1.0, opacity]));     
+        
+        
+                // Load and draw the notification icon
+                let icon = self.extra_small_icons.get(&sender.to_lowercase())
+                    .expect("Icon should exist in extra_small_icons");
+                
+                canvas.draw(icon, DrawParam::default()
+                .dest([offset_x + 75.0 * scale_x, offset_y + 1665.0 * scale_y])
+                .scale([scale_x * 0.68, scale_y * 0.68])
+                .color([1.0, 1.0, 1.0, opacity]));
+            
+                let sender_as_string = &sender.to_string();
+                let character_length = sender_as_string.len() as f32;
+                let name = graphics::Text::new(graphics::TextFragment::new(sender_as_string).scale(70.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
+
+                
+                canvas.set_premultiplied_text(false);
+        
+                canvas.draw(&name, 
+                    DrawParam::new()
+                        .color(graphics::Color::new(1.0, 1.0, 1.0, opacity))
+                        .dest([offset_x + 215.0 * scale_x, offset_y + 1945.0 * scale_y])
+                        .rotation(0.0)
+                        .offset([0.5, 0.0])
+                        );
+                        
+        
+                let new = graphics::Text::new(graphics::TextFragment::new("New").scale(50.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
+                canvas.draw(&new, 
+                    DrawParam::new()
+                        .color(graphics::Color::new(1.54, 0.0, 0.0, opacity))
+                        .dest([offset_x + 215.0 * scale_x, offset_y + 2045.0 * scale_y])
+                        .rotation(0.0)
+                        .offset([0.5, 0.0])
+                        );
+                let message = graphics::Text::new(graphics::TextFragment::new("Message").scale(50.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
+                canvas.draw(&message, 
+                    DrawParam::new()
+                        .color(graphics::Color::new(1.54, 0.0, 0.0, opacity))
+                        .dest([offset_x + 215.0 * scale_x, offset_y + 2075.0 * scale_y])
+                        .rotation(0.0)
+                        .offset([0.5, 0.0])
+                        );
+
+            }
+        }
+
+
 
 
 
@@ -987,78 +1070,15 @@ impl MainState {
         }
 
 
-        // draw phone message notifications alerts if not in_phone
-        if !self.in_phone && !self.in_dialogue {
-            // Draw message notifications
-            for (i, (sender, remaining_time)) in self.phone_message_notifications_alerts.iter().enumerate() {
-                // Calculate opacity based on remaining time (5000ms total duration)
-                let opacity = if *remaining_time > 3000 { 1.0 } else { *remaining_time as f32 / 3000.0};
-
-                canvas.draw(&self.small_phone_notification_image, DrawParam::default()
-                .dest([offset_x, offset_y])
-                    .scale([scale_x, scale_y])
-                    .color([1.0, 1.0, 1.0, opacity]));     
-        
-        
-                // Load and draw the notification icon
-                let icon = self.extra_small_icons.get(&sender.to_lowercase())
-                    .expect("Icon should exist in extra_small_icons");
-                
-                canvas.draw(icon, DrawParam::default()
-                .dest([offset_x + 75.0 * scale_x, offset_y + 1665.0 * scale_y])
-                .scale([scale_x * 0.68, scale_y * 0.68])
-                .color([1.0, 1.0, 1.0, opacity]));
-            
-                let sender_as_string = &sender.to_string();
-                let character_length = sender_as_string.len() as f32;
-                let name = graphics::Text::new(graphics::TextFragment::new(sender_as_string).scale(70.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
-
-                
-                canvas.set_premultiplied_text(false);
-        
-                canvas.draw(&name, 
-                    DrawParam::new()
-                        .color(graphics::Color::new(1.0, 1.0, 1.0, opacity))
-                        .dest([offset_x + 215.0 * scale_x, offset_y + 1945.0 * scale_y])
-                        .rotation(0.0)
-                        .offset([0.5, 0.0])
-                        );
-                        
-        
-                let new = graphics::Text::new(graphics::TextFragment::new("New").scale(50.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
-                canvas.draw(&new, 
-                    DrawParam::new()
-                        .color(graphics::Color::new(1.54, 0.0, 0.0, opacity))
-                        .dest([offset_x + 215.0 * scale_x, offset_y + 2045.0 * scale_y])
-                        .rotation(0.0)
-                        .offset([0.5, 0.0])
-                        );
-                let message = graphics::Text::new(graphics::TextFragment::new("Message").scale(50.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
-                canvas.draw(&message, 
-                    DrawParam::new()
-                        .color(graphics::Color::new(1.54, 0.0, 0.0, opacity))
-                        .dest([offset_x + 215.0 * scale_x, offset_y + 2075.0 * scale_y])
-                        .rotation(0.0)
-                        .offset([0.5, 0.0])
-                        );
-
-            }
-        }
-
-
-
-
         canvas.set_scissor_rect(graphics::Rect::new(
             0.0,
             0.0,
             window_width,
             window_height
         ));
-
-
+            
         Ok(())
     }
-
 
     
 }
@@ -1199,7 +1219,7 @@ impl EventHandler for MainState {
         // Draw state-specific elements on top
         self.current_state.draw(ctx, &mut canvas)?;
 
-        
+        self.draw_ui(ctx, &mut canvas)?;
         canvas.finish(ctx)?;
         Ok(())
     }
