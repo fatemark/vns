@@ -107,7 +107,7 @@ pub struct DevMode {
 
 // Update the new function
 impl WorldState {
-    pub fn new(ctx: &mut Context, player: Player) -> GameResult<WorldState> {
+    pub fn new(ctx: &mut Context, player: Player, gateway_hover_images: Vec<(Image, bool)>) -> GameResult<WorldState> {
 
         let mut dev_mode = player.dev_mode;
         if player.dialogue_dev_mode {
@@ -125,20 +125,9 @@ impl WorldState {
         
         
     
-        // Load gateway hover images
-        let gateway_hover_images = if let Some(gateways) = &location.gateways {
-            let mut images = Vec::new();
-            for gateway in gateways {
-                let hover_path = format!("/locations/{}/{}/gateways/{}.webp", 
-                    &player.building.to_lowercase(), 
-                    location.name.to_lowercase(), 
-                    gateway.leading_to_location);
-                images.push((Image::from_path(ctx, hover_path)?, false));
-            }
-            images
-        } else {
-            Vec::new()
-        };
+
+
+
 
         let phone = get_phone();
     
@@ -674,65 +663,11 @@ impl GameState for WorldState {
         // stats menu
 
         // draw player stats with padding from top-left corner
-        let mut padding_x = 250.0; // pixels of padding from edges
-        let mut padding_y = 95.0; // pixels of padding from edges
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.money);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
-
-        padding_x += 325.0;
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.fame);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
- 
-        padding_x += 320.0;
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.energy);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(if self.player.player_stats.energy <= 10 { graphics::Color::new(1.0, 0.0, 0.0, 1.0) } else { DEFAULT_STAT_TEXT_COLOR }).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
- 
-        padding_x += 280.0;
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.loyalty);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
- 
-
-        padding_x = 250.0;
-        padding_y = 200.0;
+        let padding_x = 250.0 + 325.0 + 320.0 + 280.0 + 250.0 + 325.0 + 320.0 + 280.0; // pixels of padding from edges
+        let padding_y = 95.0 + 200.0; // pixels of padding from edges
 
         let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
         let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.strength);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
-
-        padding_x += 325.0;
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.intelligence);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
- 
-        padding_x += 320.0;
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.health);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(if self.player.player_stats.health <= 10 { graphics::Color::new(1.0, 0.0, 0.0, 1.0) } else { DEFAULT_STAT_TEXT_COLOR }).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
- 
-        padding_x += 280.0;
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.infamy);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
  
 
 

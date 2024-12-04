@@ -210,8 +210,8 @@ pub fn read_player_json(save: &str) -> Player {
 fn default_player() -> Player {
     let default_player = Player {
         name: "Kas".to_string(),
-        location: "facade".to_string(),
-        building: "mina_home".to_string(),
+        location: "city".to_string(),
+        building: "world".to_string(),
         inventory: Vec::new(),
         player_stats: PlayerStats {
             money: 101_000_000_000,

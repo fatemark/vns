@@ -33,13 +33,24 @@ mod phone_apps;
 use player::Player;
 use world::WorldState;
 use dialogue::DialogueState;
-use locations::get_location;
-use phone::{get_phone_book_offsets_from_config, get_phone_book_offsets, get_first_phonebook_area_from_config, get_small_phone_icon_debug_config, get_read_unread_message_config};
+use locations::{get_location, GateWay, Location};
+use phone::{
+    get_phone_book_offsets_from_config, 
+    get_phone_book_offsets, 
+    get_first_phonebook_area_from_config, 
+    get_small_phone_icon_debug_config, 
+    get_read_unread_message_config,
+    read_top_right_ui_config,
+    write_top_right_ui_config,
+    TopRightUi};
 use constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
 use crate::phone_apps::messages::{Message, Messages, MessagesBySender, receive_message};
 use crate::helper::create_mixed_text;
 use crate::quests::{check_active_quest};
+use crate::helper::format_number;
 
+const STATS_FONT: &str = "MeowScript";
+const DEFAULT_STAT_TEXT_COLOR: graphics::Color = graphics::Color::new(0.0, 0.0, 0.0, 1.0);
 
 
 enum GameStateType {
@@ -148,6 +159,19 @@ struct MainState {
     entered_messages_by_sender: Option<MessagesBySender>,
     entered_messages_by_sender_name: Option<String>,
     messages_images: Option<HashMap<String, Image>>,
+    ui_images: UIimages,
+    ui_hovers: UIhovers,
+    time: u8,
+    time_click_cooldown: f32,
+    image_cache: HashMap<String, Image>,
+    simulating_new_location: bool,
+}
+
+struct UIhovers {
+    bag_hover: bool,
+    settings_hover: bool,
+    map_hover: bool,
+    time_hover: bool,
 }
 
 struct BackgroundMusic {
@@ -163,6 +187,23 @@ struct PhoneBookImage {
     col_x: f32,
     row_y: f32,
     page: i32,
+}
+
+struct UIimages {
+    bag_image: Image,
+    bag_image_hover: Image,
+    settings_image: Image,
+    settings_image_hover: Image,
+    map_image: Image,
+    map_image_hover: Image,
+    morning_image: Image,
+    afternoon_image: Image,
+    evening_image: Image,
+    night_image: Image,
+    morning_image_hover: Image,
+    afternoon_image_hover: Image,
+    evening_image_hover: Image,
+    night_image_hover: Image,
 }
 
 
@@ -185,6 +226,18 @@ impl MainState {
         println!("Emoji font loaded: {:?}", emoji_font);
         ctx.gfx.add_font("EmojiFont", emoji_font);
 
+        let mut image_cache = HashMap::new();
+        check_image_cache(&mut image_cache, ctx, "/locations/world/city/default.webp")?;
+        // get gateway images in /locations/world/city/gateways
+        let gateway_images = ctx.fs.read_dir("/locations/world/city/gateways")?;
+        for image in gateway_images {
+            if let Some(file_name) = image.file_name() {
+                let file_name = file_name.to_string_lossy();
+                if file_name.ends_with(".webp") || file_name.ends_with(".png") {
+                    check_image_cache(&mut image_cache, ctx, &format!("/locations/world/city/gateways/{}", file_name))?;
+            }
+            }
+        }
 
 
         // Load stats menu overlay
@@ -301,8 +354,11 @@ impl MainState {
         let mut background_music = audio::Source::new(ctx, "/sounds/background.mp3")?;
         background_music.set_repeat(true);  // Set music to loop
         background_music.play(ctx)?;  // Play music
-        background_music.set_volume(0.3);
+        background_music.set_volume(0.0);
         
+        let time = player.time;
+
+        let gateway_hover_images = get_gateway_hover_images(&mut image_cache, ctx, &player.building, &location)?;
         
         if player.in_dialogue {
             Ok(MainState {
@@ -352,10 +408,36 @@ impl MainState {
                 entered_messages_by_sender: None,
                 entered_messages_by_sender_name: None,
                 messages_images: None,
+                ui_images: UIimages {
+                    bag_image: Image::from_path(ctx, "/phone_ui/topright/bag.png")?,
+                    bag_image_hover: Image::from_path(ctx, "/phone_ui/topright/bag_hover.png")?,
+                    settings_image: Image::from_path(ctx, "/phone_ui/topright/settings.png")?,
+                    settings_image_hover: Image::from_path(ctx, "/phone_ui/topright/settings_hover.png")?,
+                    map_image: Image::from_path(ctx, "/phone_ui/topright/map.png")?,
+                    map_image_hover: Image::from_path(ctx, "/phone_ui/topright/map_hover.png")?,
+                    morning_image: Image::from_path(ctx, "/phone_ui/topright/morning.png")?,
+                    morning_image_hover: Image::from_path(ctx, "/phone_ui/topright/morning_hover.png")?,
+                    afternoon_image: Image::from_path(ctx, "/phone_ui/topright/afternoon.png")?,
+                    afternoon_image_hover: Image::from_path(ctx, "/phone_ui/topright/afternoon_hover.png")?,
+                    evening_image: Image::from_path(ctx, "/phone_ui/topright/evening.png")?,
+                    evening_image_hover: Image::from_path(ctx, "/phone_ui/topright/evening_hover.png")?,
+                    night_image: Image::from_path(ctx, "/phone_ui/topright/night.png")?,
+                    night_image_hover: Image::from_path(ctx, "/phone_ui/topright/night_hover.png")?,
+                },
+                ui_hovers: UIhovers {
+                    bag_hover: false,
+                    settings_hover: false,
+                    map_hover: false,
+                    time_hover: false,
+                },
+                time,
+                time_click_cooldown: 0.0,
+                image_cache,
+                simulating_new_location: true,
             })
         } else {
             Ok(MainState {
-                current_state: Box::new(WorldState::new(ctx, player.clone())?),
+                current_state: Box::new(WorldState::new(ctx, player.clone(), gateway_hover_images)?),
                 player,
                 in_dialogue,
                 background,
@@ -401,24 +483,51 @@ impl MainState {
                 entered_messages_by_sender: None,
                 entered_messages_by_sender_name: None,
                 messages_images: None,
+                ui_images: UIimages {
+                    bag_image: Image::from_path(ctx, "/phone_ui/topright/bag.png")?,
+                    bag_image_hover: Image::from_path(ctx, "/phone_ui/topright/bag_hover.png")?,
+                    settings_image: Image::from_path(ctx, "/phone_ui/topright/settings.png")?,
+                    settings_image_hover: Image::from_path(ctx, "/phone_ui/topright/settings_hover.png")?,
+                    map_image: Image::from_path(ctx, "/phone_ui/topright/map.png")?,
+                    map_image_hover: Image::from_path(ctx, "/phone_ui/topright/map_hover.png")?,
+                    morning_image: Image::from_path(ctx, "/phone_ui/topright/morning.png")?,
+                    morning_image_hover: Image::from_path(ctx, "/phone_ui/topright/morning_hover.png")?,
+                    afternoon_image: Image::from_path(ctx, "/phone_ui/topright/afternoon.png")?,
+                    afternoon_image_hover: Image::from_path(ctx, "/phone_ui/topright/afternoon_hover.png")?,
+                    evening_image: Image::from_path(ctx, "/phone_ui/topright/evening.png")?,
+                    evening_image_hover: Image::from_path(ctx, "/phone_ui/topright/evening_hover.png")?,
+                    night_image: Image::from_path(ctx, "/phone_ui/topright/night.png")?,
+                    night_image_hover: Image::from_path(ctx, "/phone_ui/topright/night_hover.png")?,
+                },
+                ui_hovers: UIhovers {
+                    bag_hover: false,
+                    settings_hover: false,
+                    map_hover: false,
+                    time_hover: false,
+                },
+                time,
+                time_click_cooldown: 0.0,
+                image_cache,
+                simulating_new_location: true,
             })
         }
     }
 
-    fn transition_state(&mut self, ctx: &mut Context, mut state_type: GameStateType) -> GameResult {
+    fn transition_state(&mut self, ctx: &mut Context, mut state_type: GameStateType, update_player: bool) -> GameResult {
         // Get updated player state
-        let previous_state_player = self.current_state.get_player();
+        let previous_state_player = if update_player { self.current_state.get_player() } else { self.player.clone() };
        // location changes are handled in the world state or dialogue state
 
         
         self.player = previous_state_player;
         self.in_dialogue = matches!(state_type, GameStateType::Dialogue);
 
-
+        let location = get_location(&self.player);
+        let gateway_hover_images = get_gateway_hover_images(&mut self.image_cache, ctx, &self.player.building, &location)?;
         // Update background and hover images when transitioning to World state
         if matches!(state_type, GameStateType::World) {
-            // Load new location and images
-            let location = get_location(&self.player);
+
+
 
             let (new_background, new_hover_image) = if let Some(character) = &location.character {
                 let bg_path = format!("/locations/{}/{}/{}.webp", 
@@ -431,8 +540,8 @@ impl MainState {
                     character.name.to_lowercase());
                 
                 (
-                    Image::from_path(ctx, &bg_path)?,
-                    Some(Image::from_path(ctx, hover_path)?)
+                    check_image_cache(&mut self.image_cache, ctx, &bg_path)?,
+                    Some(check_image_cache(&mut self.image_cache, ctx, &hover_path)?)
                 )
             } else if matches!(state_type, GameStateType::Dialogue) {
 
@@ -440,12 +549,12 @@ impl MainState {
                 let bg_path = format!("/locations/{}/{}/default.webp",
                     &self.player.building.to_lowercase(),
                     location.name.to_lowercase());
-                (Image::from_path(ctx, &bg_path)?, None)
+                (check_image_cache(&mut self.image_cache, ctx, &bg_path)?, None)
             } else {
                 let bg_path = format!("/locations/{}/{}/default.webp",
                     &self.player.building.to_lowercase(),
                     location.name.to_lowercase());
-                (Image::from_path(ctx, &bg_path)?, None)
+                (check_image_cache(&mut self.image_cache, ctx, &bg_path)?, None)
             };
     
             // Update the MainState images
@@ -474,9 +583,9 @@ impl MainState {
         // Create new state
         self.current_state = match state_type {
             GameStateType::Dialogue => Box::new(DialogueState::new(ctx, self.player.clone())?),
-            GameStateType::World => Box::new(WorldState::new(ctx, self.player.clone())?),
+            GameStateType::World => Box::new(WorldState::new(ctx, self.player.clone(), gateway_hover_images)?),
         };
-        
+        self.simulating_new_location = true;
         Ok(())
     }
 
@@ -570,62 +679,161 @@ impl MainState {
 
 
 
+
         // draw phone message notifications alerts if not in_phone
-        if !self.in_phone && !self.in_dialogue {
-            // Draw message notifications
-            for (i, (sender, remaining_time)) in self.phone_message_notifications_alerts.iter().enumerate() {
-                // Calculate opacity based on remaining time (5000ms total duration)
-                let opacity = if *remaining_time > 3000 { 1.0 } else { *remaining_time as f32 / 3000.0};
+        if !self.in_dialogue {
+            if !self.in_phone{
+                // Draw message notifications
+                for (i, (sender, remaining_time)) in self.phone_message_notifications_alerts.iter().enumerate() {
+                    // Calculate opacity based on remaining time (5000ms total duration)
+                    let opacity = if *remaining_time > 3000 { 1.0 } else { *remaining_time as f32 / 3000.0};
 
-                canvas.draw(&self.small_phone_notification_image, DrawParam::default()
-                .dest([offset_x, offset_y])
-                    .scale([scale_x, scale_y])
-                    .color([1.0, 1.0, 1.0, opacity]));     
-        
-        
-                // Load and draw the notification icon
-                let icon = self.extra_small_icons.get(&sender.to_lowercase())
-                    .expect("Icon should exist in extra_small_icons");
-                
-                canvas.draw(icon, DrawParam::default()
-                .dest([offset_x + 75.0 * scale_x, offset_y + 1665.0 * scale_y])
-                .scale([scale_x * 0.68, scale_y * 0.68])
-                .color([1.0, 1.0, 1.0, opacity]));
+                    canvas.draw(&self.small_phone_notification_image, DrawParam::default()
+                    .dest([offset_x, offset_y])
+                        .scale([scale_x, scale_y])
+                        .color([1.0, 1.0, 1.0, opacity]));     
             
-                let sender_as_string = &sender.to_string();
-                let character_length = sender_as_string.len() as f32;
-                let name = graphics::Text::new(graphics::TextFragment::new(sender_as_string).scale(70.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
-
+            
+                    // Load and draw the notification icon
+                    let icon = self.extra_small_icons.get(&sender.to_lowercase())
+                        .expect("Icon should exist in extra_small_icons");
+                    
+                    canvas.draw(icon, DrawParam::default()
+                    .dest([offset_x + 75.0 * scale_x, offset_y + 1665.0 * scale_y])
+                    .scale([scale_x * 0.68, scale_y * 0.68])
+                    .color([1.0, 1.0, 1.0, opacity]));
                 
-                canvas.set_premultiplied_text(false);
-        
-                canvas.draw(&name, 
-                    DrawParam::new()
-                        .color(graphics::Color::new(1.0, 1.0, 1.0, opacity))
-                        .dest([offset_x + 215.0 * scale_x, offset_y + 1945.0 * scale_y])
-                        .rotation(0.0)
-                        .offset([0.5, 0.0])
-                        );
-                        
-        
-                let new = graphics::Text::new(graphics::TextFragment::new("New").scale(50.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
-                canvas.draw(&new, 
-                    DrawParam::new()
-                        .color(graphics::Color::new(1.54, 0.0, 0.0, opacity))
-                        .dest([offset_x + 215.0 * scale_x, offset_y + 2045.0 * scale_y])
-                        .rotation(0.0)
-                        .offset([0.5, 0.0])
-                        );
-                let message = graphics::Text::new(graphics::TextFragment::new("Message").scale(50.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
-                canvas.draw(&message, 
-                    DrawParam::new()
-                        .color(graphics::Color::new(1.54, 0.0, 0.0, opacity))
-                        .dest([offset_x + 215.0 * scale_x, offset_y + 2075.0 * scale_y])
-                        .rotation(0.0)
-                        .offset([0.5, 0.0])
-                        );
+                    let sender_as_string = &sender.to_string();
+                    let character_length = sender_as_string.len() as f32;
+                    let name = graphics::Text::new(graphics::TextFragment::new(sender_as_string).scale(70.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
 
+                    
+                    canvas.set_premultiplied_text(false);
+            
+                    canvas.draw(&name, 
+                        DrawParam::new()
+                            .color(graphics::Color::new(1.0, 1.0, 1.0, opacity))
+                            .dest([offset_x + 215.0 * scale_x, offset_y + 1945.0 * scale_y])
+                            .rotation(0.0)
+                            .offset([0.5, 0.0])
+                            );
+                            
+            
+                    let new = graphics::Text::new(graphics::TextFragment::new("New").scale(50.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
+                    canvas.draw(&new, 
+                        DrawParam::new()
+                            .color(graphics::Color::new(1.54, 0.0, 0.0, opacity))
+                            .dest([offset_x + 215.0 * scale_x, offset_y + 2045.0 * scale_y])
+                            .rotation(0.0)
+                            .offset([0.5, 0.0])
+                            );
+                    let message = graphics::Text::new(graphics::TextFragment::new("Message").scale(50.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
+                    canvas.draw(&message, 
+                        DrawParam::new()
+                            .color(graphics::Color::new(1.54, 0.0, 0.0, opacity))
+                            .dest([offset_x + 215.0 * scale_x, offset_y + 2075.0 * scale_y])
+                            .rotation(0.0)
+                            .offset([0.5, 0.0])
+                            );
+
+                }
             }
+
+
+        // draw top right ui images:
+        canvas.draw( if self.ui_hovers.bag_hover { &self.ui_images.bag_image_hover } else { &self.ui_images.bag_image }, DrawParam::default()
+        .scale([scale_x, scale_y])
+        .dest([offset_x, offset_y])
+        .color([1.0, 1.0, 1.0, 1.0 ]));
+
+        
+        canvas.draw(if self.ui_hovers.settings_hover { &self.ui_images.settings_image_hover } else { &self.ui_images.settings_image }, DrawParam::default()
+        .scale([scale_x, scale_y])
+        .dest([offset_x, offset_y])
+        .color([1.0, 1.0, 1.0, 1.0 ]));
+
+
+        canvas.draw(if self.ui_hovers.map_hover { &self.ui_images.map_image_hover } else { &self.ui_images.map_image }, DrawParam::default()
+        .scale([scale_x, scale_y])
+        .dest([offset_x, offset_y])
+        .color([1.0, 1.0, 1.0, 1.0 ]));
+        
+        let time_image = match self.player.time {
+            0 => if self.ui_hovers.time_hover { &self.ui_images.morning_image_hover } else { &self.ui_images.morning_image },
+            1 => if self.ui_hovers.time_hover { &self.ui_images.afternoon_image_hover } else { &self.ui_images.afternoon_image },
+            2 => if self.ui_hovers.time_hover { &self.ui_images.evening_image_hover } else { &self.ui_images.evening_image },
+            3 => if self.ui_hovers.time_hover { &self.ui_images.night_image_hover } else { &self.ui_images.night_image },
+            _ => if self.ui_hovers.time_hover { &self.ui_images.morning_image_hover } else { &self.ui_images.morning_image },
+        };
+        canvas.draw(time_image, DrawParam::default()
+        .scale([scale_x, scale_y])
+        .dest([offset_x, offset_y])
+        .color([1.0, 1.0, 1.0, 1.0 ]));
+
+
+
+        // draw player stats with padding from top-left corner
+        let mut padding_x = 250.0; // pixels of padding from edges
+        let mut padding_y = 95.0; // pixels of padding from edges
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.money);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+
+        padding_x += 325.0;
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.fame);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+ 
+        padding_x += 320.0;
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.energy);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(if self.player.player_stats.energy <= 10 { graphics::Color::new(1.0, 0.0, 0.0, 1.0) } else { DEFAULT_STAT_TEXT_COLOR }).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+ 
+        padding_x += 280.0;
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.loyalty);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+ 
+
+        padding_x = 250.0;
+        padding_y = 200.0;
+
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.strength);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+
+        padding_x += 325.0;
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.intelligence);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+ 
+        padding_x += 320.0;
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.health);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(if self.player.player_stats.health <= 10 { graphics::Color::new(1.0, 0.0, 0.0, 1.0) } else { DEFAULT_STAT_TEXT_COLOR }).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+ 
+        padding_x += 280.0;
+        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
+        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
+        let stats_text = format_number(self.player.player_stats.infamy);
+        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
+        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
+ 
+
         }
 
 
@@ -1088,9 +1296,14 @@ impl EventHandler for MainState {
     fn update(&mut self, ctx: &mut Context) -> GameResult {
         // Check for state transition
         if let Some(next_state) = self.current_state.next_state() {
-            self.transition_state(ctx, next_state)?;
+            self.transition_state(ctx, next_state, true)?;
         }
     
+        // Update cooldown timer
+        if self.time_click_cooldown > 0.0 {
+            self.time_click_cooldown -= ctx.time.delta().as_secs_f32();
+        }
+
         // Check for UI change requests
         if let Some(ui_change) = self.current_state.request_ui_change() {
             if let Some(in_phone) = ui_change.in_phone {
@@ -1205,8 +1418,36 @@ impl EventHandler for MainState {
             self.in_phone = true;
             self.in_app = self.player.app_dev_mode.clone();
         }
-        // self.in_app = Some("calling".to_string()); //temporary
-    
+
+        
+
+        // simulate new location to cache images for new location
+        if self.simulating_new_location {
+            let mut simul_player = self.player.clone();
+            let pre_location = get_location(&simul_player);
+            println!("pre_location location: {:?}", pre_location.exit_location);
+            if pre_location.exit_location.is_some() {   
+                simul_player.location = pre_location.exit_location.clone().unwrap();
+                if pre_location.exit_building.is_some() {
+                    simul_player.building = pre_location.exit_building.clone().unwrap();
+                }
+                let location = get_location(&simul_player);
+                get_gateway_hover_images(&mut self.image_cache, ctx, &simul_player.building, &location)?;
+            }
+
+            if pre_location.gateways.is_some() {
+                for gateway in &pre_location.gateways.unwrap() {
+                    simul_player.location = gateway.leading_to_location.clone();
+                    simul_player.building = gateway.exit_building.clone();
+                    let location = get_location(&simul_player);
+                    get_gateway_hover_images(&mut self.image_cache, ctx, &simul_player.building, &location)?;
+                }
+            }
+            self.simulating_new_location = false;
+        }
+
+
+
         self.current_state.update(ctx)
     }
 
@@ -1353,6 +1594,62 @@ impl EventHandler for MainState {
         }
 
 
+        // reset ui hovers
+        self.ui_hovers.bag_hover = false;
+        self.ui_hovers.settings_hover = false;
+        self.ui_hovers.map_hover = false;
+        self.ui_hovers.time_hover = false;
+        
+        // Check for ui button hovers
+        if !self.in_dialogue {
+            let pos = read_top_right_ui_config();
+            if adjusted_mouse_x >= pos.bag_image.x 
+                && adjusted_mouse_x <= pos.bag_image.x + pos.bag_image.width
+                && adjusted_mouse_y >= pos.bag_image.y 
+                && adjusted_mouse_y <= pos.bag_image.y + pos.bag_image.height {
+                self.ui_hovers.bag_hover = true;
+            }
+            if adjusted_mouse_x >= pos.settings_image.x 
+                && adjusted_mouse_x <= pos.settings_image.x + pos.settings_image.width
+                && adjusted_mouse_y >= pos.settings_image.y 
+                && adjusted_mouse_y <= pos.settings_image.y + pos.settings_image.height {
+                self.ui_hovers.settings_hover = true;
+            }
+            if adjusted_mouse_x >= pos.map_image.x 
+                && adjusted_mouse_x <= pos.map_image.x + pos.map_image.width
+                && adjusted_mouse_y >= pos.map_image.y 
+                && adjusted_mouse_y <= pos.map_image.y + pos.map_image.height {
+                self.ui_hovers.map_hover = true;
+            }
+            if adjusted_mouse_x >= pos.time_image.x 
+                && adjusted_mouse_x <= pos.time_image.x + pos.time_image.width
+                && adjusted_mouse_y >= pos.time_image.y 
+                && adjusted_mouse_y <= pos.time_image.y + pos.time_image.height {
+                self.ui_hovers.time_hover = true;
+            }
+        }
+
+        if ctx.mouse.button_pressed(event::MouseButton::Left) && !self.in_dialogue  {
+            if self.player.building == "world" && self.ui_hovers.time_hover == true {
+                // Only process click if cooldown has expired
+                if self.time_click_cooldown <= 0.0 && self.player.time < 3 {
+                    self.player.time += 1;
+                    self.time_click_cooldown = 0.5; // Set cooldown to 500ms
+                }
+            }
+            if self.player.building != "world" && self.ui_hovers.map_hover == true {
+                // Only process click if cooldown has expired
+                if self.time_click_cooldown <= 0.0 {
+                    self.player.building = "world".to_string();
+                    self.player.location = "city".to_string();
+                    self.transition_state(ctx, GameStateType::World, false)?;
+                    println!("map hover");
+                    self.time_click_cooldown = 0.5; // Set cooldown to 500ms
+                }
+            }
+        }
+
+        
 
 
         // let y_offset = 220.0 * i as f32 + self.messages_y_offset;
@@ -1424,4 +1721,35 @@ pub fn play(player: Player) -> GameResult {
 
     let state = MainState::new(&mut ctx, player)?;
     event::run(ctx, event_loop, state)
+}
+
+
+
+// check if image is in cache, if not, add it
+fn check_image_cache(image_cache: &mut HashMap<String, Image>, ctx: &mut Context, path: &str) -> GameResult<Image> {
+    println!("checking image cache for {}", path);
+    if !image_cache.contains_key(path) {
+        println!("image not in cache, adding");
+        let image = Image::from_path(ctx, path)?;
+        image_cache.insert(path.to_string(), image);
+    }
+    Ok(image_cache.get(path).unwrap().clone())
+}
+
+fn get_gateway_hover_images(image_cache: &mut HashMap<String, Image>, ctx: &mut Context, building: &str, location: &Location) -> GameResult<Vec<(Image, bool)>> {
+    let gateway_hover_images = if let Some(gateways) = &location.gateways {
+        let mut images = Vec::new();
+        for gateway in gateways {
+            let hover_path = format!("/locations/{}/{}/gateways/{}.webp", 
+                &building.to_lowercase(), 
+                &location.name.to_lowercase(), 
+                &gateway.leading_to_location);
+            let image = check_image_cache(image_cache, ctx, &hover_path)?;  // Remove & from image_cache
+            images.push((image, false));
+        }
+        images
+    } else {
+        Vec::new()
+    };
+    Ok(gateway_hover_images)
 }

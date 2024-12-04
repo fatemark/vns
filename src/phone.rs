@@ -271,3 +271,57 @@ pub fn write_read_unread_message_config(location: &PhoneLocation) {
     let path = "resources/phone_ui/read_unread_message.json";
     let _ = std::fs::write(path, serde_json::to_string_pretty(location).unwrap());
 }
+
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TopRightUi {
+    pub bag_image: PhoneLocation,
+    pub settings_image: PhoneLocation,
+    pub map_image: PhoneLocation,
+    pub time_image: PhoneLocation,
+}
+
+fn get_top_right_ui_config() -> (TopRightUi) {
+    let path = "resources/phone_ui/top_right_ui.json";
+    let location = TopRightUi {
+       bag_image: PhoneLocation {
+       x: DEFAULT_POSITION.x,   
+       y: DEFAULT_POSITION.y,
+       width: DEFAULT_POSITION.width,
+       height: DEFAULT_POSITION.height,
+    },
+    settings_image: PhoneLocation {
+       x: DEFAULT_POSITION.x,
+       y: DEFAULT_POSITION.y,
+       width: DEFAULT_POSITION.width,
+       height: DEFAULT_POSITION.height,
+    },
+    map_image: PhoneLocation {
+       x: DEFAULT_POSITION.x,
+       y: DEFAULT_POSITION.y,
+       width: DEFAULT_POSITION.width,
+       height: DEFAULT_POSITION.height,
+    },
+    time_image: PhoneLocation {
+       x: DEFAULT_POSITION.x,
+       y: DEFAULT_POSITION.y,
+       width: DEFAULT_POSITION.width,
+       height: DEFAULT_POSITION.height,
+    },
+    };
+    let _ = std::fs::write(path, serde_json::to_string_pretty(&location).unwrap());
+    location
+}
+
+pub fn write_top_right_ui_config(top_right_ui: &TopRightUi) {
+    let path = "resources/phone_ui/top_right_ui.json";
+    let _ = std::fs::write(path, serde_json::to_string_pretty(top_right_ui).unwrap());
+}
+
+pub fn read_top_right_ui_config() -> (TopRightUi) {
+    let path = "resources/phone_ui/top_right_ui.json";
+    match std::fs::read_to_string(path) {
+        Ok(content) => serde_json::from_str(&content).unwrap(),
+        Err(_) => get_top_right_ui_config(),
+    }
+}
