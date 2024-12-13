@@ -30,7 +30,7 @@ mod quests;
 mod characters;
 mod phone_apps;
 
-use player::Player;
+use player::{save_player, Player};
 use world::WorldState;
 use dialogue::DialogueState;
 use locations::{get_location, GateWay, Location};
@@ -86,6 +86,8 @@ pub struct UIChange {
     pub in_app: Option<String>,
     pub back_button_click: Option<bool>,
     pub forward_button_click: Option<bool>,
+    pub offsets: Option<(f32, f32)>,
+    pub sleep_time: Option<bool>,
 }
 
 pub trait ScaledDrawing {
@@ -126,21 +128,14 @@ struct MainState {
     small_phone: Image,
     stats_menu_small_phone_hover: Image,
     in_phone: bool,
-    big_phone_homepage: Image,
+    phone_background_image: Image,
     small_phone_hover: bool,
     phone_button_hover_images: HashMap<String, Image>,
     hovering_button: bool,
     hovering_button_type: Option<String>,
     in_app: Option<String>,
     phone_quick_save: Image,
-    phone_calling_home: Image,
-    phone_bank: Image,
-    phone_dating_home: Image,
-    phone_dating_buy: Image,
-    phone_gallery_home: Image,
-    phone_messages_full_message: Image,
-    phone_messages_home: Image,
-    phone_messages_read_message: Image,
+    home_images: HomeImages,
     phone_book_images: Vec<PhoneBookImage>,
     phone_book_hover: Option<String>,
     calling_active_page: i32,
@@ -162,9 +157,22 @@ struct MainState {
     ui_images: UIimages,
     ui_hovers: UIhovers,
     time: u8,
-    time_click_cooldown: f32,
+    time_click_cooldown: f32, 
     image_cache: HashMap<String, Image>,
+    image_caching_queue: VecDeque<String>,
     simulating_new_location: bool,
+    auto_save_timer: f32,
+    saving_player: f32,
+    offsets: (f32, f32),
+}
+
+struct HomeImages {
+    bank: Image,
+    date_app: Image,
+    gallery: Image,
+    messages: Image,
+    calling: Image,
+    progress: Image,
 }
 
 struct UIhovers {
@@ -223,7 +231,6 @@ impl MainState {
         ctx.gfx.add_font("HostGroteskBoldRegular", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-Regular.ttf")?);
         ctx.gfx.add_font("HostGroteskLightItalic", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-LightItalic.ttf")?);
         let emoji_font = FontData::from_path(ctx, "/fonts/Noto_Color_Emoji/NotoColorEmoji-Regular.ttf")?;
-        println!("Emoji font loaded: {:?}", emoji_font);
         ctx.gfx.add_font("EmojiFont", emoji_font);
 
         let mut image_cache = HashMap::new();
@@ -233,8 +240,18 @@ impl MainState {
         for image in gateway_images {
             if let Some(file_name) = image.file_name() {
                 let file_name = file_name.to_string_lossy();
-                if file_name.ends_with(".webp") || file_name.ends_with(".png") {
+                if file_name.ends_with(".webp") {
                     check_image_cache(&mut image_cache, ctx, &format!("/locations/world/city/gateways/{}", file_name))?;
+            }
+            }
+        }
+
+        let night_gateway_images = ctx.fs.read_dir("/locations/world/city/night_gateways")?;
+        for image in night_gateway_images {
+            if let Some(file_name) = image.file_name() {
+                let file_name = file_name.to_string_lossy();
+                if file_name.ends_with(".webp") {
+                    check_image_cache(&mut image_cache, ctx, &format!("/locations/world/city/night_gateways/{}", file_name))?;
             }
             }
         }
@@ -244,12 +261,12 @@ impl MainState {
         let stats_menu = Image::from_path(ctx, format!("/phone_ui/ui.png"))?;
         let stats_menu_small_phone_hover = Image::from_path(ctx, format!("/phone_ui/{}/small_phone_hover.png", player.phone_background.to_lowercase()))?;
         let small_phone = Image::from_path(ctx, format!("/phone_ui/{}/small_phone.png", player.phone_background.to_lowercase()))?;
-        let big_phone_homepage = Image::from_path(ctx, format!("/phone_ui/{}/big.png", player.phone_background.to_lowercase()))?;
+        let phone_background_image = Image::from_path(ctx, format!("/phone_ui/backgrounds/{}.png", player.phone_background.to_lowercase()))?;
         
         let mut phone_button_hover_images = HashMap::new();
         let phone = phone::get_phone();
         for (button_type, button) in &phone.phone_buttons {
-            let hover_path = format!("/phone_ui/{}/{}_hover.png", player.phone_background.to_lowercase(), button_type);
+            let hover_path = format!("/phone_ui/home_icons/{}_hover.png", button_type);
             phone_button_hover_images.insert(button_type.clone(), Image::from_path(ctx, hover_path)?);
         }
 
@@ -259,23 +276,37 @@ impl MainState {
         // Load background and hover images
         let location = get_location(&player);
         let (background, character_hover_image) = if let Some(character) = &location.character {
-            let bg_path = format!("/locations/{}/{}/{}.webp", 
+            let bg_path = if player.time < 3 { format!("/locations/{}/{}/{}.webp", 
                 &player.building.to_lowercase(), 
                 location.name.to_lowercase(), 
-                character.name.to_lowercase());
-            let hover_path = format!("/locations/{}/{}/{}_hover.webp",
+                character.name.to_lowercase()) } else {
+                    format!("/locations/{}/{}/{}_night.webp", 
+                &player.building.to_lowercase(), 
+                location.name.to_lowercase(), 
+                character.name.to_lowercase()) 
+                };
+            let hover_path = if player.time < 3 { format!("/locations/{}/{}/{}_hover.webp",
                 &player.building.to_lowercase(),
                 location.name.to_lowercase(),
-                character.name.to_lowercase());
+                character.name.to_lowercase()) } else {
+                    format!("/locations/{}/{}/{}_night_hover.webp",
+                &player.building.to_lowercase(),
+                location.name.to_lowercase(),
+                character.name.to_lowercase()) 
+                };
             
             (
                 Image::from_path(ctx, &bg_path)?,
                 Some(Image::from_path(ctx, hover_path)?)
             )
         } else {
-            let bg_path = format!("/locations/{}/{}/default.webp",
+            let bg_path = if player.time < 3 { format!("/locations/{}/{}/default.webp",
                 &player.building.to_lowercase(),
-                location.name.to_lowercase());
+                location.name.to_lowercase()) } else {
+                    format!("/locations/{}/{}/night.webp",
+                &player.building.to_lowercase(),
+                location.name.to_lowercase())
+                };
             (Image::from_path(ctx, &bg_path)?, None)
         };
 
@@ -313,17 +344,23 @@ impl MainState {
         }
     
         // bank app
-        let phone_bank: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/bank.png", &player.phone_background.to_lowercase()))?;
+        let phone_bank: Image = Image::from_path(ctx, format!("/phone_ui/bank/home.png"))?;
         // dating app
-        let phone_dating_home: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/date_app/home.png", &player.phone_background.to_lowercase()))?;
-        let phone_dating_buy: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/date_app/buy.png", &player.phone_background.to_lowercase()))?;
+        let phone_dating_home: Image = Image::from_path(ctx, format!("/phone_ui/date_app/home.png"))?;
+        let phone_dating_buy: Image = Image::from_path(ctx, format!("/phone_ui/date_app/buy.png"))?;
         // gallery app
-        let phone_gallery_home: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/gallery/home.png", &player.phone_background.to_lowercase()))?;
-        let phone_messages_full_message: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/messages/full_message.png", &player.phone_background.to_lowercase()))?;
-        let phone_messages_home: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/messages/home.png", &player.phone_background.to_lowercase()))?;
-        let phone_messages_read_message: Image = Image::from_path(ctx, format!("/phone_ui/{}/apps/messages/read_message.png", &player.phone_background.to_lowercase()))?;
+        let phone_gallery_home: Image = Image::from_path(ctx, format!("/phone_ui/gallery/home.png"))?;
+        let phone_messages_home: Image = Image::from_path(ctx, format!("/phone_ui/messages/home.png"))?;
+        let phone_progress_home: Image = Image::from_path(ctx, format!("/phone_ui/progress/home.png"))?;
 
-
+        let home_images = HomeImages {
+            bank: phone_bank,
+            date_app: phone_dating_home,
+            gallery: phone_gallery_home,
+            messages: phone_messages_home,
+            calling: phone_calling_home,
+            progress: phone_progress_home,
+        };
 
         // load small_phone_notification_image
         let small_phone_notification_image = Image::from_path(ctx, "/phone_ui/small_phone_notification.png")?;
@@ -354,13 +391,22 @@ impl MainState {
         let mut background_music = audio::Source::new(ctx, "/sounds/background.mp3")?;
         background_music.set_repeat(true);  // Set music to loop
         background_music.play(ctx)?;  // Play music
-        background_music.set_volume(0.0);
+        background_music.set_volume(0.3);
         
         let time = player.time;
 
-        let gateway_hover_images = get_gateway_hover_images(&mut image_cache, ctx, &player.building, &location)?;
-        
-        if player.in_dialogue {
+        let gateway_hover_images = get_gateway_hover_images(&mut image_cache, ctx, &player.building, &location, &time)?;
+
+
+        if player.building == "world" {
+            player.zoom = 2.0;
+        } else {
+            player.zoom = 1.0;
+        }
+
+        let offsets = if player.building == "world" {(-700.0, -2000.0)} else {(0.0, 0.0)};
+
+        if player.in_dialogue { 
             Ok(MainState {
                 current_state: Box::new(DialogueState::new(ctx, player.clone())?),
                 player,
@@ -372,20 +418,13 @@ impl MainState {
                 in_phone: false,
                 small_phone_hover: false,
                 stats_menu_small_phone_hover,
-                big_phone_homepage,
+                phone_background_image,
                 phone_button_hover_images,
                 hovering_button: false,
                 hovering_button_type: None,
                 in_app: None,
                 phone_quick_save,
-                phone_calling_home,
-                phone_bank,
-                phone_dating_home,
-                phone_dating_buy,
-                phone_gallery_home,
-                phone_messages_full_message,
-                phone_messages_home,
-                phone_messages_read_message,
+                home_images,
                 phone_book_images,
                 phone_book_hover: None,
                 calling_active_page: 0,
@@ -433,11 +472,15 @@ impl MainState {
                 time,
                 time_click_cooldown: 0.0,
                 image_cache,
+                image_caching_queue: VecDeque::new(),
                 simulating_new_location: true,
+                auto_save_timer: 0.0,
+                saving_player: 0.0,
+                offsets,
             })
         } else {
             Ok(MainState {
-                current_state: Box::new(WorldState::new(ctx, player.clone(), gateway_hover_images)?),
+                current_state: Box::new(WorldState::new(ctx, player.clone(), gateway_hover_images, offsets)?),
                 player,
                 in_dialogue,
                 background,
@@ -447,20 +490,13 @@ impl MainState {
                 in_phone: false,
                 small_phone_hover: false,
                 stats_menu_small_phone_hover,
-                big_phone_homepage,
+                phone_background_image,
                 phone_button_hover_images,
                 hovering_button: false,
                 hovering_button_type: None,
                 in_app: None,
                 phone_quick_save,
-                phone_calling_home,
-                phone_bank,
-                phone_dating_home,
-                phone_dating_buy,
-                phone_gallery_home,
-                phone_messages_full_message,
-                phone_messages_home,
-                phone_messages_read_message,
+                home_images,
                 phone_book_images,
                 phone_book_hover: None,
                 calling_active_page: 0,
@@ -508,7 +544,11 @@ impl MainState {
                 time,
                 time_click_cooldown: 0.0,
                 image_cache,
+                image_caching_queue: VecDeque::new(),
                 simulating_new_location: true,
+                auto_save_timer: 0.0,
+                saving_player: 0.0,
+                offsets,
             })
         }
     }
@@ -518,26 +558,46 @@ impl MainState {
         let previous_state_player = if update_player { self.current_state.get_player() } else { self.player.clone() };
        // location changes are handled in the world state or dialogue state
 
+
         
         self.player = previous_state_player;
-        self.in_dialogue = matches!(state_type, GameStateType::Dialogue);
+
+        self.player.time = self.time;
 
         let location = get_location(&self.player);
-        let gateway_hover_images = get_gateway_hover_images(&mut self.image_cache, ctx, &self.player.building, &location)?;
+
+        if self.player.building == "world" {
+            self.player.zoom = 2.0;
+        } else {
+            self.player.zoom = 1.0;
+        }
+
+
+        let gateway_hover_images = get_gateway_hover_images(&mut self.image_cache, ctx, &self.player.building, &location, &self.player.time)?;
         // Update background and hover images when transitioning to World state
         if matches!(state_type, GameStateType::World) {
 
 
 
             let (new_background, new_hover_image) = if let Some(character) = &location.character {
-                let bg_path = format!("/locations/{}/{}/{}.webp", 
-                    &self.player.building.to_lowercase(), 
-                    location.name.to_lowercase(), 
-                    character.name.to_lowercase());
-                let hover_path = format!("/locations/{}/{}/{}_hover.webp",
+                let bg_path = if self.player.time < 3 { format!("/locations/{}/{}/{}.webp", 
+                &self.player.building.to_lowercase(), 
+                location.name.to_lowercase(), 
+                character.name.to_lowercase()) } else {
+                    format!("/locations/{}/{}/{}_night.webp", 
+                &self.player.building.to_lowercase(), 
+                location.name.to_lowercase(), 
+                character.name.to_lowercase()) 
+                };
+                let hover_path = if self.player.time < 3 { format!("/locations/{}/{}/{}_hover.webp",
                     &self.player.building.to_lowercase(),
                     location.name.to_lowercase(),
-                    character.name.to_lowercase());
+                    character.name.to_lowercase()) } else {
+                        format!("/locations/{}/{}/{}_night_hover.webp",
+                        &self.player.building.to_lowercase(), 
+                        location.name.to_lowercase(), 
+                        character.name.to_lowercase()) 
+                    };
                 
                 (
                     check_image_cache(&mut self.image_cache, ctx, &bg_path)?,
@@ -546,14 +606,22 @@ impl MainState {
             } else if matches!(state_type, GameStateType::Dialogue) {
 
 
-                let bg_path = format!("/locations/{}/{}/default.webp",
+                let bg_path = if self.player.time < 3 { format!("/locations/{}/{}/default.webp",
                     &self.player.building.to_lowercase(),
-                    location.name.to_lowercase());
+                    location.name.to_lowercase()) } else {
+                        format!("/locations/{}/{}/night.webp",
+                        &self.player.building.to_lowercase(),
+                        location.name.to_lowercase()) 
+                    };
                 (check_image_cache(&mut self.image_cache, ctx, &bg_path)?, None)
             } else {
-                let bg_path = format!("/locations/{}/{}/default.webp",
+                let bg_path = if self.player.time < 3 { format!("/locations/{}/{}/default.webp",
                     &self.player.building.to_lowercase(),
-                    location.name.to_lowercase());
+                    location.name.to_lowercase()) } else {
+                        format!("/locations/{}/{}/night.webp",
+                        &self.player.building.to_lowercase(),
+                        location.name.to_lowercase()) 
+                    };
                 (check_image_cache(&mut self.image_cache, ctx, &bg_path)?, None)
             };
     
@@ -562,12 +630,7 @@ impl MainState {
             self.character_hover_image = new_hover_image;
 
             // check for auto initiator quest dialogue
-            println!("player progress: {:?}", self.player.all_quests);
-            println!("player building: {:?}", self.player.building);
-            println!("player location: {:?}", self.player.location);
-            println!("player time: {:?}", self.player.time);
             let quest_dialogue = check_active_quest(&self.player, &self.player.building, &self.player.location, &self.player.time);            
-            println!("quest_dialogue: {:?}", quest_dialogue);
             let auto_initiator = if quest_dialogue.is_some() {
                 quest_dialogue.as_ref().unwrap().3.clone()
             } else {
@@ -579,11 +642,12 @@ impl MainState {
         }
 
 
-    
+        self.in_dialogue = matches!(state_type, GameStateType::Dialogue);
+
         // Create new state
         self.current_state = match state_type {
             GameStateType::Dialogue => Box::new(DialogueState::new(ctx, self.player.clone())?),
-            GameStateType::World => Box::new(WorldState::new(ctx, self.player.clone(), gateway_hover_images)?),
+            GameStateType::World => Box::new(WorldState::new(ctx, self.player.clone(), gateway_hover_images, (0.0, 0.0))?),
         };
         self.simulating_new_location = true;
         Ok(())
@@ -591,24 +655,34 @@ impl MainState {
 
     fn draw_shared_elements(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
         
+
         let window_size = ctx.gfx.window().inner_size();
         let window_width = window_size.width as f32;
         let window_height = window_size.height as f32;
+
         
         // Get scaled dimensions
         let (viewport_width, viewport_height, offset_x, offset_y) = 
             self.current_state.get_scaled_dimensions(window_width, window_height);
         
+            canvas.set_scissor_rect(graphics::Rect::new(
+                offset_x,
+                offset_y,
+                viewport_width,
+                viewport_height
+            ));
+
         // Calculate scaling factors
         let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
         let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
 
-
+        let background_width = self.background.width() as f32;
+        let background_height = self.background.height() as f32;
 
         // Draw background
         canvas.draw(&self.background, DrawParam::default()
-            .scale([scale_x, scale_y])
-            .dest([offset_x, offset_y]));
+            .scale([viewport_width * &self.player.zoom / background_width, viewport_height * &self.player.zoom / background_height])
+            .dest([offset_x + self.offsets.0 * scale_x, offset_y + self.offsets.1 * scale_y]));
 
 
         // Draw character hover image if present
@@ -662,12 +736,12 @@ impl MainState {
                 .dest([offset_x, offset_y])
                 .color([1.0, 1.0, 1.0, if self.small_phone_hover { 1.0 } else { 0.0 }]));
     
-            canvas.draw(&self.big_phone_homepage, DrawParam::default()
+            canvas.draw(&self.phone_background_image, DrawParam::default()
                 .scale([scale_x, scale_y])
                 .dest([offset_x, offset_y])
-                .color([1.0, 1.0, 1.0, if self.in_phone && !self.hovering_button { 1.0 } else { 0.0 }]));
+                .color([1.0, 1.0, 1.0, if self.in_phone { 1.0 } else { 0.0 }]));
     
-                if self.hovering_button && self.hovering_button_type.is_some() {
+                if self.hovering_button && self.hovering_button_type.is_some() && self.in_app.is_none() {
                     let hover_image = self.phone_button_hover_images.get(self.hovering_button_type.as_ref().unwrap());
                     if let Some(image) = hover_image {
                         canvas.draw(image, DrawParam::default()
@@ -847,11 +921,12 @@ impl MainState {
 
 
             let image: Option<&Image> = match in_app.as_str() {
-                "bank" => Some(&self.phone_bank),
-                "date_app" => Some(&self.phone_dating_home),
-                "gallery" => Some(&self.phone_gallery_home),
-                "messages" => Some(&self.phone_messages_home),
-                "calling" => Some(&self.phone_calling_home),
+                "bank" => Some(&self.home_images.bank),
+                "date_app" => Some(&self.home_images.date_app),
+                "gallery" => Some(&self.home_images.gallery),
+                "messages" => Some(&self.home_images.messages),
+                "calling" => Some(&self.home_images.calling),
+                "progress" => Some(&self.home_images.progress),
                 _ => None,
             };
 
@@ -935,7 +1010,7 @@ impl MainState {
                     }
                     
                     self.messages_images = Some(images);
-                    println!("loaded messages images: {:?}", self.messages_images);
+
                 }
 
 
@@ -1275,6 +1350,109 @@ impl MainState {
 
                 }
             }
+
+
+            if in_app == "progress" {
+                // Draw each character's active quest
+                let mut y_offset = 350.0;
+                
+                for (character, quests) in &self.player.all_quests.quests {
+
+                    // Find the first uncompleted quest for this character
+                    if let Some(active_quest) = quests.iter()
+                        .filter(|q| !q.completed)
+                        .min_by_key(|q| q.quest_id) {
+
+                        // Draw rounded rectangle background
+                        let quest_rect = graphics::Mesh::new_rounded_rectangle(
+                            ctx,
+                            graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+                            graphics::Rect::new(
+                                offset_x + 1545.0 * scale_x,
+                                offset_y + (y_offset - 20.0) * scale_y,
+                                910.0 * scale_x,
+                                350.0 * scale_y
+                            ),
+                            10.0,
+                            graphics::Color::new(0.95, 0.95, 0.95, 1.0)
+                        )?;
+
+                        let stroke = graphics::Mesh::new_rounded_rectangle(
+                            ctx,
+                            graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(2.0)),
+                            graphics::Rect::new(
+                                offset_x + 1545.0 * scale_x,
+                                offset_y + (y_offset - 20.0) * scale_y,
+                                910.0 * scale_x,
+                                350.0 * scale_y
+                            ),
+                            10.0,
+                            graphics::Color::BLACK,
+                        )?;
+                        
+                        canvas.draw(&quest_rect, DrawParam::default());
+                        canvas.draw(&stroke, DrawParam::default());
+                        
+                        // Draw character name
+                        let character_text = graphics::Text::new(
+                            graphics::TextFragment::new(if character == "main" { &self.player.name } else { character })
+                                .scale(60.0 * scale_x)
+                                .font("HostGroteskBoldExtra")
+                        );
+                        
+
+                        canvas.draw(
+                            &character_text,
+                            DrawParam::default()
+                                .color(graphics::Color::BLACK)
+                                .dest([offset_x + 1900.0 * scale_x, offset_y + y_offset * scale_y])
+                        );
+                        
+                        // Draw quest name
+                        let quest_text = graphics::Text::new(
+                            graphics::TextFragment::new(if active_quest.quest_name.len() < 26 {
+                                active_quest.quest_name.to_owned()
+                            } else {
+                                active_quest.quest_name[0..26].to_owned() + "..."
+                            })
+                                .scale(50.0 * scale_x)
+                                .font("HostGroteskLightItalic")
+                        );
+                        
+                        canvas.draw(
+                            &quest_text,
+                            DrawParam::default()
+                                .color(graphics::Color::new(0.5, 0.5, 0.5, 1.0))
+                                .dest([offset_x + 1900.0 * scale_x, offset_y + (y_offset + 50.0) * scale_y])
+                        );
+
+                        let icon = self.extra_small_icons.get(&if character == "main" { "mc".to_string().to_lowercase() } else { character.to_lowercase() })
+                        .expect("Icon should exist in extra_small_icons");
+                    
+                        canvas.draw(icon, DrawParam::default()
+                        .dest([offset_x + 1550.0 * scale_x, offset_y + (y_offset - 15.0) * scale_y])
+                        .scale([scale_x * 0.86, scale_y * 0.86])
+                        .color([1.0, 1.0, 1.0, 1.0]));
+                        
+
+                        y_offset += 360.0; // Space between each character's quests
+                    }
+                }
+            }
+
+
+            
+        }
+
+        if self.in_phone && &self.saving_player > &0.0 {
+            canvas.draw(
+                &self.phone_quick_save,
+                DrawParam::default()
+                    .scale([scale_x, scale_y])
+                    .dest([offset_x, offset_y])
+                    .color([1.0, 1.0, 1.0, self.saving_player])
+            );
+            self.saving_player -= ctx.time.delta().as_secs_f32();
         }
 
 
@@ -1294,6 +1472,13 @@ impl MainState {
 
 impl EventHandler for MainState {
     fn update(&mut self, ctx: &mut Context) -> GameResult {
+        // Update auto-save timer
+        self.auto_save_timer += ctx.time.delta().as_secs_f32();
+        if self.auto_save_timer >= 60.0 {  // 60 seconds = 1 minute
+            save_player(&self.player);
+            self.auto_save_timer = 0.0;  // Reset timer
+        }
+
         // Check for state transition
         if let Some(next_state) = self.current_state.next_state() {
             self.transition_state(ctx, next_state, true)?;
@@ -1327,6 +1512,7 @@ impl EventHandler for MainState {
                 self.hovering_button = true;
                 self.hovering_button_type = Some(phone_button_hover);
             }
+        
             if let Some(in_app) = ui_change.in_app {
                 self.in_app = Some(in_app);
             } else {
@@ -1356,6 +1542,21 @@ impl EventHandler for MainState {
                 }
             }
 
+            if let Some(offsets) = ui_change.offsets {
+                self.offsets = offsets;
+               
+            }
+
+            if let Some(sleep_time) = ui_change.sleep_time {
+                if sleep_time {
+                    self.time = 0;
+                    self.player.day_of_the_week += 1;
+                    println!("transitioning to world");
+                    println!("player day of the week: {:?}", self.player.day_of_the_week);
+                    println!("player time: {:?}", self.player.time);
+                    self.transition_state(ctx, GameStateType::World, false)?;
+                }
+            }
         }
 
         if !self.in_phone || self.in_app.is_none() {
@@ -1418,21 +1619,22 @@ impl EventHandler for MainState {
             self.in_phone = true;
             self.in_app = self.player.app_dev_mode.clone();
         }
-
         
+        if self.image_caching_queue.len() > 0 {
+            process_image_caching_queue(&mut self.image_caching_queue, &mut self.image_cache, ctx)?;
+        }
 
         // simulate new location to cache images for new location
         if self.simulating_new_location {
             let mut simul_player = self.player.clone();
             let pre_location = get_location(&simul_player);
-            println!("pre_location location: {:?}", pre_location.exit_location);
             if pre_location.exit_location.is_some() {   
                 simul_player.location = pre_location.exit_location.clone().unwrap();
                 if pre_location.exit_building.is_some() {
                     simul_player.building = pre_location.exit_building.clone().unwrap();
                 }
                 let location = get_location(&simul_player);
-                get_gateway_hover_images(&mut self.image_cache, ctx, &simul_player.building, &location)?;
+                queue_gateway_hover_images(&mut self.image_caching_queue, &simul_player.building, &location, &simul_player.time)?;
             }
 
             if pre_location.gateways.is_some() {
@@ -1440,12 +1642,18 @@ impl EventHandler for MainState {
                     simul_player.location = gateway.leading_to_location.clone();
                     simul_player.building = gateway.exit_building.clone();
                     let location = get_location(&simul_player);
-                    get_gateway_hover_images(&mut self.image_cache, ctx, &simul_player.building, &location)?;
+                    queue_gateway_hover_images(&mut self.image_caching_queue, &simul_player.building, &location, &simul_player.time)?;
                 }
             }
             self.simulating_new_location = false;
         }
 
+
+
+        if self.in_app.is_some() && self.in_app.as_deref() == Some("save") {
+            save_player(&self.player);
+            self.saving_player = 1.0;
+        }
 
 
         self.current_state.update(ctx)
@@ -1634,6 +1842,10 @@ impl EventHandler for MainState {
                 // Only process click if cooldown has expired
                 if self.time_click_cooldown <= 0.0 && self.player.time < 3 {
                     self.player.time += 1;
+                    self.time += 1;
+                    if self.time == 3 {
+                        self.transition_state(ctx, GameStateType::World, false)?;
+                    }
                     self.time_click_cooldown = 0.5; // Set cooldown to 500ms
                 }
             }
@@ -1643,7 +1855,6 @@ impl EventHandler for MainState {
                     self.player.building = "world".to_string();
                     self.player.location = "city".to_string();
                     self.transition_state(ctx, GameStateType::World, false)?;
-                    println!("map hover");
                     self.time_click_cooldown = 0.5; // Set cooldown to 500ms
                 }
             }
@@ -1683,7 +1894,7 @@ pub fn main() -> GameResult {
         .map(|s| s.to_string());
     let dialogue_dev_mode = args.contains(&"--dialogue".to_string());
 
-    let mut player = player::read_player_json("0");
+    let mut player = player::read_player(None);
     player.dialogue_dev_mode = dialogue_dev_mode;
 
     player.dev_mode = dev_mode;  // Set the dev_mode flag
@@ -1724,27 +1935,44 @@ pub fn play(player: Player) -> GameResult {
 }
 
 
+fn add_path_to_queue(image_caching_queue: &mut VecDeque<String>, path: &str) {
+    if !image_caching_queue.contains(&path.to_string())  {
+        image_caching_queue.push_back(path.to_string());
+    }
+}
+
+fn process_image_caching_queue(image_caching_queue: &mut VecDeque<String>, image_cache: &mut HashMap<String, Image>, ctx: &mut Context) -> GameResult<()> {
+    if let Some(path) = image_caching_queue.pop_front() {
+        check_image_cache(image_cache, ctx, &path)?;
+    }
+    Ok(())
+}
+
 
 // check if image is in cache, if not, add it
 fn check_image_cache(image_cache: &mut HashMap<String, Image>, ctx: &mut Context, path: &str) -> GameResult<Image> {
-    println!("checking image cache for {}", path);
     if !image_cache.contains_key(path) {
-        println!("image not in cache, adding");
         let image = Image::from_path(ctx, path)?;
         image_cache.insert(path.to_string(), image);
     }
     Ok(image_cache.get(path).unwrap().clone())
 }
 
-fn get_gateway_hover_images(image_cache: &mut HashMap<String, Image>, ctx: &mut Context, building: &str, location: &Location) -> GameResult<Vec<(Image, bool)>> {
+
+
+fn get_gateway_hover_images(image_cache: &mut HashMap<String, Image>, ctx: &mut Context, building: &str, location: &Location, time: &u8) -> GameResult<Vec<(Image, bool)>> {
     let gateway_hover_images = if let Some(gateways) = &location.gateways {
         let mut images = Vec::new();
         for gateway in gateways {
-            let hover_path = format!("/locations/{}/{}/gateways/{}.webp", 
+            let hover_path = if *time < 3 { format!("/locations/{}/{}/gateways/{}.webp", 
                 &building.to_lowercase(), 
                 &location.name.to_lowercase(), 
-                &gateway.leading_to_location);
+                &gateway.leading_to_location) } else { format!("/locations/{}/{}/night_gateways/{}.webp", 
+                &building.to_lowercase(), 
+                &location.name.to_lowercase(), 
+                &gateway.leading_to_location) };
             let image = check_image_cache(image_cache, ctx, &hover_path)?;  // Remove & from image_cache
+            println!("added image to cache: {:?}", hover_path);
             images.push((image, false));
         }
         images
@@ -1752,4 +1980,22 @@ fn get_gateway_hover_images(image_cache: &mut HashMap<String, Image>, ctx: &mut 
         Vec::new()
     };
     Ok(gateway_hover_images)
+}
+
+
+fn queue_gateway_hover_images(image_caching_queue: &mut VecDeque<String>, building: &str, location: &Location, time: &u8) -> GameResult<()> {
+    if let Some(gateways) = &location.gateways {
+        for gateway in gateways {
+            let hover_path = if *time < 3 { format!("/locations/{}/{}/gateways/{}.webp", 
+                &building.to_lowercase(), 
+                &location.name.to_lowercase(), 
+                &gateway.leading_to_location) } else { format!("/locations/{}/{}/night_gateways/{}.webp", 
+                &building.to_lowercase(), 
+                &location.name.to_lowercase(), 
+                &gateway.leading_to_location) };
+            add_path_to_queue(image_caching_queue, &hover_path);
+        }
+    }
+
+    Ok(())
 }

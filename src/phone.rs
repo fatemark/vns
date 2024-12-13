@@ -52,6 +52,7 @@ pub fn default_phone() -> Phone {
     phone_buttons.insert("gallery".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "gallery".to_string() });
     phone_buttons.insert("save".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "save".to_string() });
     phone_buttons.insert("date_app".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "date_app".to_string() });
+    phone_buttons.insert("progress".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "progress".to_string() });
     
 
 
@@ -62,6 +63,7 @@ pub fn default_phone() -> Phone {
     big_phone_buttons.insert("gallery".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "gallery".to_string() });
     big_phone_buttons.insert("save".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "save".to_string() });
     big_phone_buttons.insert("date_app".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "date_app".to_string() });
+    big_phone_buttons.insert("progress".to_string(), PhoneButton { position: DEFAULT_POSITION, button_type: "progress".to_string() });
     
 
     Phone {

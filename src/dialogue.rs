@@ -147,7 +147,7 @@ impl DialogueSequence {
                         }
                     }
                     let choice_parts: Vec<&str> = choice_line.split_whitespace().collect();
-                    let choice_dialogue = parse_dialogue(&choice_parts, &player);
+                    let choice_dialogue = parse_dialogue(&choice_parts, &player, &file_path);
     
                     // Skip any empty lines or comments until we find the response line
                     let mut response_line;
@@ -160,7 +160,7 @@ impl DialogueSequence {
                         }
                     }
                     let response_parts: Vec<&str> = response_line.split_whitespace().collect();
-                    let response_dialogue = parse_dialogue(&response_parts, &player);
+                    let response_dialogue = parse_dialogue(&response_parts, &player, &file_path);
     
                     // Skip any empty lines or comments until we find the consequence line
                     let mut consequence_line;
@@ -197,7 +197,7 @@ impl DialogueSequence {
                 dialogues.push(parse_scene_dialogue(&parts, &file_path, &player));
             } else {
                 // Normal dialogue
-                dialogues.push(parse_dialogue(&parts, player));
+                dialogues.push(parse_dialogue(&parts, player, &file_path));
             }
         
 
@@ -234,8 +234,7 @@ impl DialogueState {
         
         let mut dialogue_path = String::new();
 
-        let (dialogue_path, initial_dialogue) = if player.in_main_story {
-            player.in_main_story = false;
+        let (dialogue_path, initial_dialogue) = if quest_character == "main" {
             let main_story_quests = player.all_quests.quests.get("main").unwrap();
             let current_quest_item_id = main_story_quests.get(player.main_story_progress as usize).unwrap().active_quest_item_id;
             dialogue_path = format!("resources/dialogues/main/{}/{}.txt", &player.main_story_progress, &current_quest_item_id);
@@ -271,6 +270,8 @@ impl DialogueState {
         } else {
             None
         };
+
+        
 
         let characters = load_characters()?;
     
@@ -312,6 +313,20 @@ impl DialogueState {
         // Preload initial images
         if let Some(dialogue_sequence) = &state.current_dialogue_sequence {
             state.preload_images(ctx, state.current_dialogue_index)?;
+        }
+
+        // Play initial audio if present
+        if let Some(dialogue_sequence) = &state.current_dialogue_sequence {
+            if let Some(audio_path) = &dialogue_sequence.dialogues[0].audio {
+                match audio::Source::new(ctx, format!("{}", audio_path)) {
+                    Ok(mut audio) => {
+                        audio.set_volume(1.8);
+                        audio.play(ctx)?;
+                        state.current_audio = Some(audio);
+                    },
+                    Err(e) => println!("Failed to load initial audio {}: {}", audio_path, e)
+                }
+            }
         }
 
         Ok(state)
@@ -466,7 +481,7 @@ impl DialogueState {
                 
                 match audio::Source::new(ctx, format!("{}", audio_path)) {
                     Ok(mut audio) => {
-                        audio.set_volume(5.0);
+                        audio.set_volume(1.8);
                         audio.play(ctx)?;
                         self.current_audio = Some(audio);
                     },
@@ -525,7 +540,7 @@ impl DialogueState {
                 
                 match audio::Source::new(ctx, format!("{}", audio_path)) {
                     Ok(mut audio) => {
-                        audio.set_volume(5.0);
+                        audio.set_volume(1.8);
                         audio.play(ctx)?;
                         self.current_audio = Some(audio);
                     },
@@ -688,10 +703,7 @@ impl GameState for DialogueState {
         let (viewport_width, viewport_height, offset_x, offset_y) = 
             self.get_scaled_dimensions(window_width, window_height);
         
-        // Draw background scaled to viewport
-        let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
-        let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
-        
+
 
         self.draw_scene_image = false;
         // Draw scene image if present
@@ -715,8 +727,11 @@ impl GameState for DialogueState {
                     }
                 };
 
+                let scene_scale_x = viewport_width / scene_image.width() as f32;
+                let scene_scale_y = viewport_height / scene_image.height() as f32;
+
                 canvas.draw(scene_image, DrawParam::default()
-                    .scale([scale_x, scale_y])
+                    .scale([scene_scale_x, scene_scale_y])
                     .dest([offset_x, offset_y]));
 
                 self.draw_scene_image = true;
@@ -744,7 +759,7 @@ impl GameState for DialogueState {
             let image_height = character_image.height() as f32;
             
             // Calculate target height (3/4 of viewport height)
-            let target_height = viewport_height * 0.8;  // This will make the image start 1/4 from top
+            let target_height = viewport_height * 1.0;  // This will make the image start 1/4 from top
 
             // Calculate scale to fit height
             let image_scale = target_height / image_height;
@@ -1051,33 +1066,54 @@ impl GameState for DialogueState {
             in_app: None,
             back_button_click: None,
             forward_button_click: None,
+            offsets: None,
+            sleep_time: None,
         })
     }
 }
 
 
 
-fn parse_dialogue(parts: &Vec<&str>, player: &Player) -> Dialogue {
+fn parse_dialogue(parts: &Vec<&str>, player: &Player, dialogue_path: &str) -> Dialogue {
     // Reconstruct the dialogue text which might contain spaces
-    // println!("parts: {:?}", parts);
-
     let text_parts: Vec<&str> = parts[2..].iter()
-        .take_while(|s| !s.parse::<f32>().is_ok())
+        .take_while(|s| {
+            // Continue taking parts until we find either:
+            // 1. A pure number (for scale/offset)
+            // 2. A .wav file
+            !s.parse::<f32>().is_ok() && !s.ends_with(".wav")
+        })
         .map(|&s| s)
         .collect();
-    // println!("text_parts: {:?}", text_parts);
+
     let mut text = if !text_parts.is_empty() {
         text_parts.join(" ").trim_matches('"').to_string()
     } else {
-        "...".to_string() // Default text if none provided
+        "...".to_string()
     };
-    // println!("text: {:?}", text);
 
     // Replace [mc] with player name
     text = text.replace("[mc]", &player.name);
 
     // Get the remaining numerical values with defaults
-    let num_parts: Vec<&str> = parts[2 + text_parts.len()..].iter().copied().collect();
+    let remaining_parts: Vec<&str> = parts[2 + text_parts.len()..].iter().copied().collect();
+
+    // Get audio file (last part that ends with .wav)
+    let audio = remaining_parts.iter()
+        .find(|&&s| s.ends_with(".wav"))
+        .map(|&s| s.to_string());
+    let audio_path = if let Some(audio) = audio {
+        Some(format!("{}/{}", dialogue_path.trim_start_matches("resources").trim_end_matches(".txt"), audio))
+    } else {
+        None
+    };
+
+
+    // Get numerical parts (excluding the audio file)
+    let num_parts: Vec<&str> = remaining_parts.iter()
+        .filter(|&&s| !s.ends_with(".wav"))
+        .copied()
+        .collect();
 
     Dialogue {
         name: parts[0].to_string(),
@@ -1088,19 +1124,19 @@ fn parse_dialogue(parts: &Vec<&str>, player: &Player) -> Dialogue {
         image_offset_y: num_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.0),
         choice_menu: None,
         scene_image: None,
-        audio: None,
+        audio: audio_path,
     }
 }
 
 // example of a scene dialogue line:
-// $scene rainy_new_york_day rose "This is where he was born. Our hero. My hero..." 0.mp3
+// $scene rainy_new_york_day rose "This is where he was born. Our hero. My hero..." 0.wav
 fn parse_scene_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player) -> Dialogue {
     if parts.len() > 2 {
         let name = parts[2];
         
         // Get text parts starting from index 3 (after $scene, scene_name, and character_name)
         let text_parts: Vec<&str> = parts[3..].iter()
-            .take_while(|s| !s.ends_with(".mp3"))
+            .take_while(|s| !s.ends_with(".wav"))
             .map(|&s| s)
             .collect();
             
@@ -1113,16 +1149,16 @@ fn parse_scene_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player)
         // Replace [mc] with player name
         text = text.replace("[mc]", &player.name);
 
-        // Get audio file (last part that ends with .mp3)
+        // Get audio file (last part that ends with .wav)
         let audio = parts.iter()
-            .find(|&&s| s.ends_with(".mp3"))
+            .find(|&&s| s.ends_with(".wav"))
             .map(|&s| s.to_string());
 
         // Update scene image path construction
         let scene_image = parts[1];
         println!("{}", dialogue_path);
         
-        let scene_image_path = format!("{}/{}.png", dialogue_path.trim_start_matches("resources").trim_end_matches(".txt"), scene_image);
+        let scene_image_path = format!("{}/{}.webp", dialogue_path.trim_start_matches("resources").trim_end_matches(".txt"), scene_image);
         let audio_path = format!("{}/{}", dialogue_path.trim_start_matches("resources").trim_end_matches(".txt"), audio.unwrap());
 
        

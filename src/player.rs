@@ -4,7 +4,7 @@ use serde_json;
 use bincode;
 use std::collections::HashMap;
 use std::default::Default;
-
+use std::time::{SystemTime, UNIX_EPOCH};
 
 
 use crate::progress::{AllCharacterStats, make_default_progress, };
@@ -40,6 +40,7 @@ impl Default for PlayerStats {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Player {
+    pub save: u64,
     pub name: String,
     pub location: String,
     pub building: String,
@@ -47,7 +48,6 @@ pub struct Player {
     pub player_stats: PlayerStats,
     pub time: u8, // 0 for morning, 1 for afternoon, 2 for evening, 3 for night
     pub active_dialogue: String,
-    pub in_main_story: bool,
     pub in_dialogue: bool,
     pub in_quest_story_quest_id: Option<i32>,
     pub in_quest_story_progress: Option<i32>,
@@ -61,6 +61,7 @@ pub struct Player {
     pub day_of_the_week: u8,
     pub phone_background: String,
     pub phone_state: PhoneState,
+    pub zoom: f32,
 }
 
 
@@ -186,32 +187,65 @@ pub fn get_default_phone_state() -> PhoneState {
 
 
 
-pub fn save_player(player: &Player, save: &str) {
+pub fn save_player(player: &Player) {
     let encoded: Vec<u8> = bincode::serialize(&player).unwrap();
-    std::fs::write(format!("saves/{}.bin", save), encoded).unwrap();
+    std::fs::write(format!("saves/{}.bin", &player.save), encoded).unwrap();
 }
 
-pub fn read_player_json(save: &str) -> Player {
+pub fn read_player(save: Option<&u64>) -> Player {
+    // If save is provided, try to read that specific save
+    if let Some(save) = save {
+        let file_content = match std::fs::read(format!("saves/{}.bin", save)) {
+            Ok(content) => content,
+            Err(_) => return default_player(),
+        };
 
+        // Deserialize the binary content
+        match bincode::deserialize(&file_content) {
+            Ok(player) => player,
+            Err(_) => default_player(),
+        }
+    } else {
+        // If no save provided, check for existing saves
+        if let Ok(entries) = std::fs::read_dir("saves") {
+            let mut highest_save: Option<u64> = None;
+            
+            // Find save with highest number
+            for entry in entries {
+                if let Ok(entry) = entry {
+                    if let Some(filename) = entry.file_name().to_str() {
+                        if filename.ends_with(".bin") {
+                            if let Some(save_num) = filename.trim_end_matches(".bin").parse::<u64>().ok() {
+                                highest_save = Some(highest_save.map_or(save_num, |current| current.max(save_num)));
+                            }
+                        }
+                    }
+                }
+            }
 
-    // Read the binary file
-    let file_content = match std::fs::read(format!("saves/{}.bin", save)) {
-        Ok(content) => content,
-        Err(_) => return default_player(),
-    };
-
-    // Deserialize the binary content
-    match bincode::deserialize(&file_content) {
-        Ok(player) => player,
-        Err(_) => (default_player()),
+            // If found a save, try to read it
+            if let Some(save_num) = highest_save {
+                if let Ok(content) = std::fs::read(format!("saves/{}.bin", save_num)) {
+                    if let Ok(player) = bincode::deserialize(&content) {
+                        return player;
+                    }
+                }
+            }
+        }
+        
+        // If no saves found or couldn't read them, return default
+        default_player()
     }
 }
 
+
+
 fn default_player() -> Player {
     let default_player = Player {
+        save: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as u64,
         name: "Kas".to_string(),
-        location: "city".to_string(),
-        building: "world".to_string(),
+        location: "sophia_classroom".to_string(),
+        building: "school".to_string(),
         inventory: Vec::new(),
         player_stats: PlayerStats {
             money: 101_000_000_000,
@@ -226,10 +260,9 @@ fn default_player() -> Player {
         all_quests: AllProgress {
             quests: HashMap::new(),
         },
-        time: 1,
+        time: 0,
         active_dialogue: "main".to_string(),
-        in_dialogue: false,
-        in_main_story: false,
+        in_dialogue: true,
         in_quest_story_quest_id: None,
         in_quest_story_progress: None,
         main_story_progress: 0,
@@ -241,6 +274,7 @@ fn default_player() -> Player {
         day_of_the_week: 0,
         phone_background: "Lin".to_string(),
         phone_state: get_default_phone_state(),
+        zoom: 1.0,
     };
     default_player
 }

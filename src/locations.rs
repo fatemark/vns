@@ -19,7 +19,7 @@ pub struct Location {
     pub gateways: Option<Vec<GateWay>>,
 }
 
-#[derive(Clone, Serialize, Deserialize)] 
+#[derive(Clone, Serialize, Deserialize, Debug)] 
 pub struct GateWay {
     pub leading_to_location: String,
     pub position: Position,
@@ -28,7 +28,9 @@ pub struct GateWay {
 
 pub fn get_location(player: &Player) -> Location {
     let exit = true;
-    let gateways = get_gateways(&player.building, &player.location);
+    let gateways = get_gateways(&player.building, &player.location, &player.time);
+    let gateways_cloned = gateways.clone();
+
     if player.building == "school" {
         get_school_location(&player, exit, gateways)
     } else if player.building == "mina_home" {
@@ -40,15 +42,19 @@ pub fn get_location(player: &Player) -> Location {
     }
 }
 
-pub fn get_default_location(building: &str) -> String {
+pub fn get_default_location(building: &str, time: &u8) -> (String, Option<String>) {
     if building == "world" {
-        "city".to_string()
+        ("city".to_string(), None)
     } else if building == "school" {
-        "front_door".to_string()
+        if *time <= 2 {
+            ("front_door".to_string(), None)
+        } else {
+            ("front_door".to_string(), Some("School is closed at night".to_string()))
+        }
     } else if building == "mina_home" {
-        "facade".to_string()
+        ("facade".to_string(), None)
     } else {
-        "".to_string()
+        ("".to_string(), None)
     }
 }
 
@@ -78,7 +84,7 @@ fn get_mina_home_location(player: &Player, exit: bool, gateways: Option<Vec<Gate
             exit_location: Some("city".to_string()),
             exit_building: Some("world".to_string()),
             exit,
-            gateways: if player.time <= 1 { gateways } else { None },
+            gateways,
         }
     } else if player.location == "hall" {
         let character = if false { // TODO: add character for quest
@@ -502,7 +508,7 @@ pub fn write_character_position(building: &str, location: &str, time: &u8, name:
 }
 
 
-pub fn get_gateways(building: &str, location: &str) -> Option<Vec<GateWay>> {
+pub fn get_gateways(building: &str, location: &str, time: &u8) -> Option<Vec<GateWay>> {
     let path = format!("resources/locations/{}/{}/gateways/gateways_config.json", building, location.to_lowercase());
     
     // Try to read existing config file first
@@ -513,9 +519,8 @@ pub fn get_gateways(building: &str, location: &str) -> Option<Vec<GateWay>> {
     };
 
     // Get all .webp files from directory
-    let gateway_dir = format!("resources/locations/{}/{}/gateways", building, location.to_lowercase());
+    let gateway_dir = if *time < 3 { format!("resources/locations/{}/{}/gateways", building, location.to_lowercase()) } else { format!("resources/locations/{}/{}/night_gateways", building, location.to_lowercase()) };
     let gateway_path = std::path::Path::new(&gateway_dir);
-
     if !gateway_path.exists() {
         return None;
     }
@@ -548,8 +553,10 @@ pub fn get_gateways(building: &str, location: &str) -> Option<Vec<GateWay>> {
     }
 
     if existing_gateways.is_empty() {
+        println!("existing_gateways is empty");
         None
     } else {
+        println!("existing_gateways is not empty");
         // Save updated config
         if let Some(dir) = std::path::Path::new(&path).parent() {
             let _ = std::fs::create_dir_all(dir);
