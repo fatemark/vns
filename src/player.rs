@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 
 use crate::progress::{AllCharacterStats, make_default_progress, };
-use crate::quests::{Quest, get_all_quests, AllProgress, Item};
+use crate::quests::{Quest, get_first_quest, AllProgress, Item};
 use crate::phone_apps::messages::{Messages, Message, receive_message, send_message};
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -257,9 +257,7 @@ fn default_player() -> Player {
             loyalty: 100,
             infamy: 0,
         },
-        all_quests: AllProgress {
-            quests: HashMap::new(),
-        },
+        all_quests: get_first_quest(),
         time: 0,
         active_dialogue: "main".to_string(),
         in_dialogue: true,

@@ -27,7 +27,6 @@ mod helper;
 mod constants;
 mod phone;
 mod quests;
-mod characters;
 mod phone_apps;
 
 use player::{save_player, Player};
@@ -122,6 +121,7 @@ struct MainState {
     current_state: Box<dyn GameState>,
     player: Player,
     in_dialogue: bool,
+    dialogue_box: Image,
     background: Image,
     character_hover_image: Option<Image>,
     stats_menu: Image,
@@ -219,9 +219,8 @@ struct UIimages {
 impl MainState {
     fn new(ctx: &mut Context, player: Player) -> GameResult<MainState> {
 
-        let quests = quests::get_all_quests(&player);
         let mut player = player;
-        player.all_quests = quests;
+
 
         // add fonts
         ctx.gfx.add_font("MeowScript", FontData::from_path(ctx, "/fonts/MeowScript-Regular.ttf")?);
@@ -230,6 +229,8 @@ impl MainState {
         ctx.gfx.add_font("HostGroteskBoldLight", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-Light.ttf")?);
         ctx.gfx.add_font("HostGroteskBoldRegular", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-Regular.ttf")?);
         ctx.gfx.add_font("HostGroteskLightItalic", FontData::from_path(ctx, "/fonts/Host_Grotesk/static/HostGrotesk-LightItalic.ttf")?);
+        ctx.gfx.add_font("acme-regular", FontData::from_path(ctx, "/fonts/acme-regular.ttf")?);
+
         let emoji_font = FontData::from_path(ctx, "/fonts/Noto_Color_Emoji/NotoColorEmoji-Regular.ttf")?;
         ctx.gfx.add_font("EmojiFont", emoji_font);
 
@@ -275,7 +276,19 @@ impl MainState {
 
         // Load background and hover images
         let location = get_location(&player);
-        let (background, character_hover_image) = if let Some(character) = &location.character {
+
+        let (background, character_hover_image) = 
+        
+        if in_dialogue {
+            let bg_path = if player.time < 3 { format!("/locations/{}/{}/default.webp",
+                &player.building.to_lowercase(),
+                location.name.to_lowercase()) } else {
+                    format!("/locations/{}/{}/night.webp",
+                &player.building.to_lowercase(),
+                location.name.to_lowercase())
+                };
+            (Image::from_path(ctx, &bg_path)?, None)
+        } else if let Some(character) = &location.character {
             let bg_path = if player.time < 3 { format!("/locations/{}/{}/{}.webp", 
                 &player.building.to_lowercase(), 
                 location.name.to_lowercase(), 
@@ -313,6 +326,7 @@ impl MainState {
 
 
 
+        let dialogue_box = Image::from_path(ctx, "/dialogue_box.png")?;
         // save game
         let phone_quick_save: Image = Image::from_path(ctx, format!("/phone_ui/quick_save.png"))?;
         // calling
@@ -408,8 +422,9 @@ impl MainState {
 
         if player.in_dialogue { 
             Ok(MainState {
-                current_state: Box::new(DialogueState::new(ctx, player.clone())?),
+                current_state: Box::new(DialogueState::new(ctx, player.clone(), dialogue_box.clone())?),
                 player,
+                dialogue_box,
                 in_dialogue,
                 background,
                 character_hover_image,
@@ -482,6 +497,7 @@ impl MainState {
             Ok(MainState {
                 current_state: Box::new(WorldState::new(ctx, player.clone(), gateway_hover_images, offsets)?),
                 player,
+                dialogue_box,
                 in_dialogue,
                 background,
                 character_hover_image,
@@ -646,7 +662,7 @@ impl MainState {
 
         // Create new state
         self.current_state = match state_type {
-            GameStateType::Dialogue => Box::new(DialogueState::new(ctx, self.player.clone())?),
+            GameStateType::Dialogue => Box::new(DialogueState::new(ctx, self.player.clone(), self.dialogue_box.clone())?),
             GameStateType::World => Box::new(WorldState::new(ctx, self.player.clone(), gateway_hover_images, (0.0, 0.0))?),
         };
         self.simulating_new_location = true;
@@ -679,10 +695,50 @@ impl MainState {
         let background_width = self.background.width() as f32;
         let background_height = self.background.height() as f32;
 
-        // Draw background
-        canvas.draw(&self.background, DrawParam::default()
-            .scale([viewport_width * &self.player.zoom / background_width, viewport_height * &self.player.zoom / background_height])
-            .dest([offset_x + self.offsets.0 * scale_x, offset_y + self.offsets.1 * scale_y]));
+// Draw background
+canvas.draw(&self.background, DrawParam::default()
+    .scale([viewport_width * &self.player.zoom / background_width, viewport_height * &self.player.zoom / background_height])
+    .dest([offset_x + self.offsets.0 * scale_x, offset_y + self.offsets.1 * scale_y])
+    .color(if self.in_dialogue {
+        graphics::Color::new(0.7, 0.7, 0.7, 1.0)
+    } else {
+        graphics::Color::new(1.0, 1.0, 1.0, 1.0)
+    }));
+
+// If in dialogue, create blur effect using multiple semi-transparent overlays
+if self.in_dialogue {
+    let blur_steps = 3;
+    let blur_amount = 2.0;
+    
+    for i in 0..blur_steps {
+        let offset = i as f32 * blur_amount;
+        
+        // Draw offset copies with reduced alpha
+        for &(dx, dy) in &[(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            canvas.draw(&self.background, DrawParam::default()
+                .scale([viewport_width * &self.player.zoom / background_width, viewport_height * &self.player.zoom / background_height])
+                .dest([
+                    offset_x + self.offsets.0 * scale_x + dx * offset,
+                    offset_y + self.offsets.1 * scale_y + dy * offset
+                ])
+                .color(graphics::Color::new(0.7, 0.7, 0.7, 0.1)));
+        }
+    }
+    
+    // Add final darkening overlay
+    let blur_rect = graphics::Mesh::new_rectangle(
+        ctx,
+        graphics::DrawMode::fill(),
+        graphics::Rect::new(
+            offset_x,
+            offset_y,
+            viewport_width,
+            viewport_height
+        ),
+        graphics::Color::new(0.0, 0.0, 0.0, 0.2)
+    )?;
+    canvas.draw(&blur_rect, DrawParam::default());
+}
 
 
         // Draw character hover image if present

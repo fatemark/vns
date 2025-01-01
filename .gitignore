@@ -4,3 +4,4 @@ target/
 resources/
 /.DS_STORE
 .DS_Store
+src/characters
