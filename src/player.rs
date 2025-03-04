@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::progress::{AllCharacterStats, make_default_progress, };
 use crate::quests::{Quest, get_first_quest, AllProgress, Item};
 use crate::phone_apps::messages::{Messages, Message, receive_message, send_message};
+use crate::locations::{DisabledGateway, initialize_disabled_gateways};
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct PlayerStats {
@@ -22,6 +23,7 @@ pub struct PlayerStats {
     pub loyalty: i64,
     pub infamy: i64,
 }
+
 
 impl Default for PlayerStats {
     fn default() -> Self {
@@ -49,7 +51,7 @@ pub struct Player {
     pub time: u8, // 0 for morning, 1 for afternoon, 2 for evening, 3 for night
     pub active_dialogue: String,
     pub in_dialogue: bool,
-    pub in_quest_story_quest_id: Option<i32>,
+    pub active_quest_id: Option<i32>,
     pub in_quest_story_progress: Option<i32>,
     pub main_story_progress: i32,
     pub character_stats: AllCharacterStats,
@@ -62,6 +64,9 @@ pub struct Player {
     pub phone_background: String,
     pub phone_state: PhoneState,
     pub zoom: f32,
+    pub character_activations: HashMap<(String, String), CharacterActivation>,
+    pub disabled_gateways: Vec<DisabledGateway>,
+    pub exit_lock: bool,
 }
 
 
@@ -70,6 +75,12 @@ pub struct PhoneState {
     pub phone_book: Vec<String>,
     pub bangstar_access: bool,
     pub messages: Messages,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CharacterActivation {
+    pub character: String,
+    pub time: u8,
 }
 
 
@@ -241,7 +252,7 @@ pub fn read_player(save: Option<&u64>) -> Player {
 
 
 fn default_player() -> Player {
-    let default_player = Player {
+    let mut default_player = Player {
         save: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as u64,
         name: "Kas".to_string(),
         location: "sophia_classroom".to_string(),
@@ -261,7 +272,7 @@ fn default_player() -> Player {
         time: 0,
         active_dialogue: "main".to_string(),
         in_dialogue: true,
-        in_quest_story_quest_id: None,
+        active_quest_id: None,
         in_quest_story_progress: None,
         main_story_progress: 0,
         character_stats: make_default_progress(),
@@ -273,6 +284,10 @@ fn default_player() -> Player {
         phone_background: "Lin".to_string(),
         phone_state: get_default_phone_state(),
         zoom: 1.0,
+        character_activations: HashMap::new(),
+        disabled_gateways: Vec::new(),
+        exit_lock: false,
     };
+    initialize_disabled_gateways(&mut default_player);
     default_player
 }

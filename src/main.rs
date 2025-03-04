@@ -28,10 +28,14 @@ mod constants;
 mod phone;
 mod quests;
 mod phone_apps;
+mod locations_scripts;
 
+
+
+use constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
 use player::{save_player, Player};
 use world::WorldState;
-use dialogue::DialogueState;
+use dialogue::{DialogueState, Dialogue, Button, ButtonAction};
 use locations::{get_location, GateWay, Location};
 use phone::{
     get_phone_book_offsets_from_config, 
@@ -42,7 +46,6 @@ use phone::{
     read_top_right_ui_config,
     write_top_right_ui_config,
     TopRightUi};
-use constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
 use crate::phone_apps::messages::{Message, Messages, MessagesBySender, receive_message};
 use crate::helper::create_mixed_text;
 use crate::quests::{check_active_quest};
@@ -73,9 +76,10 @@ trait GameState: ScaledDrawing {
     fn get_player(&self) -> Player;
     fn as_any(&self) -> &dyn Any;  // Add this method
 
-    fn request_ui_change(&self) -> Option<UIChange> {
+    fn request_ui_change(&mut self) -> Option<UIChange> {
         None
     }
+
 }
 
 pub struct UIChange {
@@ -87,6 +91,9 @@ pub struct UIChange {
     pub forward_button_click: Option<bool>,
     pub offsets: Option<(f32, f32)>,
     pub sleep_time: Option<bool>,
+    pub updated_location_building: Option<(String, String, u8)>,
+    pub movie_scenes: Option<Vec<String>>,
+    pub play_movie_dialogue: Option<Dialogue>,
 }
 
 pub trait ScaledDrawing {
@@ -123,7 +130,8 @@ struct MainState {
     in_dialogue: bool,
     dialogue_box: Image,
     background: Image,
-    character_hover_image: Option<Image>,
+    character_images: HashMap<String, Image>,
+    character_hover_images: HashMap<String, Image>,
     stats_menu: Image,
     small_phone: Image,
     stats_menu_small_phone_hover: Image,
@@ -164,6 +172,18 @@ struct MainState {
     auto_save_timer: f32,
     saving_player: f32,
     offsets: (f32, f32),
+    background_width: f32,
+    background_height: f32,
+    movie_scenes_queue: VecDeque<String>,
+    movie_scenes_cache: HashMap<String, Image>,
+    play_movie_dialogue: Option<Dialogue>,
+    movie_frames: Vec<Image>,
+    current_movie_frame: f32,
+    movie_last_update: Option<std::time::Instant>,
+    movie_playback_speed: f32,
+    movie_target_fps: f32,
+    movie_preloaded: bool, // New field to track preload status
+    buttons: Vec<Button>,
 }
 
 struct HomeImages {
@@ -243,10 +263,12 @@ impl MainState {
                 let file_name = file_name.to_string_lossy();
                 if file_name.ends_with(".webp") {
                     check_image_cache(&mut image_cache, ctx, &format!("/locations/world/city/gateways/{}", file_name))?;
+                    println!("loaded gateway images, {:?}", file_name);
+
             }
             }
         }
-
+       
         let night_gateway_images = ctx.fs.read_dir("/locations/world/city/night_gateways")?;
         for image in night_gateway_images {
             if let Some(file_name) = image.file_name() {
@@ -256,6 +278,7 @@ impl MainState {
             }
             }
         }
+
 
 
         // Load stats menu overlay
@@ -277,52 +300,49 @@ impl MainState {
         // Load background and hover images
         let location = get_location(&player);
 
-        let (background, character_hover_image) = 
-        
-        if in_dialogue {
-            let bg_path = if player.time < 3 { format!("/locations/{}/{}/default.webp",
-                &player.building.to_lowercase(),
-                location.name.to_lowercase()) } else {
-                    format!("/locations/{}/{}/night.webp",
-                &player.building.to_lowercase(),
-                location.name.to_lowercase())
-                };
-            (Image::from_path(ctx, &bg_path)?, None)
-        } else if let Some(character) = &location.character {
-            let bg_path = if player.time < 3 { format!("/locations/{}/{}/{}.webp", 
-                &player.building.to_lowercase(), 
-                location.name.to_lowercase(), 
-                character.name.to_lowercase()) } else {
-                    format!("/locations/{}/{}/{}_night.webp", 
-                &player.building.to_lowercase(), 
-                location.name.to_lowercase(), 
-                character.name.to_lowercase()) 
-                };
-            let hover_path = if player.time < 3 { format!("/locations/{}/{}/{}_hover.webp",
-                &player.building.to_lowercase(),
-                location.name.to_lowercase(),
-                character.name.to_lowercase()) } else {
-                    format!("/locations/{}/{}/{}_night_hover.webp",
-                &player.building.to_lowercase(),
-                location.name.to_lowercase(),
-                character.name.to_lowercase()) 
-                };
-            
-            (
-                Image::from_path(ctx, &bg_path)?,
-                Some(Image::from_path(ctx, hover_path)?)
-            )
-        } else {
-            let bg_path = if player.time < 3 { format!("/locations/{}/{}/default.webp",
-                &player.building.to_lowercase(),
-                location.name.to_lowercase()) } else {
-                    format!("/locations/{}/{}/night.webp",
-                &player.building.to_lowercase(),
-                location.name.to_lowercase())
-                };
-            (Image::from_path(ctx, &bg_path)?, None)
-        };
 
+            let bg_path = if player.time < 3 { format!("/locations/{}/{}/default.webp",
+                &player.building.to_lowercase(),
+                location.name.to_lowercase()) } else {
+                    format!("/locations/{}/{}/night.webp",
+                &player.building.to_lowercase(),
+                location.name.to_lowercase())
+                };
+            let background = Image::from_path(ctx, &bg_path)?;
+    
+
+        let mut character_hover_images = HashMap::new();
+        let mut character_images = HashMap::new();
+
+        if let Some(characters) = &location.characters {
+            for character in characters {
+                let character_path = if player.time < 3 { format!("/locations/{}/{}/{}.webp", 
+                    &player.building.to_lowercase(), 
+                    location.name.to_lowercase(), 
+                    character.name.to_lowercase()) } else {
+                        format!("/locations/{}/{}/{}_night.webp", 
+                    &player.building.to_lowercase(), 
+                    location.name.to_lowercase(), 
+                    character.name.to_lowercase()) 
+                    };
+
+                let hover_path = if player.time < 3 { format!("/locations/{}/{}/{}_hover.webp", 
+                    &player.building.to_lowercase(), 
+                    location.name.to_lowercase(), 
+                    character.name.to_lowercase()) } else {
+                        format!("/locations/{}/{}/{}_hover.webp", 
+                    &player.building.to_lowercase(), 
+                    location.name.to_lowercase(), 
+                    character.name.to_lowercase()) 
+                    };
+
+                character_images.insert(character.name.clone(), Image::from_path(ctx, &character_path)?);
+                character_hover_images.insert(character.name.clone(), Image::from_path(ctx, &hover_path)?);
+            }
+        }
+
+        let background_width = background.width() as f32;
+        let background_height = background.height() as f32;
 
 
 
@@ -405,7 +425,7 @@ impl MainState {
         let mut background_music = audio::Source::new(ctx, "/sounds/background.mp3")?;
         background_music.set_repeat(true);  // Set music to loop
         background_music.play(ctx)?;  // Play music
-        background_music.set_volume(0.3);
+        background_music.set_volume(0.0);
         
         let time = player.time;
 
@@ -418,7 +438,22 @@ impl MainState {
             player.zoom = 1.0;
         }
 
-        let offsets = if player.building == "world" {(-700.0, -2000.0)} else {(0.0, 0.0)};
+        let offsets = if player.building == "world" {(0.0, 0.0)} else {(0.0, 0.0)};
+        let buttons = vec![
+            Button {
+                text: "Back".to_string(),
+                rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
+                action: ButtonAction::Back,
+            },
+            Button {
+                text: "Save".to_string(),
+                rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
+                action: ButtonAction::Save,
+            },
+        ];
+
+        println!("player exit lock initial: {}", player.exit_lock);
+
 
         if player.in_dialogue { 
             Ok(MainState {
@@ -427,7 +462,8 @@ impl MainState {
                 dialogue_box,
                 in_dialogue,
                 background,
-                character_hover_image,
+                character_hover_images,
+                character_images,
                 stats_menu,
                 small_phone,
                 in_phone: false,
@@ -445,7 +481,7 @@ impl MainState {
                 calling_active_page: 0,
                 background_music: BackgroundMusic {
                 background_music,
-                background_music_volume: 0.5,
+                background_music_volume: 0.0,
                 background_music_playing: true,
                 },
                 phone_message_notifications_alerts: VecDeque::new(),
@@ -492,15 +528,28 @@ impl MainState {
                 auto_save_timer: 0.0,
                 saving_player: 0.0,
                 offsets,
+                background_width,
+                background_height,
+                movie_scenes_queue: VecDeque::new(),
+                movie_scenes_cache: HashMap::new(),
+                play_movie_dialogue: None,
+                movie_frames: Vec::new(),
+                current_movie_frame: 0.0,
+                movie_last_update: None,
+                movie_playback_speed: 1.0,
+                movie_target_fps: 60.0, // Reduced from 60 for better performance
+                movie_preloaded: false, // New field to track preload status
+                buttons,
             })
         } else {
             Ok(MainState {
-                current_state: Box::new(WorldState::new(ctx, player.clone(), gateway_hover_images, offsets)?),
+                current_state: Box::new(WorldState::new(ctx, player.clone(), gateway_hover_images, offsets, background_width, background_height)?),
                 player,
                 dialogue_box,
                 in_dialogue,
                 background,
-                character_hover_image,
+                character_hover_images,
+                character_images,
                 stats_menu,
                 small_phone,
                 in_phone: false,
@@ -518,7 +567,7 @@ impl MainState {
                 calling_active_page: 0,
                 background_music: BackgroundMusic {
                 background_music,
-                background_music_volume: 0.5,
+                background_music_volume: 0.0,
                 background_music_playing: true,
                 },
                 phone_message_notifications_alerts: VecDeque::new(),
@@ -565,13 +614,34 @@ impl MainState {
                 auto_save_timer: 0.0,
                 saving_player: 0.0,
                 offsets,
+                background_width,
+                background_height,
+                movie_scenes_queue: VecDeque::new(),
+                movie_scenes_cache: HashMap::new(),
+                play_movie_dialogue: None,
+                movie_frames: Vec::new(),
+                current_movie_frame: 0.0,
+                movie_last_update: None,
+                movie_playback_speed: 1.0,
+                movie_target_fps: 60.0, // Reduced from 60 for better performance
+                movie_preloaded: true, // New field to track preload status
+                buttons,
             })
         }
     }
 
     fn transition_state(&mut self, ctx: &mut Context, mut state_type: GameStateType, update_player: bool) -> GameResult {
         // Get updated player state
+
+        if self.current_state.as_any().downcast_ref::<dialogue::DialogueState>().is_some() {
+            self.time += 1;
+            if self.time > 3 {
+                self.time = 0;
+            }
+        }
+        
         let previous_state_player = if update_player { self.current_state.get_player() } else { self.player.clone() };
+        println!("previous state player exit lock: {}", previous_state_player.exit_lock);
        // location changes are handled in the world state or dialogue state
 
 
@@ -588,40 +658,47 @@ impl MainState {
             self.player.zoom = 1.0;
         }
 
-
+        let mut new_background_width = self.background_width;
+        let mut new_background_height = self.background_height;
         let gateway_hover_images = get_gateway_hover_images(&mut self.image_cache, ctx, &self.player.building, &location, &self.player.time)?;
         // Update background and hover images when transitioning to World state
         if matches!(state_type, GameStateType::World) {
 
 
-
-            let (new_background, new_hover_image) = if let Some(character) = &location.character {
-                let bg_path = if self.player.time < 3 { format!("/locations/{}/{}/{}.webp", 
-                &self.player.building.to_lowercase(), 
-                location.name.to_lowercase(), 
-                character.name.to_lowercase()) } else {
-                    format!("/locations/{}/{}/{}_night.webp", 
-                &self.player.building.to_lowercase(), 
-                location.name.to_lowercase(), 
-                character.name.to_lowercase()) 
-                };
-                let hover_path = if self.player.time < 3 { format!("/locations/{}/{}/{}_hover.webp",
-                    &self.player.building.to_lowercase(),
-                    location.name.to_lowercase(),
-                    character.name.to_lowercase()) } else {
-                        format!("/locations/{}/{}/{}_night_hover.webp",
+            println!("location characters: {:?}", location.characters);
+            let mut character_images = HashMap::new();
+            let mut character_hover_images = HashMap::new();
+            if let Some(characters) = &location.characters {
+                for character in characters {
+                    let character_path = if self.player.time < 3 { format!("/locations/{}/{}/{}.webp", 
+                        &self.player.building.to_lowercase(), 
+                        location.name.to_lowercase(), 
+                        character.name.to_lowercase()) } else {
+                            format!("/locations/{}/{}/{}_night.webp", 
                         &self.player.building.to_lowercase(), 
                         location.name.to_lowercase(), 
                         character.name.to_lowercase()) 
-                    };
-                
-                (
-                    check_image_cache(&mut self.image_cache, ctx, &bg_path)?,
-                    Some(check_image_cache(&mut self.image_cache, ctx, &hover_path)?)
-                )
-            } else if matches!(state_type, GameStateType::Dialogue) {
+                        };
+    
+                    let hover_path = if self.player.time < 3 { format!("/locations/{}/{}/{}_hover.webp", 
+                        &self.player.building.to_lowercase(), 
+                        location.name.to_lowercase(), 
+                        character.name.to_lowercase()) } else {
+                            format!("/locations/{}/{}/{}_hover.webp", 
+                        &self.player.building.to_lowercase(), 
+                        location.name.to_lowercase(), 
+                        character.name.to_lowercase()) 
+                        };
+    
+                    character_images.insert(character.name.clone(), Image::from_path(ctx, &character_path)?);
+                    character_hover_images.insert(character.name.clone(), Image::from_path(ctx, &hover_path)?);
+                }
+            }
 
-
+            println!("character images: {:?}", character_images);
+            println!("character hover images: {:?}", character_hover_images);
+            
+            let new_background = if matches!(state_type, GameStateType::Dialogue) {
                 let bg_path = if self.player.time < 3 { format!("/locations/{}/{}/default.webp",
                     &self.player.building.to_lowercase(),
                     location.name.to_lowercase()) } else {
@@ -629,7 +706,9 @@ impl MainState {
                         &self.player.building.to_lowercase(),
                         location.name.to_lowercase()) 
                     };
-                (check_image_cache(&mut self.image_cache, ctx, &bg_path)?, None)
+                
+                    check_image_cache(&mut self.image_cache, ctx, &bg_path)
+                
             } else {
                 let bg_path = if self.player.time < 3 { format!("/locations/{}/{}/default.webp",
                     &self.player.building.to_lowercase(),
@@ -638,12 +717,17 @@ impl MainState {
                         &self.player.building.to_lowercase(),
                         location.name.to_lowercase()) 
                     };
-                (check_image_cache(&mut self.image_cache, ctx, &bg_path)?, None)
+                
+                    check_image_cache(&mut self.image_cache, ctx, &bg_path)
+                
             };
     
             // Update the MainState images
-            self.background = new_background;
-            self.character_hover_image = new_hover_image;
+            self.background = new_background?;
+            self.character_hover_images = character_hover_images;
+            self.character_images = character_images;
+            new_background_width = self.background.width() as f32;
+            new_background_height = self.background.height() as f32;
 
             // check for auto initiator quest dialogue
             let quest_dialogue = check_active_quest(&self.player, &self.player.building, &self.player.location, &self.player.time);            
@@ -663,7 +747,7 @@ impl MainState {
         // Create new state
         self.current_state = match state_type {
             GameStateType::Dialogue => Box::new(DialogueState::new(ctx, self.player.clone(), self.dialogue_box.clone())?),
-            GameStateType::World => Box::new(WorldState::new(ctx, self.player.clone(), gateway_hover_images, (0.0, 0.0))?),
+            GameStateType::World => Box::new(WorldState::new(ctx, self.player.clone(), gateway_hover_images, (0.0, 0.0), new_background_width,new_background_height)?),
         };
         self.simulating_new_location = true;
         Ok(())
@@ -688,73 +772,104 @@ impl MainState {
                 viewport_height
             ));
 
-        // Calculate scaling factors
-        let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
-        let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
+
 
         let background_width = self.background.width() as f32;
         let background_height = self.background.height() as f32;
 
-// Draw background
-canvas.draw(&self.background, DrawParam::default()
-    .scale([viewport_width * &self.player.zoom / background_width, viewport_height * &self.player.zoom / background_height])
-    .dest([offset_x + self.offsets.0 * scale_x, offset_y + self.offsets.1 * scale_y])
-    .color(if self.in_dialogue {
-        graphics::Color::new(0.7, 0.7, 0.7, 1.0)
-    } else {
-        graphics::Color::new(1.0, 1.0, 1.0, 1.0)
-    }));
+        // Calculate scaling factors
+        let scale_x = viewport_width / background_width as f32;
+        let scale_y = viewport_height / background_height as f32;
 
-// If in dialogue, create blur effect using multiple semi-transparent overlays
-if self.in_dialogue {
-    let blur_steps = 3;
-    let blur_amount = 2.0;
-    
-    for i in 0..blur_steps {
-        let offset = i as f32 * blur_amount;
-        
-        // Draw offset copies with reduced alpha
-        for &(dx, dy) in &[(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-            canvas.draw(&self.background, DrawParam::default()
-                .scale([viewport_width * &self.player.zoom / background_width, viewport_height * &self.player.zoom / background_height])
-                .dest([
-                    offset_x + self.offsets.0 * scale_x + dx * offset,
-                    offset_y + self.offsets.1 * scale_y + dy * offset
-                ])
-                .color(graphics::Color::new(0.7, 0.7, 0.7, 0.1)));
-        }
-    }
-    
-    // Add final darkening overlay
-    let blur_rect = graphics::Mesh::new_rectangle(
-        ctx,
-        graphics::DrawMode::fill(),
-        graphics::Rect::new(
-            offset_x,
-            offset_y,
-            viewport_width,
-            viewport_height
-        ),
-        graphics::Color::new(0.0, 0.0, 0.0, 0.2)
-    )?;
-    canvas.draw(&blur_rect, DrawParam::default());
-}
-
-
-        // Draw character hover image if present
-        if let Some(hover_image) = &self.character_hover_image {
-            let is_hovering = if let Some(world_state) = self.current_state.as_any().downcast_ref::<WorldState>() {
-                world_state.is_hovering
+        // Draw background
+        canvas.draw(&self.background, DrawParam::default()
+            .scale([viewport_width * &self.player.zoom / background_width, viewport_height * &self.player.zoom / background_height])
+            .dest([offset_x + self.offsets.0 * scale_x, offset_y + self.offsets.1 * scale_y])
+            .color(if self.in_dialogue {
+                graphics::Color::new(0.7, 0.7, 0.7, 1.0)
             } else {
-                false
-            };
+                graphics::Color::new(1.0, 1.0, 1.0, 1.0)
+            }));
 
-            canvas.draw(hover_image, DrawParam::default()
+
+
+
+        // If in dialogue, create blur effect using multiple semi-transparent overlays
+        if self.in_dialogue {
+            let blur_steps = 3;
+            let blur_amount = 2.0;
+            
+            for i in 0..blur_steps {
+                let offset = i as f32 * blur_amount;
+                
+                // Draw offset copies with reduced alpha
+                for &(dx, dy) in &[(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                    canvas.draw(&self.background, DrawParam::default()
+                        .scale([viewport_width * &self.player.zoom / background_width, viewport_height * &self.player.zoom / background_height])
+                        .dest([
+                            offset_x + self.offsets.0 * scale_x + dx * offset,
+                            offset_y + self.offsets.1 * scale_y + dy * offset
+                        ])
+                        .color(graphics::Color::new(0.7, 0.7, 0.7, 0.1)));
+                }
+            }
+        
+        // Add final darkening overlay
+        let blur_rect = graphics::Mesh::new_rectangle(
+            ctx,
+            graphics::DrawMode::fill(),
+            graphics::Rect::new(
+                offset_x,
+                offset_y,
+                viewport_width,
+                viewport_height
+            ),
+            graphics::Color::new(0.0, 0.0, 0.0, 0.2)
+        )?;
+        canvas.draw(&blur_rect, DrawParam::default());
+    }
+
+
+    if let Some(world_state) = self.current_state.as_any().downcast_ref::<WorldState>() {
+        if !world_state.is_hovering.is_empty() {
+            if let Some(character_image) = self.character_images.get(&world_state.is_hovering) {
+                // Glow effect parameters
+                let glow_layers = 6;
+                let glow_spread: f32 = 1.015;
+                let base_opacity: f32 = 0.15;
+                let glow_color = [1.0, 0.95, 0.8, 1.0]; // Warm glow color
+                
+                // Draw outer glow layers
+                for i in (0..glow_layers).rev() {
+                    let scale_factor = glow_spread.powf(i as f32);
+                    let layer_opacity = base_opacity / ((i as f32 * 0.7) + 1.0);
+                    
+                    canvas.draw(character_image, DrawParam::default()
+                        .scale([scale_x * scale_factor, scale_y * scale_factor])
+                        .offset([
+                            (scale_factor - 1.0) / 2.0,
+                            (scale_factor - 1.0) / 2.0
+                        ])
+                        .dest([offset_x, offset_y])
+                        .color([glow_color[0], glow_color[1], glow_color[2], layer_opacity]));
+                }
+            }
+        }
+    
+        // Draw all character images
+        for (character_name, character_image) in &self.character_images {
+            let is_hovered = character_name == &world_state.is_hovering;
+            canvas.draw(character_image, DrawParam::default()
                 .scale([scale_x, scale_y])
                 .dest([offset_x, offset_y])
-                .color([1.0, 1.0, 1.0, if is_hovering { 1.0 } else { 0.0 }]));
+                .color([
+                    if is_hovered { 1.2 } else { 1.0 }, // Increase red
+                    if is_hovered { 1.2 } else { 1.0 }, // Increase green
+                    if is_hovered { 1.2 } else { 1.0 }, // Increase blue
+                    1.0
+                ]));
         }
-
+    }
 
 
         Ok(())
@@ -1522,12 +1637,289 @@ if self.in_dialogue {
         Ok(())
     }
 
+    fn load_movie_frames(&mut self, ctx: &mut Context, movie_path: &str) -> GameResult {
+        // Skip if already preloaded
+        if self.movie_preloaded {
+            return Ok(());
+        }
+
+        println!("Loading movie frames from path: {}", movie_path);
+        self.movie_frames.clear();
+        self.current_movie_frame = 0.0;
+        self.movie_last_update = Some(std::time::Instant::now());
+
+        let scene_dir = format!("resources/{}", movie_path);
+        
+        match fs::read_dir(&scene_dir) {
+            Ok(entries) => {
+                let mut frame_paths: Vec<_> = entries
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.path().extension().map_or(false, |ext| ext == "webp"))
+                    .collect();
+                
+                frame_paths.sort_by_key(|e| {
+                    // Extract number from filename for proper numeric sorting
+                    e.file_name()
+                        .to_string_lossy()
+                        .split('.')
+                        .next()
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .unwrap_or(0)
+                });
+
+                // Preallocate vector capacity
+                self.movie_frames.reserve(frame_paths.len());
+
+                // Load frames in batches to prevent stuttering
+                for entry in frame_paths {
+                    if let Some(frame_name) = entry.file_name().to_str() {
+                        let frame_path = format!("/{}/{}", movie_path, frame_name);
+                        
+                        // First check if frame exists in cache
+                        if let Some(cached_image) = self.movie_scenes_cache.get(&frame_path) {
+                            self.movie_frames.push(cached_image.clone());
+                        } else {
+                            // If not in cache, load it and store in both places
+                            match Image::from_path(ctx, &frame_path) {
+                                Ok(image) => {
+                                    self.movie_scenes_cache.insert(frame_path.clone(), image.clone());
+                                    self.movie_frames.push(image);
+                                },
+                                Err(e) => println!("Failed to load frame {}: {}", frame_path, e)
+                            }
+                        }
+                    }
+                }
+            },
+            Err(e) => println!("Failed to read directory {}: {}", scene_dir, e)
+        }
+
+        self.movie_preloaded = true;
+        Ok(())
+    }
+
+    fn update_movie(&mut self) -> GameResult {
+        if self.movie_frames.is_empty() || self.movie_last_update.is_none() {
+            return Ok(());
+        }
+
+        let now = std::time::Instant::now();
+        let dt = now.duration_since(self.movie_last_update.unwrap()).as_secs_f32();
+        self.movie_last_update = Some(now);
+
+        // Use fixed timestep for smoother playback
+        let timestep: f32 = 1.0 / self.movie_target_fps; // 60 FPS
+        self.current_movie_frame += timestep * self.movie_target_fps * self.movie_playback_speed;
+        
+        while self.current_movie_frame >= self.movie_frames.len() as f32 {
+            self.current_movie_frame -= self.movie_frames.len() as f32;
+        }
+
+        Ok(())
+    }
+
+    fn draw_movie(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
+        if self.movie_frames.is_empty() {
+            return Ok(());
+        }
+
+        let frame_index = self.current_movie_frame.floor() as usize % self.movie_frames.len();
+        let frame = &self.movie_frames[frame_index];
+
+        // Cache window dimensions
+        let window_size = ctx.gfx.window().inner_size();
+        let window_width = window_size.width as f32;
+        let window_height = window_size.height as f32;
+
+        // Calculate scaling once
+        let scale = {
+            let image_width = frame.width() as f32;
+            let image_height = frame.height() as f32;
+            let scale_width = window_width / image_width;
+            let scale_height = window_height / image_height;
+            scale_width.min(scale_height)
+        };
+
+        // Calculate position once
+        let x = (window_width - frame.width() as f32 * scale) / 2.0;
+        let y = (window_height - frame.height() as f32 * scale) / 2.0;
+
+        // Draw with minimal parameter construction
+        canvas.draw(frame, DrawParam::default()
+            .dest([x, y])
+            .scale([scale, scale]));
+
+
+        
+        // Calculate viewport dimensions and offsets
+        let (viewport_width, viewport_height, offset_x, offset_y) = 
+        self.current_state.get_scaled_dimensions(window_width, window_height);
+        let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
+        let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
+        let dialogue_height = viewport_height * 0.23; // 25% of viewport height
+        let dialogue_y = offset_y + viewport_height - dialogue_height;
+        let text_font_size = viewport_height * 0.03; // 3% of viewport height
+
+
+        if self.play_movie_dialogue.is_some() && self.play_movie_dialogue.as_ref().unwrap().text != "" {
+            // Draw dialogue box
+            canvas.draw(&self.dialogue_box, DrawParam::default()
+            .scale([scale_x, scale_y])
+            .dest([offset_x, offset_y])
+            .color([1.0, 1.0, 1.0, 1.0 ]));
+
+
+
+            // Calculate font sizes based on viewport height
+            let name_font_size = viewport_height * 0.06; // 4% of viewport height
+            let current_dialogue = self.play_movie_dialogue.as_ref().unwrap();
+            // Get character color
+            let character_color = self.player.character_stats.characters
+                .get(&current_dialogue.name)
+                .map(|c| {
+                    graphics::Color::from_rgba(
+                        (c.color[0]) as u8,
+                        (c.color[1]) as u8,
+                        (c.color[2]) as u8,
+                        (c.color[3]) as u8
+                    )
+                })
+                .unwrap_or_else(|| graphics::Color::WHITE);
+
+            // Format name
+            let mut displayed_name = current_dialogue.name.replace("mc_thoughts", &(self.player.name.clone() + " thinking"));
+            displayed_name = displayed_name.replace("mc", &self.player.name);
+
+            // Draw character name with stroke
+            let name_text = graphics::Text::new(
+                graphics::TextFragment::new(&displayed_name)
+                    .scale(name_font_size)
+                    .font("acme-regular")
+            );
+            
+            // Draw black stroke for name (offset in 4 directions)
+            // Scale stroke size with font size
+            let stroke_size = name_font_size * 0.05;
+            let stroke_offsets = [
+                (stroke_size, 0.0),
+                (-stroke_size, 0.0), 
+                (0.0, stroke_size),
+                (0.0, -stroke_size),
+                (stroke_size, stroke_size),
+                (-stroke_size, stroke_size),
+                (stroke_size, -stroke_size), 
+                (-stroke_size, -stroke_size)
+            ];
+            
+            // Draw stroke with partial transparency for smoother look
+            for (dx, dy) in stroke_offsets.iter() {
+                canvas.draw(&name_text, DrawParam::default()
+                    .dest([offset_x + 30.0 + dx, dialogue_y + 10.0 + dy])
+                    .color(graphics::Color::new(0.0, 0.0, 0.0, 0.8)));
+            }
+            
+            // Draw main name text
+            canvas.draw(&name_text, DrawParam::default()
+                .dest([offset_x + 30.0, dialogue_y + 10.0])
+                .color(character_color));
+
+            let display_text = &current_dialogue.text;
+            let text = graphics::Text::new(graphics::TextFragment::new(display_text).scale(text_font_size));
+            
+            // Draw black stroke for dialogue text (smaller offset)
+            let stroke_size = text_font_size * 0.05;
+            let dialogue_stroke_offsets = [
+                (stroke_size, 0.0),
+                (-stroke_size, 0.0), 
+                (0.0, stroke_size),
+                (0.0, -stroke_size),
+                (stroke_size, stroke_size),
+                (-stroke_size, stroke_size),
+                (stroke_size, -stroke_size), 
+                (-stroke_size, -stroke_size)
+            ];
+            
+            for (dx, dy) in dialogue_stroke_offsets.iter() {
+                canvas.draw(&text, DrawParam::default()
+                    .dest([offset_x + 30.0 + dx, dialogue_y + 70.0 + dy])
+                    .color(graphics::Color::BLACK));
+            }
+            
+            // Draw main dialogue text
+            canvas.draw(&text, DrawParam::default()
+                .dest([offset_x + 30.0, dialogue_y + 70.0]));
+        }
+
+
+
+        // Draw speed adjustment hint
+        let hint_text = "Use ← → to adjust speed";
+        let hint = graphics::Text::new(graphics::TextFragment::new(hint_text).scale(text_font_size * 0.6));
+        
+        // Position in bottom right of dialogue box, with fixed offset from edge
+        let hint_x = offset_x + viewport_width - 280.0; // Fixed width offset
+        let hint_y = dialogue_y + dialogue_height - 30.0;
+
+        // Draw with subtle transparency
+        canvas.draw(&hint, DrawParam::default()
+            .dest([hint_x, hint_y])
+            .color(graphics::Color::new(0.7, 0.7, 0.7, 0.7)));
+        
+
+
+
+            let button_spacing = 10.0;
+            let total_button_width = self.buttons.len() as f32 * (100.0 + button_spacing) - button_spacing;
+            let start_x = offset_x + (viewport_width - total_button_width) / 2.0;
+            let button_y = offset_y + viewport_height - 40.0;
     
+            for (i, button) in self.buttons.iter_mut().enumerate() {
+                let button_x = start_x + i as f32 * (100.0 + button_spacing);
+                button.rect.x = button_x;
+                button.rect.y = button_y;
+    
+                let button_mesh = graphics::Mesh::new_rectangle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    button.rect,
+                    graphics::Color::from_rgba(50, 50, 50, 200),
+                )?;
+                canvas.draw(&button_mesh, DrawParam::default());
+    
+                let text = graphics::Text::new(graphics::TextFragment::new(&button.text).scale(20.0));
+                let text_dims = text.dimensions(ctx).unwrap();
+                canvas.draw(&text, DrawParam::default()
+                    .dest([
+                        button_x + (button.rect.w - text_dims.w) / 2.0,
+                        button_y + (button.rect.h - text_dims.h) / 2.0,
+                    ]));
+            }
+
+            
+        Ok(())
+    }
+
 }
 
 
 impl EventHandler for MainState {
     fn update(&mut self, ctx: &mut Context) -> GameResult {
+        // Skip all other processing if movie is playing
+        if self.play_movie_dialogue.is_some() {
+            if self.movie_frames.is_empty() && !self.movie_preloaded {
+                if let Some(dialogue) = &self.play_movie_dialogue {
+                    self.load_movie_frames(ctx, &dialogue.movie_scene.clone().unwrap())?;
+                }
+            }
+            self.update_movie()?;
+            return Ok(());
+        }
+
+        // Reset preload status when movie ends
+        self.movie_preloaded = false;
+        
+        load_next_frame(&mut self.movie_scenes_queue, &mut self.movie_scenes_cache, ctx)?;
+
         // Update auto-save timer
         self.auto_save_timer += ctx.time.delta().as_secs_f32();
         if self.auto_save_timer >= 60.0 {  // 60 seconds = 1 minute
@@ -1613,6 +2005,69 @@ impl EventHandler for MainState {
                     self.transition_state(ctx, GameStateType::World, false)?;
                 }
             }
+
+
+            if let Some(updated_location_building) = ui_change.updated_location_building {
+                let bg_path = if updated_location_building.2 < 3 { format!("/locations/{}/{}/default.webp",
+                &updated_location_building.1.to_lowercase(),
+                updated_location_building.0.to_lowercase()) } else {
+                    format!("/locations/{}/{}/night.webp",
+                    &updated_location_building.1.to_lowercase(),
+                    &updated_location_building.0.to_lowercase()) 
+                };
+
+                
+                let new_background = check_image_cache(&mut self.image_cache, ctx, &bg_path)?;
+                self.background = new_background;
+                self.player.time = updated_location_building.2;
+            }
+
+
+            if let Some(movie_scenes) = ui_change.movie_scenes {
+                // Only add frames to queue if not already loaded
+                for scene in movie_scenes {
+                    let scene_dir = format!("resources/{}", scene);
+                    
+                    match fs::read_dir(&scene_dir) {
+                        Ok(entries) => {
+                            let mut frame_paths: Vec<_> = entries
+                                .filter_map(|e| e.ok())
+                                .filter(|e| e.path().extension().map_or(false, |ext| ext == "webp"))
+                                .collect();
+                            
+                            frame_paths.sort_by_key(|e| {
+                                // Extract number from filename for proper numeric sorting
+                                e.file_name()
+                                    .to_string_lossy()
+                                    .split('.')
+                                    .next()
+                                    .and_then(|s| s.parse::<u32>().ok())
+                                    .unwrap_or(0)
+                            });
+
+                            for entry in frame_paths {
+                                if let Some(frame_name) = entry.file_name().to_str() {
+                                    let frame_path = format!("/{}/{}", scene, frame_name);
+                                    
+                                    // Only add to queue if not already in cache
+                                    if !self.movie_scenes_cache.contains_key(&frame_path) {
+                                        self.movie_scenes_queue.push_back(frame_path);
+                                    }
+                                }
+                            }
+                        },
+                        Err(e) => println!("Failed to read directory {}: {}", scene_dir, e)
+                    }
+                }
+                println!("movie_scenes: {:?}", self.movie_scenes_queue);
+            }
+
+            if let Some(play_movie_dialogue) = ui_change.play_movie_dialogue {
+                self.play_movie_dialogue = Some(play_movie_dialogue);
+                println!("play_movie_dialogue: {:?}", self.play_movie_dialogue);
+            }
+
+
         }
 
         if !self.in_phone || self.in_app.is_none() {
@@ -1718,6 +2173,16 @@ impl EventHandler for MainState {
     fn draw(&mut self, ctx: &mut Context) -> GameResult {
         let mut canvas = graphics::Canvas::from_frame(ctx, None);
         
+        // If we have an active movie, only draw the movie frames
+        if self.play_movie_dialogue.is_some() && !self.movie_frames.is_empty() {
+            self.draw_movie(ctx, &mut canvas)?;
+            canvas.finish(ctx)?;
+            return Ok(());
+        }
+
+        // Rest of draw logic only runs if no movie is playing
+        // ... existing draw code ...
+
         // Draw shared elements first (background layer)
         self.draw_shared_elements(ctx, &mut canvas)?;
         
@@ -1730,6 +2195,24 @@ impl EventHandler for MainState {
     }
 
     fn key_down_event(&mut self, ctx: &mut Context, input: KeyInput, repeated: bool) -> GameResult {
+
+        if self.play_movie_dialogue.is_some() {
+            if input.keycode == Some(KeyCode::Left) {
+                self.movie_playback_speed -= 0.1;
+            }
+            if input.keycode == Some(KeyCode::Right) {
+                self.movie_playback_speed += 0.1;
+            }
+            if input.keycode == Some(KeyCode::Space) {
+                self.play_movie_dialogue = None;
+                self.movie_frames.clear();
+                self.current_state.key_down_event(ctx, input, repeated)?;
+
+                
+            }
+            return Ok(());
+        }
+        
         self.current_state.key_down_event(ctx, input, repeated)
     }
 
@@ -1740,6 +2223,18 @@ impl EventHandler for MainState {
         x: f32,
         y: f32,
     ) -> GameResult {
+        // If movie is playing, only process clicks to advance/end movie
+        if self.play_movie_dialogue.is_some() {
+            if button == event::MouseButton::Left {
+                // Optional: Add logic to advance or end movie on click
+                self.play_movie_dialogue = None;
+                self.movie_frames.clear();
+                self.current_state.mouse_button_down_event(ctx, button, x, y)?;
+            }
+            return Ok(());
+        }
+
+        // ... existing mouse_button code ...
         self.current_state.mouse_button_down_event(ctx, button, x, y)
     }
 
@@ -1755,6 +2250,12 @@ impl EventHandler for MainState {
         dx: f32,
         dy: f32,
     ) -> GameResult {
+        // Skip all mouse motion processing if movie is playing
+        if self.play_movie_dialogue.is_some() {
+            return Ok(());
+        }
+
+        // ... existing mouse_motion code ...
         let window_size = ctx.gfx.window().inner_size();
         let window_width = window_size.width as f32;
         let window_height = window_size.height as f32;
@@ -1763,8 +2264,8 @@ impl EventHandler for MainState {
         let mouse_pos = &ctx.mouse.position();
 
         // Use actual background dimensions instead of constants
-        let scale_x = viewport_width / self.background.width() as f32;
-        let scale_y = viewport_height / self.background.height() as f32;
+        let scale_x = viewport_width / BACKGROUND_WIDTH;
+        let scale_y = viewport_height / BACKGROUND_HEIGHT;
         let adjusted_mouse_x = (mouse_pos.x - offset_x) / scale_x;
         let adjusted_mouse_y = (mouse_pos.y - offset_y) / scale_y;
 
@@ -1960,7 +2461,6 @@ pub fn main() -> GameResult {
     if player.app_dev_mode.is_some(){
         player.phone_dev_mode = true;
     }
-
     let game = 1;
     if game == 1 {
         play(player)
@@ -2055,3 +2555,37 @@ fn queue_gateway_hover_images(image_caching_queue: &mut VecDeque<String>, buildi
 
     Ok(())
 }
+
+
+fn load_next_frame(movie_scenes_queue: &mut VecDeque<String>, movie_scenes_cache: &mut HashMap<String, Image>, ctx: &mut Context) -> GameResult<bool> {
+    // Return false if queue is empty
+    if movie_scenes_queue.is_empty() {
+        return Ok(false);
+    }
+
+    // Get next frame path from queue
+    if let Some(frame_path) = movie_scenes_queue.pop_front() {
+        // Only load if not already in cache
+        println!("loading frame in preloading: {:?}", frame_path);
+        if !movie_scenes_cache.contains_key(&frame_path) {
+            match Image::from_path(ctx, &frame_path) {
+                Ok(image) => {
+                    movie_scenes_cache.insert(frame_path, image);
+                    Ok(true)
+                },
+                Err(e) => {
+                    println!("Failed to load frame {}: {}", frame_path, e);
+                    Ok(false)
+                }
+            }
+        } else {
+            Ok(false)
+        }
+    } else {
+        Ok(false)
+    }
+}
+
+
+
+

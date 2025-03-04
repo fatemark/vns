@@ -9,13 +9,10 @@ use ggez::input::keyboard::KeyInput;
 use ggez::event::{self, EventHandler};
 use std::any::Any;
 
-
-
 use crate::constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
 use crate::{GameState, MainState, ScaledDrawing, GameStateType, UIChange};
 use crate::player::Player;
-use crate::quests::{check_active_quest, increase_progress};
-
+use crate::quests::{check_active_quest, increase_progress, add_quest_item_to_quest, QuestItem, Quest};
 
 const MAX_CACHED_IMAGES: usize = 30;
 
@@ -38,32 +35,44 @@ pub struct DialogueState {
     quest_character: String,
     play_quest_dialogue: bool,
     alt_outfits: HashMap<String, String>,
-    current_displayed_characters: Vec<CurrentDisplayedCharacter>,
+    current_displayed_characters: Option<Vec<CurrentDisplayedCharacter>>,
+    last_displayed_characters: Option<Vec<DisplayedCharacter>>,
+    last_displayed_characters_fading: Option<f32>,
+    quest_item_id: i32,
+    updated_location: Option<String>,
+    updated_building: Option<String>,
+    updated_time: Option<u8>,
+    movie_scenes: Option<Vec<String>>,
+    play_movie_dialogue: Option<Dialogue>,
+    background: Option<String>,
+    background_image_cache: Option<HashMap<String, Image>>,
 }
-
-
-
-
 
 #[derive(Clone)]
 struct DialogueSequence {
     dialogues: Vec<Dialogue>,
     initial_dialogues: Vec<Dialogue>,
+    new_quest_items: Vec<QuestItem>,
+    exit_lock: Option<bool>,
 }
 
-
-#[derive(Clone)]
-struct Dialogue {
-    text: String,
-    name: String,
+#[derive(Clone, Debug)]
+pub struct Dialogue {
+    pub text: String,
+    pub name: String,
     character_emotion: String,
     image_scale: f32,
     image_offset_x: f32,
     image_offset_y: f32,
     choice_menu: Option<ChoiceMenu>,
     scene_image: Option<String>,
-    audio: Option<String>,
+    pub audio: Option<String>,
     displayed_characters: Option<Vec<DisplayedCharacter>>,
+    new_location: Option<String>,
+    new_building: Option<String>,
+    time: u8,
+    pub movie_scene: Option<String>,
+    background: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -74,26 +83,28 @@ struct DisplayedCharacter {
     mirrored: bool,
 }
 
+#[derive(Clone, Debug)]
 struct CurrentDisplayedCharacter {
     character: DisplayedCharacter,
     x_position: f32,
-    old_x_position: Option<f32>,
+    y_position: f32,
     fading: Option<f32>,
+    image_scale: f32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct ChoiceMenu {
     choices: Vec<ChoiceOption>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct ChoiceOption {
     choice_dialogue: Dialogue,
     response_dialogue: Dialogue,
     consequences: Vec<Consequence>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Consequence {
     character: String,
     stat: String,
@@ -105,17 +116,17 @@ struct Character {
     color: [f32; 4],
 }
 
-struct Button {
-    text: String,
-    rect: graphics::Rect,
-    action: ButtonAction,
+pub struct Button {
+    pub text: String,
+    pub rect: graphics::Rect,
+    pub action: ButtonAction,
 }
 
-enum ButtonAction {
+pub enum ButtonAction {
     Back,
     Save,
+    Skip,
 }
-
 
 impl DialogueSequence {
     pub fn from_file(file_path: &str, player: &Player) -> GameResult<DialogueSequence> {
@@ -130,12 +141,21 @@ impl DialogueSequence {
         let mut lines = reader.lines();
         let mut displayed_characters = Vec::new();
 
+        let mut new_quest_items = Vec::new();
+
+        let mut new_location: Option<String> = Some(player.location.clone());
+        let mut new_building: Option<String> = Some(player.building.clone());
+
+        let mut time = player.time;
+        let mut alt_outfits = HashMap::new();
+
+        let mut background: Option<String> = None;
+        let mut exit_lock: Option<bool> = None;
+
         while let Some(line_result) = lines.next() {
             let line = line_result.map_err(|e| ggez::GameError::ResourceLoadError(e.to_string()))?;
             // Skip empty lines and comments
-            println!("line: {:?}", line);
-            println!("displayed_characters: {:?}", displayed_characters);
-
+            background = None;
             if line.trim().is_empty() || line.starts_with("//") {
                 continue;
             }
@@ -144,17 +164,54 @@ impl DialogueSequence {
             let parts: Vec<&str> = line.split_whitespace().collect();
             // Skip if we don't have at least a name and emotion
             if parts.len() == 1 {
+                if parts[0] == "$exit_lock" {
+                    exit_lock = Some(true);
+                }
                 continue;
             }
 
-            let mut alt_outfits = HashMap::new();
+            if line.starts_with("$background") {
+                background = Some(parts[1].to_string());
+                continue;
+            }
+
             let mut speaking_character = String::new();
             let mut speaking_character_emotion = String::new();
+
+            if line.starts_with("$time") {
+                time = parts[1].parse::<u8>().unwrap_or(time);
+                println!("time: {:?}", time);
+                continue;
+            }
+
+            if line.starts_with("$outfits") {
+                alt_outfits = HashMap::new();
+                let mut i = 1;
+                while i < parts.len() {
+                    if i + 1 < parts.len() {
+                        alt_outfits.insert(parts[i].to_string(), parts[i+1].to_string());
+                    }
+                    i += 2;
+                }
+
+                println!("alt_outfits: {:?}", alt_outfits);
+
+                continue;
+            }
+
+
             if line.starts_with("$characters") {
                 displayed_characters = adjust_displayed_characters(&displayed_characters, &parts[1..].to_vec(), &alt_outfits, None, None);
                 continue;
             }
 
+            if line.starts_with("$location") {
+                new_building = Some(parts[1].to_string());
+                if parts.len() > 2 {
+                    new_location = Some(parts[2].to_string());
+                }
+                continue;
+            }
 
             // Check if the line starts with $choices
             if line.starts_with("$choices") {
@@ -177,7 +234,7 @@ impl DialogueSequence {
                         }
                     }
                     let choice_parts: Vec<&str> = choice_line.split_whitespace().collect();
-                    let choice_dialogue = parse_dialogue(&choice_parts, &player, &file_path, &mut choice_display_characters, &alt_outfits);
+                    let choice_dialogue = parse_dialogue(&choice_parts, &player, &file_path, &mut choice_display_characters, &alt_outfits, &new_location, &new_building, time, background.clone());
     
                     // Skip any empty lines or comments until we find the response line
                     let mut response_line;
@@ -190,7 +247,7 @@ impl DialogueSequence {
                         }
                     }
                     let response_parts: Vec<&str> = response_line.split_whitespace().collect();
-                    let response_dialogue = parse_dialogue(&response_parts, &player, &file_path, &mut choice_display_characters, &alt_outfits);
+                    let response_dialogue = parse_dialogue(&response_parts, &player, &file_path, &mut choice_display_characters, &alt_outfits, &new_location, &new_building, time, background.clone());
     
                     // Skip any empty lines or comments until we find the consequence line
                     let mut consequence_line;
@@ -208,7 +265,7 @@ impl DialogueSequence {
                     choices_in_menu.push(ChoiceOption { 
                         choice_dialogue, 
                         response_dialogue, 
-                        consequences 
+                        consequences,
                     });
                 }
                 
@@ -223,22 +280,34 @@ impl DialogueSequence {
                     scene_image: None,
                     audio: None,
                     displayed_characters: None,
+                    new_location: new_location.clone(),
+                    new_building: new_building.clone(),
+                    time,
+                    movie_scene: None,
+                    background: background.clone(),
                 });
             } else if line.starts_with("$scene") {
-                let dialogue = parse_scene_dialogue(&parts, &file_path, &player);
+                let dialogue = parse_scene_dialogue(&parts, &file_path, &player, &new_location, &new_building, time, background.clone());
                 dialogues.push(dialogue);
+            } else if line.starts_with("$movie") {
+                let dialogue = parse_movie_dialogue(&parts, &file_path, &player, &new_location, &new_building, time, background.clone());
+                dialogues.push(dialogue);
+            } else if line.starts_with("$new_quest_item") {
+                let quest_item = parse_new_quest_item(&parts, &player);
+                new_quest_items.push(quest_item);
             } else {
                 // Normal dialogue
-                let dialogue = parse_dialogue(&parts, &player, &file_path, &mut displayed_characters, &alt_outfits);
+                let dialogue = parse_dialogue(&parts, &player, &file_path, &mut displayed_characters, &alt_outfits, &new_location, &new_building, time, background.clone());
                 dialogues.push(dialogue);
             }
         
-
         }
 
         Ok(DialogueSequence { 
             dialogues: dialogues.clone(),
-            initial_dialogues: dialogues
+            initial_dialogues: dialogues,
+            new_quest_items: new_quest_items,
+            exit_lock: exit_lock,
         })
     }
 }
@@ -248,45 +317,35 @@ impl DialogueState {
     pub fn new(ctx: &mut Context, mut player: Player, dialogue_box: Image) -> GameResult<DialogueState> {
         // Get command line arguments
 
-
         let dev_mode = player.dev_mode;
         let quest_dialogue = check_active_quest(&player, &player.building, &player.location, &player.time);
         println!("building: {:?}, location: {:?}, time: {:?}", player.building, player.location, player.time);
         let mut play_quest_dialogue = false;
         let mut quest_character = String::new();
         if quest_dialogue.is_some() {
-            player.in_quest_story_quest_id = Some(quest_dialogue.as_ref().unwrap().0);
+            player.active_quest_id = Some(quest_dialogue.as_ref().unwrap().0);
             player.in_quest_story_progress = Some(quest_dialogue.as_ref().unwrap().1);
             quest_character = quest_dialogue.as_ref().unwrap().2.clone();
             play_quest_dialogue = true;
         }
 
+        let mut quest_item_id = 0;
 
         // Load location specific dialogue sequence from file
         
-        
         let mut dialogue_path = String::new();
 
-        let (dialogue_path, initial_dialogue) = if quest_character == "main" {
-            let main_story_quests = player.all_quests.quests.get("main").unwrap();
-            let current_quest_item_id = main_story_quests.get(player.main_story_progress as usize).unwrap().active_quest_item_id;
-            dialogue_path = format!("resources/dialogues/main/{}/{}.txt", &player.main_story_progress, &current_quest_item_id);
-            (dialogue_path.clone(), DialogueSequence::from_file(&dialogue_path, &player)?)
-            
-        } else if play_quest_dialogue {
-
-            dialogue_path = format!("resources/dialogues/quest/{}/{}/{}.txt", &quest_character, &player.in_quest_story_quest_id.unwrap(), &player.in_quest_story_progress.unwrap());
+        let (dialogue_path, initial_dialogue) = if play_quest_dialogue {
+            quest_item_id = player.in_quest_story_progress.unwrap();
+            dialogue_path = format!("resources/dialogues/quest/{}/{}/{}.txt", &quest_character, &player.active_quest_id.unwrap(), &quest_item_id);
             println!("dialogue_path: {:?}", dialogue_path);
             (dialogue_path.clone(), DialogueSequence::from_file(&dialogue_path, &player)?)
         } else {
             println!("active dialogue: {:?}", player.active_dialogue);
-            let progress = player.character_stats.characters.get(&player.active_dialogue).unwrap().character_progress;
-            dialogue_path = format!("resources/dialogues/location_dialogue/{}/{}/{}.txt", &player.location.to_lowercase(), &player.active_dialogue.to_lowercase(), progress);
+            quest_item_id = player.character_stats.characters.get(&player.active_dialogue).unwrap().character_progress;
+            dialogue_path = format!("resources/dialogues/location_dialogue/{}/{}/{}.txt", &player.location.to_lowercase(), &player.active_dialogue.to_lowercase(), quest_item_id);
             (dialogue_path.clone(), DialogueSequence::from_file(&dialogue_path, &player)?)
         };
-
-
-            
 
         // Get initial character image from first dialogue if available
         let initial_character_images = if !initial_dialogue.dialogues.is_empty() {
@@ -306,10 +365,6 @@ impl DialogueState {
             None
         };
 
-        
-
-    
-
         let buttons = vec![
             Button {
                 text: "Back".to_string(),
@@ -321,9 +376,52 @@ impl DialogueState {
                 rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
                 action: ButtonAction::Save,
             },
+            Button {
+                text: "Skip".to_string(),
+                rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
+                action: ButtonAction::Skip,
+            },
         ];
 
-        let preloaded_images = HashMap::new();
+        let preloaded_images = if initial_character_images.is_some() {
+            initial_character_images.clone().unwrap()
+        } else {
+            HashMap::new()
+        };
+
+        let mut movie_scenes = Vec::new();
+        for dialogue in initial_dialogue.dialogues.iter() {
+            if let Some(movie_scene) = &dialogue.movie_scene {
+                movie_scenes.push(movie_scene.clone());
+            }
+            if let Some(choices) = &dialogue.choice_menu {
+                for choice in choices.choices.iter() {
+                    if let Some(movie_scene) = &choice.choice_dialogue.movie_scene {
+                        movie_scenes.push(movie_scene.clone());
+                    }
+                    if let Some(movie_scene) = &choice.response_dialogue.movie_scene {
+                        movie_scenes.push(movie_scene.clone());
+                    }
+                }
+            }
+        }
+
+        let movie_scenes = if movie_scenes.is_empty() { None } else { Some(movie_scenes) };
+
+        let initial_background = if initial_dialogue.dialogues[0].background.is_some() {
+            initial_dialogue.dialogues[0].background.clone()
+        } else {
+            None
+        };
+
+        let background_image_cache = if initial_background.is_some() {
+            let mut background_image_cache = HashMap::new();
+            let background_path = format!("resources/backgrounds/{}.webp", initial_background.clone().unwrap());
+            background_image_cache.insert(initial_background.clone().unwrap(), Image::from_path(ctx, &background_path).unwrap());
+            Some(background_image_cache)
+        } else {
+            None
+        };
 
         let mut state = DialogueState {
             dialogue: Some(initial_dialogue.dialogues[0].text.clone()),
@@ -344,6 +442,17 @@ impl DialogueState {
             quest_character,
             play_quest_dialogue,
             alt_outfits: HashMap::new(),
+            current_displayed_characters: None,
+            last_displayed_characters: None,
+            last_displayed_characters_fading: None,
+            quest_item_id,
+            updated_location: None,
+            updated_building: None,
+            updated_time: None,
+            movie_scenes,
+            play_movie_dialogue: None,
+            background: initial_background,
+            background_image_cache,
         };
         // Preload initial images
         if let Some(dialogue_sequence) = &state.current_dialogue_sequence {
@@ -355,7 +464,7 @@ impl DialogueState {
             if let Some(audio_path) = &dialogue_sequence.dialogues[0].audio {
                 match audio::Source::new(ctx, format!("{}", audio_path)) {
                     Ok(mut audio) => {
-                        audio.set_volume(1.8);
+                        audio.set_volume(0.0);
                         audio.play(ctx)?;
                         state.current_audio = Some(audio);
                     },
@@ -367,9 +476,13 @@ impl DialogueState {
         Ok(state)
     }
 
-
     // Update the preload_images method
     fn preload_images(&mut self, ctx: &mut Context, current_index: usize) -> GameResult {
+
+        if self.play_movie_dialogue.is_some() {
+            return Ok(());
+        }
+        
         if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
             // Look further ahead and behind
             let start_index = current_index.saturating_sub(2);  // Reduced lookbehind
@@ -380,6 +493,7 @@ impl DialogueState {
             let mut priority_queue = Vec::new();
             let mut normal_queue = Vec::new();
     
+            
             for i in start_index..end_index {
                 let dialogue = &dialogue_sequence.dialogues[i];
                 
@@ -408,6 +522,9 @@ impl DialogueState {
                         }
                     }
                 }
+
+
+
             }
     
             // Add priority images first, then normal ones
@@ -441,14 +558,8 @@ impl DialogueState {
         Ok(())
     }
 
-
-
-
-
-   
-
-
     fn update_current_dialogue(&mut self, ctx: &mut Context) -> GameResult {
+        
         let mut should_save = false;
         
         // Skip image adjustments if we're editing text
@@ -497,18 +608,33 @@ impl DialogueState {
         Ok(())
     }
 
-
-
-
     // Update go_back_dialogue method similarly
     fn go_back_dialogue(&mut self, ctx: &mut Context) -> GameResult {
+        self.play_movie_dialogue = None;
         if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
             if self.current_dialogue_index > 0 {
                 self.current_dialogue_index -= 1;
                 let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
                 self.dialogue = Some(current_dialogue.text.clone());
-                
 
+                if current_dialogue.background.is_some() {
+                    self.background = Some(current_dialogue.background.clone().unwrap());
+                } else {
+                    self.background = None;
+                }
+
+                if let Some(movie_scene) = &current_dialogue.movie_scene {
+                    self.play_movie_dialogue = Some(current_dialogue.clone());
+                    return Ok(());
+                }
+                
+                if let Some(new_location) = &current_dialogue.new_location {
+                    self.updated_location = Some(new_location.clone());
+                }
+                if let Some(new_building) = &current_dialogue.new_building {
+                    self.updated_building = Some(new_building.clone());
+                }
+                self.updated_time = Some(current_dialogue.time);
 
             // Play audio if present
             if let Some(audio_path) = &current_dialogue.audio {
@@ -520,7 +646,7 @@ impl DialogueState {
                 
                 match audio::Source::new(ctx, format!("{}", audio_path)) {
                     Ok(mut audio) => {
-                        audio.set_volume(1.8);
+                        audio.set_volume(0.0);
                         audio.play(ctx)?;
                         self.current_audio = Some(audio);
                     },
@@ -540,6 +666,8 @@ impl DialogueState {
                 } else {
                     self.current_character_images = None;
                 }
+
+
             }
         }
         Ok(())
@@ -547,29 +675,83 @@ impl DialogueState {
 
     
 
-    fn advance_dialogue(&mut self, ctx: &mut Context) -> GameResult {
+    pub fn advance_dialogue(&mut self, ctx: &mut Context) -> GameResult {
+        self.play_movie_dialogue = None;
         if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
+            self.last_displayed_characters = self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].displayed_characters.clone();
+            self.last_displayed_characters_fading = Some(0.0);
+
             self.current_dialogue_index += 1;
             if self.current_dialogue_index >= dialogue_sequence.dialogues.len() {
+                println!("exit lock in dialogue before: {}", self.player.exit_lock);
+                if let Some(exit_lock) = dialogue_sequence.exit_lock {
+                    self.player.exit_lock = exit_lock;
+                }
+                println!("exit lock in dialogue after: {}", self.player.exit_lock);
+
+                let new_quest_items = dialogue_sequence.new_quest_items.clone();
                 self.current_dialogue_sequence = None;
                 self.dialogue = None;
                 self.current_dialogue_index = 0;
                 self.current_character_images = None;
                 self.image_load_queue.clear();
                 self.preloaded_images.clear();
+                
+
 
                 if self.play_quest_dialogue {
-                    self.player = increase_progress(self.player.clone(), self.quest_character.clone());
-                    self.player.in_quest_story_quest_id = None;
+                    let quest_id = if &self.player.active_dialogue == "main" {
+                        self.player.main_story_progress
+                    } else {
+                        self.player.active_quest_id.unwrap()
+                    };
+
+                    self.player = increase_progress(self.player.clone(), self.quest_character.clone(), quest_id, self.quest_item_id);
+                    self.player.active_quest_id = None;
                     self.player.in_quest_story_progress = None;
+
+                    if new_quest_items.len() > 0 {
+                        for quest_item in new_quest_items.iter() {
+                            self.player.all_quests = add_quest_item_to_quest(&self.player.all_quests, quest_item.clone(), &self.player.active_dialogue, &quest_id);
+                        }
+                    }
                 }
 
                 self.should_transition_to_world = true;
                 self.player.in_dialogue = false;
+
+
+
+
             } else {
                 let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
+
+                if current_dialogue.background.is_some() {
+                    self.background = Some(current_dialogue.background.clone().unwrap());
+                } else {
+                    self.background = None;
+                }
+
+                if let Some(movie_scene) = &current_dialogue.movie_scene {
+                    self.play_movie_dialogue = Some(current_dialogue.clone());
+                    println!("playing movie: {:?}", movie_scene);
+                    return Ok(());
+                }
+
                 self.dialogue = Some(current_dialogue.text.clone());
+
+                if let Some(new_location) = &current_dialogue.new_location {
+                    self.updated_location = Some(new_location.clone());
+                    println!("updated_location: {:?}", self.updated_location);
+                }
+                if let Some(new_building) = &current_dialogue.new_building {
+                    self.updated_building = Some(new_building.clone());
+                    println!("updated_building: {:?}", self.updated_building);
+                }
+                self.updated_time = Some(current_dialogue.time);
+
                 
+
             // Play audio if present
             if let Some(audio_path) = &current_dialogue.audio {
                 println!("playing audio: {:?}", audio_path);
@@ -580,7 +762,7 @@ impl DialogueState {
                 
                 match audio::Source::new(ctx, format!("{}", audio_path)) {
                     Ok(mut audio) => {
-                        audio.set_volume(1.8);
+                        audio.set_volume(0.0);
                         audio.play(ctx)?;
                         self.current_audio = Some(audio);
                     },
@@ -590,15 +772,20 @@ impl DialogueState {
 
                 // Update current_character_images based on displayed_characters
                 if let Some(displayed_chars) = &current_dialogue.displayed_characters {
-                    println!("displayed_chars: {:?}", displayed_chars);
                     let mut new_images = HashMap::new();
                     for character in displayed_chars {
                         // Try to get from preloaded images first
                         if let Some(image) = self.preloaded_images.get(&character.image_path) {
                             new_images.insert(character.image_path.clone(), image.clone());
-                        } else if !self.image_load_queue.contains(&character.image_path) {
+                        } else {
                             // If not preloaded, add to queue for future loading
-                            self.image_load_queue.push(character.image_path.clone());
+                            match Image::from_path(ctx, &character.image_path) {
+                                Ok(image) => {
+                                    new_images.insert(character.image_path.clone(), image.clone());
+                                    self.preloaded_images.insert(character.image_path.clone(), image);
+                                },
+                                Err(e) => println!("Failed to load image {}: {}", character.image_path, e)
+                            }
                         }
                     }
                     self.current_character_images = Some(new_images);
@@ -606,9 +793,21 @@ impl DialogueState {
                     // If no displayed characters, clear the images
                     self.current_character_images = None;
                 }
+
+                for image in self.preloaded_images.iter() {
+                    println!("preloaded image: {:?}", image.0);
+                }
+
+
             }
         }
+
         Ok(())
+    }
+
+
+    pub fn skip_to_last_dialogue(&mut self) {
+        self.current_dialogue_index = self.current_dialogue_sequence.as_ref().unwrap().dialogues.len() - 1;
     }
     
 }
@@ -618,15 +817,23 @@ impl DialogueState {
 
 impl GameState for DialogueState {
     fn update(&mut self, ctx: &mut Context) -> GameResult {
+        
+
+        if self.play_movie_dialogue.is_some() {
+            return Ok(());
+        }
+        
         if  self.dev_mode {
             self.update_current_dialogue(ctx)?;
         }
 
-            // // Print preloaded images count and queue length
-            // println!("Preloaded images: {} | Queue length: {}", 
-            // self.preloaded_images.len(), 
-            // self.image_load_queue.len()
-            // );
+        // Process UI change request - reset location/building flags after they've been used
+        if self.updated_location.is_some() || self.updated_building.is_some() {
+            // The request_ui_change method will be called after this update
+            // We'll reset these values in the next frame
+            self.updated_location = None;
+            self.updated_building = None;
+        }
 
         // Always try to preload images for the current position
         if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
@@ -645,11 +852,11 @@ impl GameState for DialogueState {
                             self.preloaded_images.insert(image_path, image);
                         }
                         Err(e) => {
-                          // println!("Failed to load image in fn update {}: {}", image_path, e);
+                           println!("Failed to load image in fn update {}: {}", image_path, e);
                         }
                     }
                 } else {
-                  // println!("Image {} does not exist in fn update", image_path);
+                   println!("Image {} does not exist in fn update", image_path);
                 }
             }
         }
@@ -660,6 +867,12 @@ impl GameState for DialogueState {
             }
         }
 
+
+        let window_size = ctx.gfx.window().inner_size();
+        let window_width = window_size.width as f32;
+        let window_height = window_size.height as f32;
+        let (viewport_width, viewport_height, offset_x, offset_y) = 
+            self.get_scaled_dimensions(window_width, window_height);
 
 
         let mut current_displayed_characters = Vec::new();
@@ -675,26 +888,94 @@ impl GameState for DialogueState {
                 if displayed_chars.len() == 1 {
                     let character = &displayed_chars[0];
                     if let Some(image) = character_images.get(&character.image_path) {
-                        let image_width: f32 = image.width() as f32;
+                        let image_width = image.width() as f32;
+                        let image_height = image.height() as f32;
                         
+                        // Calculate target height (85% of viewport height)
+                        let target_height = viewport_height * 0.85;
                         let image_scale = target_height / image_height;
                         let scaled_width = image_width * image_scale;
+                        let scaled_height = image_height * image_scale;
                 
                         // Center position
                         let x = offset_x + (viewport_width - scaled_width) / 2.0;
+                        let y = offset_y + viewport_height - scaled_height;
+
+                        let mut fading = None;
+
+
                         
+                        if self.last_displayed_characters_fading.is_some() {
+                            if let Some(last_characters) = &self.last_displayed_characters {
+                                if let Some(old_character) = last_characters.iter().find(|c| c.name == character.name && c.emotion != character.emotion) {
+                                    fading = Some(self.last_displayed_characters_fading.unwrap());
+                                    current_displayed_characters.push(CurrentDisplayedCharacter {
+                                        character: old_character.clone(),
+                                        x_position: x,
+                                        y_position: y,
+                                        fading: Some(1.0 - fading.unwrap()),
+                                        image_scale: image_scale,
+                                    });
+                                }
+                            }
+                        }
+                        
+
+                        current_displayed_characters.push(CurrentDisplayedCharacter {
+                            character: character.clone(),
+                            x_position: x,
+                            y_position:y,
+                            fading: fading,
+                            image_scale: image_scale,
+                        });
+
 
                     }
                 } else {
+                    
                     // Handle left side characters
                     if !left_chars.is_empty() {
                         let spacing = viewport_width * 0.4 / left_chars.len() as f32; // Use 40% of viewport for left side
                         for (i, character) in left_chars.iter().enumerate() {
                             if let Some(image) = character_images.get(&character.image_path) {
-
+                                let image_width = image.width() as f32;
+                                let image_height = image.height() as f32;
+                                let target_height = viewport_height * 0.85;
+                                let image_scale = target_height / image_height;
+                                let scaled_width = image_width * image_scale;
+                                let scaled_height = image_height * image_scale;
                 
                                 let x = offset_x + (i as f32 * spacing);
+                                let y = offset_y + viewport_height - scaled_height;
+
+                                let mut fading = None;
                                 
+
+
+
+                                if self.last_displayed_characters_fading.is_some() {
+                                    if let Some(last_characters) = &self.last_displayed_characters {
+                                        if let Some(old_character) = last_characters.iter().find(|c| c.name == character.name && c.emotion != character.emotion) {
+                                            fading = Some(self.last_displayed_characters_fading.unwrap());
+                                            current_displayed_characters.push(CurrentDisplayedCharacter {
+                                                character: old_character.clone(),
+                                                x_position: x,
+                                                y_position: y,
+                                                fading: Some(1.0 - fading.unwrap()),
+                                                image_scale: image_scale,
+                                            });
+                                        }
+                                    }
+                                }
+
+                                current_displayed_characters.push(CurrentDisplayedCharacter {
+                                    character: (*character).clone(),  // Dereference before cloning
+                                    x_position: x,
+                                    y_position:y,
+                                    fading: fading,
+                                    image_scale: image_scale,
+                                });
+
 
                             }
                         }
@@ -712,21 +993,64 @@ impl GameState for DialogueState {
                                 let scaled_width = image_width * image_scale;
                                 let scaled_height = image_height * image_scale;
                 
-                                // Adjust x position to ensure the rightmost character is fully visible
-                                let x = offset_x + viewport_width - scaled_width - (i as f32 * spacing);
+                                // FIXED: Position characters from right to left in the same order they're listed
+                                // i=0 should be the rightmost character, i=1 the next one to the left, etc.
+                                let x = offset_x + viewport_width - scaled_width - ((right_chars.len() - 1 - i) as f32 * spacing);
                                 let y = offset_y + viewport_height - scaled_height;
                                 
-                                canvas.draw(image, DrawParam::default()
-                                    .scale([-image_scale, image_scale])
-                                    .dest([x + scaled_width, y]));
+
+                                let mut fading = None;
+
+
+
+
+
+                                if self.last_displayed_characters_fading.is_some() {
+                                    if let Some(last_characters) = &self.last_displayed_characters {
+                                        if let Some(old_character) = last_characters.iter().find(|c| c.name == character.name && c.emotion != character.emotion) {
+                                            fading = Some(self.last_displayed_characters_fading.unwrap());
+                                            current_displayed_characters.push(CurrentDisplayedCharacter {
+                                                character: old_character.clone(),
+                                                x_position: x + scaled_width,
+                                                y_position: y,
+                                                fading: Some(1.0 - fading.unwrap()),
+                                                image_scale: image_scale,
+                                            });
+                                        }
+                                    }
+                                }
+
+                                current_displayed_characters.push(CurrentDisplayedCharacter {
+                                    character: (*character).clone(),  // Dereference before cloning
+                                    x_position: x + scaled_width,
+                                    y_position:y,
+                                    fading: fading,
+                                    image_scale: image_scale,
+                                });
+
+
+
                             }
                         }
                     }
                 }
+
             }
         }
 
 
+
+
+
+        if self.last_displayed_characters_fading.is_some() {
+            if self.last_displayed_characters_fading.unwrap() < 1.0 {
+                self.last_displayed_characters_fading = Some(self.last_displayed_characters_fading.unwrap() + 0.01);
+            } else {
+                self.last_displayed_characters_fading = None;
+            }
+        }
+
+        self.current_displayed_characters = Some(current_displayed_characters);
 
 
 
@@ -736,6 +1060,26 @@ impl GameState for DialogueState {
 
     fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
         
+        if self.play_movie_dialogue.is_some() {
+            return Ok(());
+        }
+
+        if let Some(background) = &self.background {
+            let background_image = if let Some(preloaded) = self.preloaded_images.get(background) {
+                preloaded
+            } else {
+                match Image::from_path(ctx, background) {
+                    Ok(img) => {
+                        self.preloaded_images.insert(background.clone(), img);
+                        self.preloaded_images.get(background).unwrap()
+                    },
+                    Err(_) => return Ok(())
+                }
+            };
+            canvas.draw(background_image, DrawParam::default());
+        }
+
+
         // Get window size
         let window_size = ctx.gfx.window().inner_size();
         let window_width = window_size.width as f32;
@@ -746,6 +1090,11 @@ impl GameState for DialogueState {
             self.get_scaled_dimensions(window_width, window_height);
         let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
         let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
+
+
+
+
+
 
 
         self.draw_scene_image = false;
@@ -781,35 +1130,16 @@ impl GameState for DialogueState {
               //  println!("draw_scene_image in dialogue.rs: {:?}", self.draw_scene_image);
                 
             }
-        }
 
-        // Adjust other drawing coordinates based on the viewport
-        // Draw character (adjust position based on viewport)
-        // if let (Some(dialogue_sequence), Some(character_image)) = (&self.current_dialogue_sequence, &self.current_character_image) {
-        //     let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
-        //     canvas.draw(character_image, DrawParam::default()
-        //         .scale([scale_x * current_dialogue.image_scale, scale_y * current_dialogue.image_scale])
-        //         .dest([
-        //             offset_x + current_dialogue.image_offset_x,
-        //             offset_y + current_dialogue.image_offset_y
-        //         ]));
-        // }
         
+        }
 
 
         // draw characters
-        if let (Some(dialogue_sequence), Some(character_images)) = (&self.current_dialogue_sequence, &self.current_character_images) {
-            let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
-            
-            if let Some(displayed_chars) = &current_dialogue.displayed_characters {
-                // Split characters into left and right side groups
-                let (left_chars, right_chars): (Vec<_>, Vec<_>) = displayed_chars.iter()
-                    .partition(|c| !c.mirrored);
-
-                // For single character, display in center
-                if displayed_chars.len() == 1 {
-                    let character = &displayed_chars[0];
-                    if let Some(image) = character_images.get(&character.image_path) {
+        if let Some(current_displayed_characters) = &self.current_displayed_characters {
+            if current_displayed_characters.len() == 1 {
+                  let character = &current_displayed_characters[0];
+                    if let Some(image) = self.preloaded_images.get(&character.character.image_path) {
                         let image_width = image.width() as f32;
                         let image_height = image.height() as f32;
                         
@@ -825,64 +1155,33 @@ impl GameState for DialogueState {
                         
                         let draw_param = DrawParam::default()
                             .scale([
-                                if character.mirrored { -image_scale } else { image_scale },
+                                if character.character.mirrored { -image_scale } else { image_scale },
                                 image_scale
                             ])
                             .dest([
-                                if character.mirrored { x + scaled_width } else { x },
+                                if character.character.mirrored { x + scaled_width } else { x },
                                 y
-                            ]);
+                            ])
+                            .color([1.0, 1.0, 1.0, character.fading.unwrap_or(1.0)]);
                         
                         canvas.draw(image, draw_param);
                     }
-                } else {
-                    // Handle left side characters
-                    if !left_chars.is_empty() {
-                        let spacing = viewport_width * 0.4 / left_chars.len() as f32; // Use 40% of viewport for left side
-                        for (i, character) in left_chars.iter().enumerate() {
-                            if let Some(image) = character_images.get(&character.image_path) {
-                                let image_width = image.width() as f32;
-                                let image_height = image.height() as f32;
-                                let target_height = viewport_height * 0.85;
-                                let image_scale = target_height / image_height;
-                                let scaled_width = image_width * image_scale;
-                                let scaled_height = image_height * image_scale;
-                
-                                let x = offset_x + (i as f32 * spacing);
-                                let y = offset_y + viewport_height - scaled_height;
-                                
-                                canvas.draw(image, DrawParam::default()
-                                    .scale([image_scale, image_scale])
-                                    .dest([x, y]));
-                            }
-                        }
-                    }
-
-                    // Handle right side characters
-                    if !right_chars.is_empty() {
-                        let spacing = viewport_width * 0.4 / right_chars.len() as f32; // Use 40% of viewport for right side
-                        for (i, character) in right_chars.iter().enumerate() {
-                            if let Some(image) = character_images.get(&character.image_path) {
-                                let image_width = image.width() as f32;
-                                let image_height = image.height() as f32;
-                                let target_height = viewport_height * 0.85;
-                                let image_scale = target_height / image_height;
-                                let scaled_width = image_width * image_scale;
-                                let scaled_height = image_height * image_scale;
-                
-                                // Adjust x position to ensure the rightmost character is fully visible
-                                let x = offset_x + viewport_width - scaled_width - (i as f32 * spacing);
-                                let y = offset_y + viewport_height - scaled_height;
-                                
-                                canvas.draw(image, DrawParam::default()
-                                    .scale([-image_scale, image_scale])
-                                    .dest([x + scaled_width, y]));
-                            }
-                        }
+            } else {
+                for character in current_displayed_characters {
+                    // println!("drawing character: {:?}", character.character.image_path);
+                    if let Some(image) = self.preloaded_images.get(&character.character.image_path) {
+                        canvas.draw(image, DrawParam::default()
+                        .scale([if character.character.mirrored { -character.image_scale } else { character.image_scale }, character.image_scale])
+                        .dest([character.x_position, character.y_position])
+                        .color([1.0, 1.0, 1.0, character.fading.unwrap_or(1.0)]));
+                    } else {
+                        // println!("character not found: {:?}", character.character.image_path);
                     }
                 }
             }
         }
+
+
 
 
         // Draw dialogue box (adjust position based on viewport)
@@ -919,7 +1218,7 @@ impl GameState for DialogueState {
                     canvas.draw(&text, DrawParam::default()
                         .dest([offset_x + 120.0, choice_y + 15.0]));
                 }
-            } else {
+            } else if current_dialogue.text != "" {
                 
                 // Calculate dialogue box dimensions
                 let dialogue_height = viewport_height * 0.23; // 25% of viewport height
@@ -1071,6 +1370,17 @@ impl GameState for DialogueState {
                 if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
                     let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
                     if current_dialogue.choice_menu.is_none() {
+                        println!("advancing dialogue");
+                        println!("advancing dialogue");
+                        println!("advancing dialogue");
+                        println!("advancing dialogue");
+                        println!("advancing dialogue");
+                        println!("advancing dialogue");
+                        println!("advancing dialogue");
+                        println!("advancing dialogue");
+                        println!("advancing dialogue");
+                        println!("advancing dialogue");
+
                         self.advance_dialogue(ctx)?;
                     }
                 }
@@ -1097,6 +1407,7 @@ impl GameState for DialogueState {
                 match btn.action {
                     ButtonAction::Back => self.go_back_dialogue(ctx)?,
                     ButtonAction::Save => { /* TODO: Implement save functionality */ },
+                    ButtonAction::Skip => self.skip_to_last_dialogue(),
                 }
                 return Ok(());
             }
@@ -1200,8 +1511,9 @@ impl GameState for DialogueState {
         self
     }
 
-    fn request_ui_change(&self) -> Option<UIChange> {
-        // Example: Return Some(UIChange) when you want to change the UI
+    fn request_ui_change(&mut self) -> Option<UIChange> {
+        let movie_scenes = self.movie_scenes.take(); // Use take() to get and clear the value
+
         Some(UIChange {
             in_phone: Some(false),
             small_phone_hover: Some(false),
@@ -1211,73 +1523,96 @@ impl GameState for DialogueState {
             forward_button_click: None,
             offsets: None,
             sleep_time: None,
+            updated_location_building: if self.updated_location.is_some() || self.updated_building.is_some() {
+                Some((
+                    self.updated_location.clone()?,
+                    self.updated_building.clone()?,
+                    self.updated_time.clone()?
+                ))
+            } else {
+                None
+            },
+            movie_scenes,
+            play_movie_dialogue: self.play_movie_dialogue.clone(),
         })
     }
 }
 
 
 
-fn parse_dialogue(parts: &Vec<&str>, player: &Player, dialogue_path: &str, displayed_characters: &mut Vec<DisplayedCharacter>, alt_outfits: &HashMap<String, String>) -> Dialogue {
+fn parse_dialogue(parts: &Vec<&str>, player: &Player, dialogue_path: &str, displayed_characters: &mut Vec<DisplayedCharacter>, alt_outfits: &HashMap<String, String>, new_location: &Option<String>, new_building: &Option<String>, time: u8, background: Option<String>) -> Dialogue {
     // Reconstruct the dialogue text which might contain spaces
-    let text_parts: Vec<&str> = parts[2..].iter()
-        .take_while(|s| {
-            // Continue taking parts until we find either:
-            // 1. A pure number (for scale/offset)
-            // 2. A .wav file
-            !s.parse::<f32>().is_ok() && !s.ends_with(".wav")
-        })
-        .map(|&s| s)
-        .collect();
 
-    let mut text = if !text_parts.is_empty() {
-        text_parts.join(" ").trim_matches('"').to_string()
+    if parts[0].to_string() == "$movie" {
+        return parse_movie_dialogue(parts, dialogue_path, player, new_location, new_building, time, background.clone());
+    } else if parts[0].to_string() == "$scene" {
+        return parse_scene_dialogue(parts, dialogue_path, player, new_location, new_building, time, background.clone());
     } else {
-        "...".to_string()
-    };
+        let text_parts: Vec<&str> = parts[2..].iter()
+            .take_while(|s| {
+                // Continue taking parts until we find either:
+                // 1. A pure number (for scale/offset)
+                // 2. A .wav file
+                !s.parse::<f32>().is_ok() && !s.ends_with(".wav")
+            })
+            .map(|&s| s)
+            .collect();
 
-    // Replace [mc] with player name
-    text = text.replace("[mc]", &player.name);
+        let mut text = if !text_parts.is_empty() {
+            text_parts.join(" ").trim_matches('"').to_string()
+        } else {
+            "...".to_string()
+        };
 
-    // Get the remaining numerical values with defaults
-    let remaining_parts: Vec<&str> = parts[2 + text_parts.len()..].iter().copied().collect();
+        // Replace [mc] with player name
+        text = text.replace("[mc]", &player.name);
 
-    // Get audio file (last part that ends with .wav)
-    let audio = remaining_parts.iter()
-        .find(|&&s| s.ends_with(".wav"))
-        .map(|&s| s.to_string());
-    let audio_path = if let Some(audio) = audio {
-        Some(format!("{}/{}", dialogue_path.trim_start_matches("resources").trim_end_matches(".txt"), audio))
-    } else {
-        None
-    };
+        // Get the remaining numerical values with defaults
+        let remaining_parts: Vec<&str> = parts[2 + text_parts.len()..].iter().copied().collect();
 
-
-    // Get numerical parts (excluding the audio file)
-    let num_parts: Vec<&str> = remaining_parts.iter()
-        .filter(|&&s| !s.ends_with(".wav"))
-        .copied()
-        .collect();
+        // Get audio file (last part that ends with .wav)
+        let audio = remaining_parts.iter()
+            .find(|&&s| s.ends_with(".wav"))
+            .map(|&s| s.to_string());
+        let audio_path = if let Some(audio) = audio {
+            Some(format!("{}/{}", dialogue_path.trim_start_matches("resources").trim_end_matches(".txt"), audio))
+        } else {
+            None
+        };
 
 
-    adjust_single_displayed_character(displayed_characters, &parts[0], &parts[1], alt_outfits);
+        // Get numerical parts (excluding the audio file)
+        let num_parts: Vec<&str> = remaining_parts.iter()
+            .filter(|&&s| !s.ends_with(".wav"))
+            .copied()
+            .collect();
 
-    Dialogue {
-        name: parts[0].to_string(),
-        character_emotion: parts[1].to_string(),
-        text,
-        image_scale: num_parts.get(0).and_then(|s| s.parse().ok()).unwrap_or(1.0),
-        image_offset_x: num_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0.0),
-        image_offset_y: num_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.0),
-        choice_menu: None,
-        scene_image: None,
-        audio: audio_path,
-        displayed_characters: Some(displayed_characters.to_vec()),
+
+        adjust_single_displayed_character(displayed_characters, &parts[0].to_string().to_lowercase(), &parts[1], alt_outfits);
+
+        Dialogue {
+            name: parts[0].to_string().to_lowercase(),
+            character_emotion: parts[1].to_string(),
+            text,
+            image_scale: num_parts.get(0).and_then(|s| s.parse().ok()).unwrap_or(1.0),
+            image_offset_x: num_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0.0),
+            image_offset_y: num_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.0),
+            choice_menu: None,
+            scene_image: None,
+            audio: audio_path,
+            displayed_characters: Some(displayed_characters.to_vec()),
+            new_location: new_location.clone(),
+            new_building: new_building.clone(),
+            time,
+            movie_scene: None,
+            background: background.clone(),
+        }
     }
 }
 
 // example of a scene dialogue line:
 // $scene rainy_new_york_day rose "This is where he was born. Our hero. My hero..." 0.wav
-fn parse_scene_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player) -> Dialogue {
+fn parse_scene_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player, new_location: &Option<String>, new_building: &Option<String>, time: u8, background: Option<String>) -> Dialogue {
     if parts.len() > 2 {
         let name = parts[2];
         
@@ -1296,40 +1631,53 @@ fn parse_scene_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player)
         // Replace [mc] with player name
         text = text.replace("[mc]", &player.name);
 
-        // Get audio file (last part that ends with .wav)
-        let audio = parts.iter()
-            .find(|&&s| s.ends_with(".wav"))
-            .map(|&s| s.to_string());
-
         // Update scene image path construction
         let scene_image = parts[1];
-        println!("{}", dialogue_path);
+
+        let scene_image_path = format!("/scenes/{}.webp", scene_image);
+        println!("scene_image_path: {:?}", scene_image_path);
+
         
-        let scene_image_path = format!("{}/{}.webp", dialogue_path.trim_start_matches("resources").trim_end_matches(".txt"), scene_image);
-        let audio_path = format!("{}/{}", dialogue_path.trim_start_matches("resources").trim_end_matches(".txt"), audio.unwrap());
+        // Get audio file (last part that ends with .wav)
+        let audio = parts.iter()
+        .find(|&&s| s.ends_with(".wav"))
+        .map(|&s| s.to_string());
+
+        println!("audio: {:?}", audio);
+        let audio_path = if let Some(audio) = audio {
+            Some(format!("{}/{}", dialogue_path.trim_start_matches("resources").trim_end_matches(".txt"), audio))
+        } else {
+            None
+        };
 
        
         Dialogue {
             text,
-            name: name.to_string(),
+            name: name.to_string().to_lowercase(),
             character_emotion: "none".to_string(),
             image_scale: 1.0,
             image_offset_x: 0.0,
             image_offset_y: 0.0,
             choice_menu: None,
             scene_image: Some(scene_image_path),
-            audio: Some(audio_path),
+            audio: audio_path,
             displayed_characters: None,
+            new_location: new_location.clone(),
+            new_building: new_building.clone(),
+            time,
+            movie_scene: None,
+            background: background.clone(),
         }
     } else {
         // Update scene image path construction in the else block too
-        let scene_image = if parts.len() > 1 { parts[1] } else { "none" };
-        let scene_image_path = format!("/dialogues/main/0/0/{}.png", scene_image);
+        let scene_image = parts[1];
+
+        let scene_image_path = format!("/scenes/{}.webp", scene_image);
         
         Dialogue {
-            text: "none".to_string(),
-            name: "none".to_string(),
-            character_emotion: "none".to_string(),
+            text: "".to_string(),
+            name: "".to_string(),
+            character_emotion: "".to_string(),
             image_scale: 1.0,
             image_offset_x: 0.0,
             image_offset_y: 0.0,
@@ -1337,10 +1685,153 @@ fn parse_scene_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player)
             scene_image: Some(scene_image_path),
             audio: None,
             displayed_characters: None,
+            new_location: new_location.clone(),
+            new_building: new_building.clone(),
+            time,
+            movie_scene: None,
+            background: background.clone(),
         }
     }
 }
 
+
+fn parse_movie_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player, new_location: &Option<String>, new_building: &Option<String>, time: u8, background: Option<String>) -> Dialogue {
+    if parts.len() > 2 {
+        let name = parts[2];
+        
+        // Get text parts starting from index 3 (after $scene, scene_name, and character_name)
+        let text_parts: Vec<&str> = parts[3..].iter()
+            .take_while(|s| !s.ends_with(".wav"))
+            .map(|&s| s)
+            .collect();
+            
+        let mut text = if !text_parts.is_empty() {
+            text_parts.join(" ").trim_matches('"').to_string()
+        } else {
+            "...".to_string()
+        };
+        
+        // Replace [mc] with player name
+        text = text.replace("[mc]", &player.name);
+
+        // Update scene image path construction
+        let scene_image = parts[1];
+
+        let movie_path = format!("/movies/{}", scene_image);
+
+        println!("movie_path: {:?}", movie_path);
+
+        // Get audio file (last part that ends with .wav)
+        let audio = parts.iter()
+        .find(|&&s| s.ends_with(".wav"))
+        .map(|&s| s.to_string());
+
+        println!("audio: {:?}", audio);
+        let audio_path = if let Some(audio) = audio {
+            Some(format!("{}/{}", dialogue_path.trim_start_matches("resources").trim_end_matches(".txt"), audio))
+        } else {
+            None
+        };
+
+       
+        Dialogue {
+            text,
+            name: name.to_string().to_lowercase(),
+            character_emotion: "none".to_string(),
+            image_scale: 1.0,
+            image_offset_x: 0.0,
+            image_offset_y: 0.0,
+            choice_menu: None,
+            scene_image: None,
+            audio: audio_path,
+            displayed_characters: None,
+            new_location: new_location.clone(),
+            new_building: new_building.clone(),
+            time,
+            movie_scene: Some(movie_path),
+            background: background.clone(),
+        }
+    } else {
+        // Update scene image path construction in the else block too
+        let scene_image = parts[1];
+
+        let movie_path = format!("/movies/{}", scene_image);
+        println!("movie_path: {:?}", movie_path);
+        Dialogue {
+            text: "".to_string(),
+            name: "".to_string(),
+            character_emotion: "".to_string(),
+            image_scale: 1.0,
+            image_offset_x: 0.0,
+            image_offset_y: 0.0,
+            choice_menu: None,
+            scene_image: None,
+            audio: None,
+            displayed_characters: None,
+            new_location: new_location.clone(),
+            new_building: new_building.clone(),
+            time,
+            movie_scene: Some(movie_path),
+            background: background.clone(),
+        }
+    }
+}
+
+
+fn parse_new_quest_item(parts: &Vec<&str>, player: &Player) -> QuestItem {
+
+    let mut quest_item = QuestItem::default();
+    let mut i = 0;
+    while i < parts.len() {
+        match parts[i] {
+            "$new_quest_item" => {
+                if i + 1 < parts.len() {
+                    // Collect all parts between quotes into a single string
+                    let mut name = String::new();
+                    let mut j = i + 1;
+                    
+                    // Check if the first part starts with a quote
+                    if parts[j].starts_with("\"") {
+                        name.push_str(parts[j].trim_matches('"'));
+                        j += 1;
+                        
+                        // Keep adding parts until we find the closing quote
+                        while j < parts.len() && !parts[j-1].ends_with("\"") {
+                            name.push_str(" ");
+                            name.push_str(parts[j].trim_matches('"'));
+                            j += 1;
+                        }
+                        
+                        quest_item.quest_item_name = name;
+                        i = j;
+                        continue;
+                    }
+                }
+                i += 2;
+            }
+            "$building" => {
+                if i + 1 < parts.len() {
+                    quest_item.building = parts[i + 1].to_string();
+                }
+                i += 2;
+            }
+            "$location" => {
+                if i + 1 < parts.len() {
+                    quest_item.location = parts[i + 1].to_string();
+                }
+                i += 2;
+            }
+            "$time" => {
+                if i + 1 < parts.len() {
+                    quest_item.time = parts[i + 1].parse().unwrap_or(0);
+                }
+                i += 2;
+            }
+            _ => i += 1
+        }
+    }
+    quest_item
+}
 
 
 
@@ -1389,10 +1880,11 @@ fn adjust_displayed_characters(old_displayed_characters: &Vec<DisplayedCharacter
                 };
             }
         }
+        println!("displayed alt_outfits: {:?}", alt_outfits);
         new_displayed_characters.push(DisplayedCharacter {
             name: part.to_string(),
             emotion: emotion.clone(), 
-            image_path: format!("/characters/{}/{}/{}.png", 
+            image_path: format!("/characters/{}/{}/{}.webp", 
             part.to_string(), 
             alt_outfits.get(&part.to_string()).map_or("default", |s| s), 
             emotion),
@@ -1406,7 +1898,7 @@ fn adjust_displayed_characters(old_displayed_characters: &Vec<DisplayedCharacter
 fn adjust_single_displayed_character(displayed_characters: &mut Vec<DisplayedCharacter>, character: &str, emotion: &str, alt_outfits: &HashMap<String, String>) {
     if let Some(char) = displayed_characters.iter_mut().find(|c| c.name == character) {
         char.emotion = emotion.to_string();
-        char.image_path = format!("/characters/{}/{}/{}.png", 
+        char.image_path = format!("/characters/{}/{}/{}.webp", 
             character,
             alt_outfits.get(character).map_or("default", |s| s),
             emotion
