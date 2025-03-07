@@ -83,6 +83,16 @@ pub struct CharacterActivation {
     pub time: u8,
 }
 
+pub fn add_player_stats(player_stats: &mut PlayerStats, rewards: &PlayerStats) {
+    player_stats.money += rewards.money;
+    player_stats.health += rewards.health;
+    player_stats.energy += rewards.energy;
+    player_stats.intelligence += rewards.intelligence;
+    player_stats.strength += rewards.strength;
+    player_stats.fame += rewards.fame;
+    player_stats.loyalty += rewards.loyalty;
+    player_stats.infamy += rewards.infamy;
+}
 
 
 pub fn get_default_phone_state() -> PhoneState {
@@ -259,13 +269,13 @@ fn default_player() -> Player {
         building: "school".to_string(),
         inventory: Vec::new(),
         player_stats: PlayerStats {
-            money: 101_000_000_000,
+            money: 0,
             health: 9,
             energy: 0,
             intelligence: 0,
             strength: 0,
-            fame: 100,
-            loyalty: 100,
+            fame: 0,
+            loyalty: 10,
             infamy: 0,
         },
         all_quests: get_first_quest(),

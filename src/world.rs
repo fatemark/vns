@@ -17,6 +17,7 @@ use crate::constants::{BACKGROUND_HEIGHT, BACKGROUND_WIDTH};
 use crate::player::{Player, PlayerStats};
 use crate::locations::{Location, get_location, write_gateways, write_character_position, get_default_location, DisabledGateway};
 use crate::helper::{format_number, format_bank_balance};
+use crate::quests::{Quest, QuestItem, check_active_quest, QuestItemInitiator};
 use crate::phone::{
     Phone,
      write_phone,
@@ -82,6 +83,7 @@ pub struct WorldState {
     sleep: bool,
     background_width: f32,
     background_height: f32,
+    active_quest_initiator: Option<QuestItemInitiator>,
 }
 
 pub struct PhonePhysicalButtonsState {
@@ -124,13 +126,12 @@ impl WorldState {
 
 
 
+
         let location = get_location(&player);
-        
-        
-        println!("location gateways: {:?}", location.gateways);
+        let active_quest_initiator = check_active_quest(&player, &player.building, &player.location, &player.time);
+        println!("active_quest_initiator: {:?}", active_quest_initiator);
+        println!("quests: {:?}", player.all_quests);
 
-
-        println!("player.all_quests: {:?}", player.all_quests);
 
         let phone = get_phone();
     
@@ -184,6 +185,7 @@ impl WorldState {
             sleep: false,
             background_width,
             background_height,
+            active_quest_initiator,
         })
     }
 
@@ -1176,20 +1178,38 @@ impl GameState for WorldState {
             self.in_app = None;
         }
 
-
-        // Handle existing character hover click
-        if button == MouseButton::Left && !self.is_hovering.is_empty() && !self.in_phone {
-           self.player.active_dialogue = self.is_hovering.clone();
-           self.should_transition_to_dialogue = true;
-           return Ok(());
+        // Handle exit button click
+        if button == MouseButton::Left && self.current_location.exit && self.exit_hover {
+            if self.in_phone {
+                if self.in_app.is_none(){
+                    self.in_phone = false;
+                } else {
+                    self.in_app = None;
+                }
+            } else if self.player.exit_lock && self.current_location.exit_location.as_deref() == Some("city") {
+                self.message = Some(("You can't leave yet".to_string(), 2000.0));
+                return Ok(());
+            } else {
+                if let Some(exit_location) = &self.current_location.exit_location {
+                    self.player.location = exit_location.clone();
+                }
+                if let Some(exit_building) = &self.current_location.exit_building {
+                    self.player.building = exit_building.clone();
+                }
+                self.should_reload_world = true;
+            }
+            return Ok(());
         }
 
         // handle gateway hover click
         if !self.dev_mode && button == MouseButton::Left && self.is_hovering_gateway {
+
+
             if let Some(gateways) = &self.current_location.gateways {
                 if let Some(hover_gateway_index) = self.hover_gateway_index {
                     let gateway = &gateways[hover_gateway_index];
                     
+
                     // Check if gateway is disabled
                     if let Some(disabled_gateway) = self.player.disabled_gateways.iter().find(|dg| {
                         dg.building == self.player.building && 
@@ -1230,55 +1250,57 @@ impl GameState for WorldState {
                         let (location, message) = get_default_location(&gateway.leading_to_location, &self.player.time);
                         if message.is_some() {
                             self.message = Some((message.unwrap(), 2000.0));
+                            return Ok(());
+                        } else if self.player.exit_lock {
+                            self.message = Some(("You can't leave yet".to_string(), 2000.0));
+                            return Ok(());
                         } else {
                             self.player.building = gateway.leading_to_location.clone();
                             self.player.location = location;
                             self.should_reload_world = true;
+                            return Ok(());
                         }
                     } else {
                         let new_location = gateway.leading_to_location.clone();
+                        if let Some(active_quest_initiator) = &self.active_quest_initiator {
+                            if active_quest_initiator.initiator == gateway.leading_to_location {
+                                self.should_transition_to_dialogue = true;
+                                println!("should_transition_to_dialogue ny clicking gateway: {:?}", gateway.leading_to_location);
+                                return Ok(());
+                            }
+                        }
+
+
                         if new_location == "sleep" {
                             if self.player.time == 3 {
                                 self.sleep = true;
                                 self.player.day_of_the_week += 1;
+                                return Ok(());
+
                             } else {
                                 self.message = Some(("It's too early to go to bed".to_string(), 2000.0));
+                                return Ok(());
                             }
-                        } else if self.player.exit_lock && self.player.building == gateway.leading_to_location {
-                            self.message = Some(("You can't leave yet".to_string(), 2000.0));
                         } else {
                             self.player.location = new_location;
                             self.should_reload_world = true;
+                            return Ok(());
                         }
                     }
                 }
             }
+
+        // Handle existing character hover click
+        if button == MouseButton::Left && !self.is_hovering.is_empty() && !self.in_phone {
+            self.player.active_dialogue = self.is_hovering.clone();
+            self.should_transition_to_dialogue = true;
+            return Ok(());
+         }
+
+
             return Ok(());
         }
 
-        println!("exit lock: {}", self.player.exit_lock);
-        // Handle exit button click
-        if button == MouseButton::Left && self.current_location.exit && self.exit_hover {
-            if self.in_phone {
-                if self.in_app.is_none(){
-                    self.in_phone = false;
-                } else {
-                    self.in_app = None;
-                }
-            } else if self.player.exit_lock && self.current_location.exit_building.as_ref().map_or(false, |exit_building| self.player.building == *exit_building) {
-                self.message = Some(("You can't leave yet".to_string(), 2000.0));
-                return Ok(());
-            } else {
-                if let Some(exit_location) = &self.current_location.exit_location {
-                    self.player.location = exit_location.clone();
-                }
-                if let Some(exit_building) = &self.current_location.exit_building {
-                    self.player.building = exit_building.clone();
-                }
-                self.should_reload_world = true;
-            }
-            return Ok(());
-        }
 
 
 
@@ -1385,6 +1407,7 @@ impl GameState for WorldState {
             updated_location_building: None,
             movie_scenes: None,
             play_movie_dialogue: None,
+            updated_time: None,
         })
     }
 

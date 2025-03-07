@@ -31,7 +31,6 @@ mod phone_apps;
 mod locations_scripts;
 
 
-
 use constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
 use player::{save_player, Player};
 use world::WorldState;
@@ -91,9 +90,10 @@ pub struct UIChange {
     pub forward_button_click: Option<bool>,
     pub offsets: Option<(f32, f32)>,
     pub sleep_time: Option<bool>,
-    pub updated_location_building: Option<(String, String, u8)>,
+    pub updated_location_building: Option<(String, String, u8, bool)>,
     pub movie_scenes: Option<Vec<String>>,
     pub play_movie_dialogue: Option<Dialogue>,
+    pub updated_time: Option<u8>,
 }
 
 pub trait ScaledDrawing {
@@ -641,7 +641,6 @@ impl MainState {
         }
         
         let previous_state_player = if update_player { self.current_state.get_player() } else { self.player.clone() };
-        println!("previous state player exit lock: {}", previous_state_player.exit_lock);
        // location changes are handled in the world state or dialogue state
 
 
@@ -731,14 +730,11 @@ impl MainState {
 
             // check for auto initiator quest dialogue
             let quest_dialogue = check_active_quest(&self.player, &self.player.building, &self.player.location, &self.player.time);            
-            let auto_initiator = if quest_dialogue.is_some() {
-                quest_dialogue.as_ref().unwrap().3.clone()
-            } else {
-                false
-            };
-            if auto_initiator {
+            if quest_dialogue.is_some() && quest_dialogue.as_ref().unwrap().initiator.clone() == "auto" {
                 state_type = GameStateType::Dialogue;
-            }
+            };
+
+
         }
 
 
@@ -1913,6 +1909,10 @@ impl EventHandler for MainState {
             }
             self.update_movie()?;
             return Ok(());
+        } else {
+            self.movie_frames.clear();
+            self.movie_scenes_cache.clear();
+            self.movie_scenes_queue.clear();
         }
 
         // Reset preload status when movie ends
@@ -2020,6 +2020,10 @@ impl EventHandler for MainState {
                 let new_background = check_image_cache(&mut self.image_cache, ctx, &bg_path)?;
                 self.background = new_background;
                 self.player.time = updated_location_building.2;
+                if updated_location_building.3 {
+                    self.player.location = updated_location_building.0.clone();
+                    self.player.building = updated_location_building.1.clone();
+                }
             }
 
 
@@ -2067,7 +2071,10 @@ impl EventHandler for MainState {
                 println!("play_movie_dialogue: {:?}", self.play_movie_dialogue);
             }
 
-
+            if let Some(updated_time) = ui_change.updated_time {
+                self.player.time = updated_time;
+                self.time = updated_time;
+            }
         }
 
         if !self.in_phone || self.in_app.is_none() {
@@ -2406,7 +2413,7 @@ impl EventHandler for MainState {
                     self.time_click_cooldown = 0.5; // Set cooldown to 500ms
                 }
             }
-            if self.player.building != "world" && self.ui_hovers.map_hover == true {
+            if self.player.building != "world" && self.ui_hovers.map_hover == true && self.player.exit_lock == false {
                 // Only process click if cooldown has expired
                 if self.time_click_cooldown <= 0.0 {
                     self.player.building = "world".to_string();

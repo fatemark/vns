@@ -11,9 +11,9 @@ use std::any::Any;
 
 use crate::constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
 use crate::{GameState, MainState, ScaledDrawing, GameStateType, UIChange};
-use crate::player::Player;
+use crate::player::{Player, PlayerStats, add_player_stats};
 use crate::quests::{check_active_quest, increase_progress, add_quest_item_to_quest, QuestItem, Quest};
-
+use crate::locations::{DisabledGateway, add_disabled_gateway, remove_disabled_gateway};
 const MAX_CACHED_IMAGES: usize = 30;
 
 pub struct DialogueState {
@@ -42,10 +42,15 @@ pub struct DialogueState {
     updated_location: Option<String>,
     updated_building: Option<String>,
     updated_time: Option<u8>,
+    updated_sticky_location: Option<bool>,
     movie_scenes: Option<Vec<String>>,
     play_movie_dialogue: Option<Dialogue>,
     background: Option<String>,
     background_image_cache: Option<HashMap<String, Image>>,
+    final_time: Option<u8>,
+    player_rewards: Option<PlayerStats>,
+    disabled_gateways: Option<Vec<DisabledGateway>>,
+    gateways_to_disable: Option<Vec<GatewayToDisable>>,
 }
 
 #[derive(Clone)]
@@ -70,6 +75,7 @@ pub struct Dialogue {
     displayed_characters: Option<Vec<DisplayedCharacter>>,
     new_location: Option<String>,
     new_building: Option<String>,
+    sticky_location: bool,
     time: u8,
     pub movie_scene: Option<String>,
     background: Option<String>,
@@ -122,6 +128,12 @@ pub struct Button {
     pub action: ButtonAction,
 }
 
+pub struct GatewayToDisable {
+    pub building: String,
+    pub location: String,
+    pub gateway: String,
+}
+
 pub enum ButtonAction {
     Back,
     Save,
@@ -129,7 +141,7 @@ pub enum ButtonAction {
 }
 
 impl DialogueSequence {
-    pub fn from_file(file_path: &str, player: &Player) -> GameResult<DialogueSequence> {
+    pub fn from_file(file_path: &str, player: &Player) -> GameResult<(DialogueSequence, Option<u8>, Option<PlayerStats>, Option<Vec<DisabledGateway>>, Option<Vec<GatewayToDisable>>)> {
         use std::fs::File;
         use std::io::{BufRead, BufReader};
 
@@ -151,11 +163,14 @@ impl DialogueSequence {
 
         let mut background: Option<String> = None;
         let mut exit_lock: Option<bool> = None;
-
+        let mut sticky_location: bool = false;
+        let mut final_time: Option<u8> = None;
+        let mut player_rewards: Option<PlayerStats> = None;
+        let mut disabled_gateways: Option<Vec<DisabledGateway>> = None;
+        let mut gateways_to_disable: Option<Vec<GatewayToDisable>> = None;
         while let Some(line_result) = lines.next() {
             let line = line_result.map_err(|e| ggez::GameError::ResourceLoadError(e.to_string()))?;
             // Skip empty lines and comments
-            background = None;
             if line.trim().is_empty() || line.starts_with("//") {
                 continue;
             }
@@ -167,6 +182,34 @@ impl DialogueSequence {
                 if parts[0] == "$exit_lock" {
                     exit_lock = Some(true);
                 }
+                if parts[0] == "$exit_unlock" {
+                    exit_lock = Some(false);
+                }
+                if parts[0] == "$background_clear" {
+                    background = None;
+                }
+                continue;
+            }
+
+            if line.starts_with("$stats") {
+                player_rewards = Some(PlayerStats::default());
+                parse_stats(&parts, player_rewards.as_mut().unwrap());
+                continue;
+            }
+
+            if line.starts_with("$disabled_gateway") {
+                if disabled_gateways.is_none() {
+                    disabled_gateways = Some(Vec::new());
+                }
+                parse_disabled_gateway(&parts, disabled_gateways.as_mut().unwrap());
+                continue;
+            }
+
+            if line.starts_with("$enable_gateway") {
+                if gateways_to_disable.is_none() {
+                    gateways_to_disable = Some(Vec::new());
+                }
+                parse_enable_gateway(&parts, gateways_to_disable.as_mut().unwrap());
                 continue;
             }
 
@@ -180,7 +223,7 @@ impl DialogueSequence {
 
             if line.starts_with("$time") {
                 time = parts[1].parse::<u8>().unwrap_or(time);
-                println!("time: {:?}", time);
+                final_time = Some(time);
                 continue;
             }
 
@@ -210,6 +253,13 @@ impl DialogueSequence {
                 if parts.len() > 2 {
                     new_location = Some(parts[2].to_string());
                 }
+                if parts.len() > 3 {
+                    if parts[3] == "sticky" {
+                        sticky_location = true;
+                    }
+                } else {
+                    sticky_location = false;
+                }
                 continue;
             }
 
@@ -234,7 +284,7 @@ impl DialogueSequence {
                         }
                     }
                     let choice_parts: Vec<&str> = choice_line.split_whitespace().collect();
-                    let choice_dialogue = parse_dialogue(&choice_parts, &player, &file_path, &mut choice_display_characters, &alt_outfits, &new_location, &new_building, time, background.clone());
+                    let choice_dialogue = parse_dialogue(&choice_parts, &player, &file_path, &mut choice_display_characters, &alt_outfits, &new_location, &new_building, time, background.clone(), sticky_location);
     
                     // Skip any empty lines or comments until we find the response line
                     let mut response_line;
@@ -247,7 +297,7 @@ impl DialogueSequence {
                         }
                     }
                     let response_parts: Vec<&str> = response_line.split_whitespace().collect();
-                    let response_dialogue = parse_dialogue(&response_parts, &player, &file_path, &mut choice_display_characters, &alt_outfits, &new_location, &new_building, time, background.clone());
+                    let response_dialogue = parse_dialogue(&response_parts, &player, &file_path, &mut choice_display_characters, &alt_outfits, &new_location, &new_building, time, background.clone(), sticky_location);
     
                     // Skip any empty lines or comments until we find the consequence line
                     let mut consequence_line;
@@ -282,33 +332,34 @@ impl DialogueSequence {
                     displayed_characters: None,
                     new_location: new_location.clone(),
                     new_building: new_building.clone(),
+                    sticky_location,
                     time,
                     movie_scene: None,
                     background: background.clone(),
                 });
             } else if line.starts_with("$scene") {
-                let dialogue = parse_scene_dialogue(&parts, &file_path, &player, &new_location, &new_building, time, background.clone());
+                let dialogue = parse_scene_dialogue(&parts, &file_path, &player, &new_location, &new_building, time, background.clone(), sticky_location);
                 dialogues.push(dialogue);
             } else if line.starts_with("$movie") {
-                let dialogue = parse_movie_dialogue(&parts, &file_path, &player, &new_location, &new_building, time, background.clone());
+                let dialogue = parse_movie_dialogue(&parts, &file_path, &player, &new_location, &new_building, time, background.clone(), sticky_location);
                 dialogues.push(dialogue);
             } else if line.starts_with("$new_quest_item") {
                 let quest_item = parse_new_quest_item(&parts, &player);
                 new_quest_items.push(quest_item);
             } else {
                 // Normal dialogue
-                let dialogue = parse_dialogue(&parts, &player, &file_path, &mut displayed_characters, &alt_outfits, &new_location, &new_building, time, background.clone());
+                let dialogue = parse_dialogue(&parts, &player, &file_path, &mut displayed_characters, &alt_outfits, &new_location, &new_building, time, background.clone(), sticky_location);
                 dialogues.push(dialogue);
             }
         
         }
 
-        Ok(DialogueSequence { 
+        Ok((DialogueSequence { 
             dialogues: dialogues.clone(),
             initial_dialogues: dialogues,
             new_quest_items: new_quest_items,
             exit_lock: exit_lock,
-        })
+        }, final_time, player_rewards, disabled_gateways, gateways_to_disable))
     }
 }
 
@@ -323,9 +374,9 @@ impl DialogueState {
         let mut play_quest_dialogue = false;
         let mut quest_character = String::new();
         if quest_dialogue.is_some() {
-            player.active_quest_id = Some(quest_dialogue.as_ref().unwrap().0);
-            player.in_quest_story_progress = Some(quest_dialogue.as_ref().unwrap().1);
-            quest_character = quest_dialogue.as_ref().unwrap().2.clone();
+            player.active_quest_id = Some(quest_dialogue.as_ref().unwrap().quest_id);
+            player.in_quest_story_progress = Some(quest_dialogue.as_ref().unwrap().quest_item_id);
+            quest_character = quest_dialogue.as_ref().unwrap().quest_main_character.clone();
             play_quest_dialogue = true;
         }
 
@@ -335,7 +386,7 @@ impl DialogueState {
         
         let mut dialogue_path = String::new();
 
-        let (dialogue_path, initial_dialogue) = if play_quest_dialogue {
+        let (dialogue_path, (initial_dialogue, final_time, player_rewards, disabled_gateways, gateways_to_disable)) = if play_quest_dialogue {
             quest_item_id = player.in_quest_story_progress.unwrap();
             dialogue_path = format!("resources/dialogues/quest/{}/{}/{}.txt", &quest_character, &player.active_quest_id.unwrap(), &quest_item_id);
             println!("dialogue_path: {:?}", dialogue_path);
@@ -416,13 +467,14 @@ impl DialogueState {
 
         let background_image_cache = if initial_background.is_some() {
             let mut background_image_cache = HashMap::new();
-            let background_path = format!("resources/backgrounds/{}.webp", initial_background.clone().unwrap());
+            let background_path = format!("/backgrounds/{}.webp", initial_background.clone().unwrap());
             background_image_cache.insert(initial_background.clone().unwrap(), Image::from_path(ctx, &background_path).unwrap());
             Some(background_image_cache)
         } else {
             None
         };
 
+        println!("final_time: {:?}", final_time);
         let mut state = DialogueState {
             dialogue: Some(initial_dialogue.dialogues[0].text.clone()),
             dialogue_box,
@@ -449,10 +501,15 @@ impl DialogueState {
             updated_location: None,
             updated_building: None,
             updated_time: None,
+            updated_sticky_location: None,
             movie_scenes,
             play_movie_dialogue: None,
             background: initial_background,
             background_image_cache,
+            final_time,
+            player_rewards,
+            disabled_gateways,
+            gateways_to_disable,
         };
         // Preload initial images
         if let Some(dialogue_sequence) = &state.current_dialogue_sequence {
@@ -628,13 +685,21 @@ impl DialogueState {
                     return Ok(());
                 }
                 
+                self.updated_sticky_location = Some(current_dialogue.sticky_location);
                 if let Some(new_location) = &current_dialogue.new_location {
                     self.updated_location = Some(new_location.clone());
+                    if current_dialogue.sticky_location {
+                        self.player.location = new_location.clone();
+                    }
                 }
                 if let Some(new_building) = &current_dialogue.new_building {
                     self.updated_building = Some(new_building.clone());
+                    if current_dialogue.sticky_location {
+                        self.player.building = new_building.clone();
+                    }
                 }
                 self.updated_time = Some(current_dialogue.time);
+                self.player.time = current_dialogue.time;
 
             // Play audio if present
             if let Some(audio_path) = &current_dialogue.audio {
@@ -720,6 +785,23 @@ impl DialogueState {
                 self.should_transition_to_world = true;
                 self.player.in_dialogue = false;
 
+                if let Some(rewards) = &self.player_rewards {
+                    add_player_stats(&mut self.player.player_stats, &rewards);
+                }
+
+                if let Some(disabled_gateways) = &self.disabled_gateways {
+                    for disabled_gateway in disabled_gateways {
+                        add_disabled_gateway(&mut self.player, disabled_gateway.clone());
+                    }
+                }
+
+                if let Some(gateways_to_disable) = &self.gateways_to_disable {
+                    for gateway_to_disable in gateways_to_disable {
+                        remove_disabled_gateway(&mut self.player, &gateway_to_disable.building, &gateway_to_disable.location, &gateway_to_disable.gateway);
+                    }
+                }
+
+
 
 
 
@@ -728,6 +810,7 @@ impl DialogueState {
 
                 if current_dialogue.background.is_some() {
                     self.background = Some(current_dialogue.background.clone().unwrap());
+                    println!("background: {:?}", self.background);
                 } else {
                     self.background = None;
                 }
@@ -740,15 +823,22 @@ impl DialogueState {
 
                 self.dialogue = Some(current_dialogue.text.clone());
 
+                self.updated_sticky_location = Some(current_dialogue.sticky_location);
                 if let Some(new_location) = &current_dialogue.new_location {
                     self.updated_location = Some(new_location.clone());
+                    if current_dialogue.sticky_location {
+                        self.player.location = new_location.clone();
+                    }
                     println!("updated_location: {:?}", self.updated_location);
                 }
                 if let Some(new_building) = &current_dialogue.new_building {
                     self.updated_building = Some(new_building.clone());
-                    println!("updated_building: {:?}", self.updated_building);
+                    if current_dialogue.sticky_location {
+                        self.player.building = new_building.clone();
+                    }
                 }
                 self.updated_time = Some(current_dialogue.time);
+                self.player.time = current_dialogue.time;
 
                 
 
@@ -794,9 +884,6 @@ impl DialogueState {
                     self.current_character_images = None;
                 }
 
-                for image in self.preloaded_images.iter() {
-                    println!("preloaded image: {:?}", image.0);
-                }
 
 
             }
@@ -807,6 +894,30 @@ impl DialogueState {
 
 
     pub fn skip_to_last_dialogue(&mut self) {
+        while self.current_dialogue_index < self.current_dialogue_sequence.as_ref().unwrap().dialogues.len() - 1 {
+            let current_dialogue = &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index];
+
+            self.updated_sticky_location = Some(current_dialogue.sticky_location);
+            if let Some(new_location) = &current_dialogue.new_location {
+                self.updated_location = Some(new_location.clone());
+                if current_dialogue.sticky_location {
+                    self.player.location = new_location.clone();
+                }
+            }
+            if let Some(new_building) = &current_dialogue.new_building {
+                self.updated_building = Some(new_building.clone());
+                if current_dialogue.sticky_location {
+                    self.player.building = new_building.clone();
+                }
+            }
+            self.updated_time = Some(current_dialogue.time);
+            self.player.time = current_dialogue.time;
+
+
+            self.current_dialogue_index += 1;
+        }
+
+        
         self.current_dialogue_index = self.current_dialogue_sequence.as_ref().unwrap().dialogues.len() - 1;
     }
     
@@ -834,6 +945,7 @@ impl GameState for DialogueState {
             self.updated_location = None;
             self.updated_building = None;
         }
+        
 
         // Always try to preload images for the current position
         if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
@@ -1065,17 +1177,26 @@ impl GameState for DialogueState {
         }
 
         if let Some(background) = &self.background {
+            println!("Attempting to draw background: {}", background);
+            let background_path = format!("/backgrounds/{}.webp", background);
             let background_image = if let Some(preloaded) = self.preloaded_images.get(background) {
+                println!("Using preloaded background image");
                 preloaded
             } else {
-                match Image::from_path(ctx, background) {
+                println!("Background not preloaded, attempting to load from path");
+                match Image::from_path(ctx, &background_path) {
                     Ok(img) => {
+                        println!("Successfully loaded background image");
                         self.preloaded_images.insert(background.clone(), img);
                         self.preloaded_images.get(background).unwrap()
                     },
-                    Err(_) => return Ok(())
+                    Err(e) => {
+                        println!("Failed to load background image {}: {}", background_path, e);
+                        return Ok(())
+                    }
                 }
             };
+            println!("Drawing background image");
             canvas.draw(background_image, DrawParam::default());
         }
 
@@ -1286,31 +1407,43 @@ impl GameState for DialogueState {
                     .dest([offset_x + 30.0, dialogue_y + 10.0])
                     .color(character_color));
 
-                let display_text = &current_dialogue.text;
-                let text = graphics::Text::new(graphics::TextFragment::new(display_text).scale(text_font_size));
+                    let display_text = &current_dialogue.text;
                 
-                // Draw black stroke for dialogue text (smaller offset)
-                let stroke_size = text_font_size * 0.05;
-                let dialogue_stroke_offsets = [
-                    (stroke_size, 0.0),
-                    (-stroke_size, 0.0), 
-                    (0.0, stroke_size),
-                    (0.0, -stroke_size),
-                    (stroke_size, stroke_size),
-                    (-stroke_size, stroke_size),
-                    (stroke_size, -stroke_size), 
-                    (-stroke_size, -stroke_size)
-                ];
-                
-                for (dx, dy) in dialogue_stroke_offsets.iter() {
-                    canvas.draw(&text, DrawParam::default()
-                        .dest([offset_x + 30.0 + dx, dialogue_y + 70.0 + dy])
-                        .color(graphics::Color::BLACK));
-                }
-                
-                // Draw main dialogue text
-                canvas.draw(&text, DrawParam::default()
-                    .dest([offset_x + 30.0, dialogue_y + 70.0]));
+                    // Define the max width for dialogue text (adjust based on your dialogue box size)
+                    let max_text_width = viewport_width - 60.0; // 30px padding on each side
+                    
+                    // Create text with appropriate wrapping
+                    let mut text = graphics::Text::new(
+                        graphics::TextFragment::new(display_text)
+                            .scale(text_font_size)
+                    );
+                    let text = text.set_bounds([max_text_width, f32::INFINITY])
+                     .set_layout(graphics::TextLayout::top_left());
+                    
+                    
+                    // Draw black stroke for dialogue text (smaller offset)
+                    let stroke_size = text_font_size * 0.05;
+                    let dialogue_stroke_offsets = [
+                        (stroke_size, 0.0),
+                        (-stroke_size, 0.0), 
+                        (0.0, stroke_size),
+                        (0.0, -stroke_size),
+                        (stroke_size, stroke_size),
+                        (-stroke_size, stroke_size),
+                        (stroke_size, -stroke_size), 
+                        (-stroke_size, -stroke_size)
+                    ];
+                    let text_clone = text.clone();
+                    for (dx, dy) in dialogue_stroke_offsets.iter() {
+                        canvas.draw(text, DrawParam::default()
+                            .dest([offset_x + 30.0 + dx, dialogue_y + 70.0 + dy])
+                            .color(graphics::Color::BLACK));
+                    }
+                    
+                    // Draw main dialogue text
+                    canvas.draw(text, DrawParam::default()
+                        .dest([offset_x + 30.0, dialogue_y + 70.0]));
+    
             }
         }
 
@@ -1496,7 +1629,7 @@ impl GameState for DialogueState {
     fn next_state(&self) -> Option<GameStateType> {
         // Add your state transition logic here
         // For example:
-        if self.should_transition_to_world {
+        if self.should_transition_to_world && self.final_time.is_none() {
             Some(GameStateType::World)
         } else {
             None
@@ -1527,26 +1660,35 @@ impl GameState for DialogueState {
                 Some((
                     self.updated_location.clone()?,
                     self.updated_building.clone()?,
-                    self.updated_time.clone()?
+                    self.updated_time.clone()?,
+                    self.updated_sticky_location.clone()?
                 ))
             } else {
                 None
             },
             movie_scenes,
             play_movie_dialogue: self.play_movie_dialogue.clone(),
+            updated_time: if self.final_time.is_some() {
+                let time = self.final_time.clone()?;
+                self.player.time = time;
+                self.final_time = None;
+                Some(time)
+            } else {
+                None
+            }
         })
     }
 }
 
 
 
-fn parse_dialogue(parts: &Vec<&str>, player: &Player, dialogue_path: &str, displayed_characters: &mut Vec<DisplayedCharacter>, alt_outfits: &HashMap<String, String>, new_location: &Option<String>, new_building: &Option<String>, time: u8, background: Option<String>) -> Dialogue {
+fn parse_dialogue(parts: &Vec<&str>, player: &Player, dialogue_path: &str, displayed_characters: &mut Vec<DisplayedCharacter>, alt_outfits: &HashMap<String, String>, new_location: &Option<String>, new_building: &Option<String>, time: u8, background: Option<String>, sticky_location: bool) -> Dialogue {
     // Reconstruct the dialogue text which might contain spaces
 
     if parts[0].to_string() == "$movie" {
-        return parse_movie_dialogue(parts, dialogue_path, player, new_location, new_building, time, background.clone());
+        return parse_movie_dialogue(parts, dialogue_path, player, new_location, new_building, time, background.clone(), sticky_location);
     } else if parts[0].to_string() == "$scene" {
-        return parse_scene_dialogue(parts, dialogue_path, player, new_location, new_building, time, background.clone());
+        return parse_scene_dialogue(parts, dialogue_path, player, new_location, new_building, time, background.clone(), sticky_location);
     } else {
         let text_parts: Vec<&str> = parts[2..].iter()
             .take_while(|s| {
@@ -1606,13 +1748,14 @@ fn parse_dialogue(parts: &Vec<&str>, player: &Player, dialogue_path: &str, displ
             time,
             movie_scene: None,
             background: background.clone(),
+            sticky_location,
         }
     }
 }
 
 // example of a scene dialogue line:
 // $scene rainy_new_york_day rose "This is where he was born. Our hero. My hero..." 0.wav
-fn parse_scene_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player, new_location: &Option<String>, new_building: &Option<String>, time: u8, background: Option<String>) -> Dialogue {
+fn parse_scene_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player, new_location: &Option<String>, new_building: &Option<String>, time: u8, background: Option<String>, sticky_location: bool) -> Dialogue {
     if parts.len() > 2 {
         let name = parts[2];
         
@@ -1667,6 +1810,7 @@ fn parse_scene_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player,
             time,
             movie_scene: None,
             background: background.clone(),
+            sticky_location,
         }
     } else {
         // Update scene image path construction in the else block too
@@ -1690,12 +1834,13 @@ fn parse_scene_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player,
             time,
             movie_scene: None,
             background: background.clone(),
+            sticky_location,
         }
     }
 }
 
 
-fn parse_movie_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player, new_location: &Option<String>, new_building: &Option<String>, time: u8, background: Option<String>) -> Dialogue {
+fn parse_movie_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player, new_location: &Option<String>, new_building: &Option<String>, time: u8, background: Option<String>, sticky_location: bool) -> Dialogue {
     if parts.len() > 2 {
         let name = parts[2];
         
@@ -1747,6 +1892,7 @@ fn parse_movie_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player,
             displayed_characters: None,
             new_location: new_location.clone(),
             new_building: new_building.clone(),
+            sticky_location,
             time,
             movie_scene: Some(movie_path),
             background: background.clone(),
@@ -1770,6 +1916,7 @@ fn parse_movie_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player,
             displayed_characters: None,
             new_location: new_location.clone(),
             new_building: new_building.clone(),
+            sticky_location,
             time,
             movie_scene: Some(movie_path),
             background: background.clone(),
@@ -1827,12 +1974,165 @@ fn parse_new_quest_item(parts: &Vec<&str>, player: &Player) -> QuestItem {
                 }
                 i += 2;
             }
+            "$activator" => {
+                if i + 1 < parts.len() {
+                    quest_item.initiator = parts[i + 1].to_string();
+                }
+                i += 2;
+            }
             _ => i += 1
         }
     }
     quest_item
 }
 
+
+fn parse_stats(parts: &Vec<&str>, player_stats: &mut PlayerStats) -> () {
+    let mut i = 1;
+    
+    while i + 1 < parts.len() {
+        let stat_name = parts[i].to_lowercase();
+        let stat_value = parts[i + 1].parse::<i64>().unwrap_or(0);
+        
+        match stat_name.as_str() {
+            "money" => player_stats.money = stat_value,
+            "health" => player_stats.health = stat_value,
+            "energy" => player_stats.energy = stat_value,
+            "intelligence" => player_stats.intelligence = stat_value,
+            "strength" => player_stats.strength = stat_value,
+            "fame" => player_stats.fame = stat_value,
+            "loyalty" => player_stats.loyalty = stat_value,
+            "infamy" => player_stats.infamy = stat_value,
+            _ => {} // Skip unknown stats
+        }
+        
+        i += 2; // Move to the next stat-value pair
+    }
+    
+}
+
+
+fn parse_disabled_gateway(parts: &Vec<&str>, disabled_gateways: &mut Vec<DisabledGateway>) -> () {
+    let mut disabled_gateway = DisabledGateway::default();
+    let mut i = 1; // Start at 1 to skip the first "$disabled_gateway" token
+    
+    while i < parts.len() {
+        if i + 1 >= parts.len() {
+            break;
+        }
+        
+        match parts[i] {
+            "$building" => {
+                disabled_gateway.building = parts[i+1].to_string();
+                i += 2;
+            },
+            "$location" => {
+                disabled_gateway.location = parts[i+1].to_string();
+                i += 2;
+            },
+            "$time" => {
+                disabled_gateway.time = Some(parts[i+1].parse::<u8>().unwrap_or(0));
+                disabled_gateway.any_time_disabled = false;
+                i += 2;
+            },
+            "$gateway" => {
+                disabled_gateway.gateway = parts[i+1].to_string();
+                i += 2;
+            },
+            "$any_time" => {
+                disabled_gateway.any_time_disabled = parts[i+1].to_lowercase() == "true";
+                i += 2;
+            },
+            "$message" => {
+                // Handle quoted messages that might span multiple tokens
+                let mut message = String::new();
+                let mut j = i + 1;
+                
+                // If part starts with a quote
+                if j < parts.len() && parts[j].starts_with("\"") {
+                    message.push_str(parts[j].trim_start_matches('"'));
+                    j += 1;
+                    
+                    // Keep adding parts until we find the closing quote or reach the end
+                    while j < parts.len() {
+                        message.push_str(" ");
+                        
+                        // If this part ends with a quote, add it without the quote and break
+                        if parts[j].ends_with("\"") {
+                            message.push_str(parts[j].trim_end_matches('"'));
+                            j += 1;
+                            break;
+                        } else {
+                            message.push_str(parts[j]);
+                            j += 1;
+                        }
+                    }
+                } else if j < parts.len() {
+                    // Single token message without quotes
+                    message = parts[j].to_string();
+                    j += 1;
+                }
+                
+                disabled_gateway.message = message;
+                i = j;
+            },
+            "$unlockable_by_item" => {
+                if i + 2 < parts.len() {
+                    let item_name = parts[i+1].to_string();
+                    let item_quantity = parts[i+2].parse::<u32>().unwrap_or(1);
+                    disabled_gateway.unlockable_by_item = Some((item_name, item_quantity));
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            },
+            _ => i += 1,
+        }
+    }
+    
+    // Add the configured disabled gateway to the list
+    disabled_gateways.push(disabled_gateway);
+}
+
+
+fn parse_enable_gateway(parts: &Vec<&str>, gateways_to_disable: &mut Vec<GatewayToDisable>) -> () {
+    let mut gateway_to_disable = GatewayToDisable {
+        building: String::new(),
+        location: String::new(),
+        gateway: String::new(),
+    };
+    
+    let mut i = 1; // Start at 1 to skip the first "$enable_gateway" token
+    
+    while i < parts.len() {
+        if i + 1 >= parts.len() {
+            break;
+        }
+        
+        match parts[i] {
+            "$building" => {
+                gateway_to_disable.building = parts[i+1].to_string();
+                i += 2;
+            },
+            "$location" => {
+                gateway_to_disable.location = parts[i+1].to_string();
+                i += 2;
+            },
+            "$gateway" => {
+                gateway_to_disable.gateway = parts[i+1].to_string();
+                i += 2;
+            },
+            _ => i += 1,
+        }
+    }
+    
+    // Only add the gateway if we have all required fields
+    if !gateway_to_disable.building.is_empty() && 
+       !gateway_to_disable.location.is_empty() && 
+       !gateway_to_disable.gateway.is_empty() {
+        gateways_to_disable.push(gateway_to_disable);
+    }
+}
 
 
 

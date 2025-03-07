@@ -11,6 +11,7 @@ use crate::locations_scripts::school::get_school_location;
 use crate::locations_scripts::hospital::get_hospital_locations;
 use crate::locations_scripts::susie_home::get_susie_home_locations;
 use crate::locations_scripts::trucy_home::get_trucy_home_locations;
+use crate::locations_scripts::rose_home::get_rose_home_locations;
 
 
 pub const DEFAULT_POSITION: Position = Position {
@@ -61,6 +62,32 @@ pub struct GateWay {
     pub exit_building: String,
 }
 
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct DisabledGateway {
+    pub building: String,
+    pub location: String,
+    pub time: Option<u8>,
+    pub gateway: String,
+    pub any_time_disabled: bool,
+    pub message: String,
+    pub unlockable_by_item: Option<(String, u32)>,
+}
+
+impl Default for DisabledGateway {
+    fn default() -> Self {
+        DisabledGateway {
+            building: "".to_string(),
+            location: "".to_string(),
+            time: None,
+            gateway: "".to_string(),
+            any_time_disabled: true,
+            message: "Not allowed".to_string(),
+            unlockable_by_item: None,
+        }
+    }
+}
+
+
 pub fn get_location(player: &Player) -> Location {
     let exit = true;
     let gateways = get_gateways(&player.building, &player.location, &player.time);
@@ -83,6 +110,8 @@ pub fn get_location(player: &Player) -> Location {
         get_susie_home_locations(&player, exit, gateways)
     } else if player.building == "trucy_home" {
         get_trucy_home_locations(&player, exit, gateways)
+    } else if player.building == "rose_home" {
+        get_rose_home_locations(&player, exit, gateways)
     } else {
         Location { name: player.location.clone(), characters: None, exit_location: None, exit_building: None, exit: false, gateways: None }
     }
@@ -292,33 +321,18 @@ pub fn exclude_gateways(gateways: &Vec<GateWay>, exclude: &str) -> Vec<GateWay> 
 
 
 
-#[derive(Clone, Serialize, Deserialize)]
-pub struct DisabledGateway {
-    pub building: String,
-    pub location: String,
-    pub time: Option<u8>,
-    pub gateway: String,
-    pub any_time_disabled: bool,
-    pub message: String,
-    pub unlockable_by_item: Option<(String, u32)>,
-}
 
-impl Default for DisabledGateway {
-    fn default() -> Self {
-        DisabledGateway {
-            building: "".to_string(),
-            location: "".to_string(),
-            time: None,
-            gateway: "".to_string(),
-            any_time_disabled: false,
-            message: "Not allowed".to_string(),
-            unlockable_by_item: None,
-        }
-    }
-}
 
 pub fn add_disabled_gateway(player: &mut Player, disabled_gateway: DisabledGateway) {
     player.disabled_gateways.push(disabled_gateway);
+}
+
+pub fn remove_disabled_gateway(player: &mut Player, building: &str, location: &str, gateway: &str) {
+    player.disabled_gateways.retain(|dg| {
+        !(dg.building == building && 
+          dg.location == location && 
+          dg.gateway == gateway)
+    });
 }
 
 
@@ -352,6 +366,79 @@ pub fn initialize_disabled_gateways(player: &mut Player) {
         message: "Aunt Trucy has a home cinema. We should watch a movie together sometime".to_string(),
         unlockable_by_item: None,
     });
+    add_disabled_gateway(player, DisabledGateway {
+        building: "rose_home".to_string(),
+        location: "basement".to_string(),
+        time: None,
+        gateway: "bdsm_chest".to_string(),
+        any_time_disabled: true,
+        message: "It's locked".to_string(),
+        unlockable_by_item: Some(("rose_bdsm_chest_key".to_string(), 1)),
+    });
+    add_disabled_gateway(player, DisabledGateway {
+        building: "mall".to_string(),
+        location: "facade".to_string(),
+        time: None,
+        gateway: "parking_lot".to_string(),
+        any_time_disabled: true,
+        message: "I don't have a car yet".to_string(),
+        unlockable_by_item: None,
+    });
+    add_disabled_gateway(player, DisabledGateway {
+        building: "mall".to_string(),
+        location: "main_floor".to_string(),
+        time: None,
+        gateway: "secret_ardulin_shop".to_string(),
+        any_time_disabled: true,
+        message: "Who are you, boy without the password?".to_string(),
+        unlockable_by_item: None,
+    });
+    add_disabled_gateway(player, DisabledGateway {
+        building: "mall".to_string(),
+        location: "second_floor".to_string(),
+        time: None,
+        gateway: "computer_store".to_string(),
+        any_time_disabled: true,
+        message: "Wish I could afford a new computer...".to_string(),
+        unlockable_by_item: None,
+    });
+    add_disabled_gateway(player, DisabledGateway {
+        building: "rose_home".to_string(),
+        location: "amy_bedroom".to_string(),
+        time: None,
+        gateway: "papers".to_string(),
+        any_time_disabled: true,
+        message: "It's some kind of essay...".to_string(),
+        unlockable_by_item: None,
+    });
+    add_disabled_gateway(player, DisabledGateway {
+        building: "rose_home".to_string(),
+        location: "hallway".to_string(),
+        time: None,
+        gateway: "rose_bedroom".to_string(),
+        any_time_disabled: true,
+        message: "Mom's door is locked...".to_string(),
+        unlockable_by_item: None,
+    });
+    add_disabled_gateway(player, DisabledGateway {
+        building: "rose_home".to_string(),
+        location: "sara_bedroom".to_string(),
+        time: None,
+        gateway: "wardrobe".to_string(),
+        any_time_disabled: true,
+        message: "Sara locked it...".to_string(),
+        unlockable_by_item: None,
+    });
+    add_disabled_gateway(player, DisabledGateway {
+        building: "rose_home".to_string(),
+        location: "stella_bedroom".to_string(),
+        time: None,
+        gateway: "diary".to_string(),
+        any_time_disabled: true,
+        message: "Is this her diary?".to_string(),
+        unlockable_by_item: None,
+    });
+
 
     let city_gateways = get_gateways("world", "city", &0).unwrap();
     for gw in city_gateways {
