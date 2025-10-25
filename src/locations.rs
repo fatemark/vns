@@ -12,8 +12,8 @@ use crate::locations_scripts::hospital::get_hospital_locations;
 use crate::locations_scripts::susie_home::get_susie_home_locations;
 use crate::locations_scripts::trucy_home::get_trucy_home_locations;
 use crate::locations_scripts::rose_home::get_rose_home_locations;
-
-
+use crate::locations_scripts::mall::get_mall_locations;
+use crate::locations_scripts::nightclub::get_nightclub_locations;
 pub const DEFAULT_POSITION: Position = Position {
     x: 1000.0, 
     y: 300.0, 
@@ -95,6 +95,7 @@ pub fn get_location(player: &Player) -> Location {
 
     if player.dev_mode && player.location != "city" {
         let characters = get_dev_mode_characters(&player, exit, gateways);
+        println!("getting dev mode characters");
         return Location { name: player.location.clone(), characters: Some(characters), exit_location: Some("facade".to_string()), exit_building: None, exit: true, gateways: gateways_cloned };
     }
 
@@ -112,6 +113,10 @@ pub fn get_location(player: &Player) -> Location {
         get_trucy_home_locations(&player, exit, gateways)
     } else if player.building == "rose_home" {
         get_rose_home_locations(&player, exit, gateways)
+    } else if player.building == "mall" {
+        get_mall_locations(&player, exit, gateways)
+    } else if player.building == "nightclub" {
+        get_nightclub_locations(&player, exit, gateways)
     } else {
         Location { name: player.location.clone(), characters: None, exit_location: None, exit_building: None, exit: false, gateways: None }
     }
@@ -129,19 +134,19 @@ pub fn get_dev_mode_characters(player: &Player, exit: bool, gateways: Option<Vec
                 println!("entry: {:?}", entry);
                 let file_name = entry.file_name();
                 if let Some(file_name_str) = file_name.to_str() {
-                    if file_name_str.ends_with("_hover.webp") {
+                    if file_name_str != "night.webp" && file_name_str != "night.png" && file_name_str != "default.webp" && file_name_str != "default.png" && file_name_str.ends_with(".webp") && !file_name_str.ends_with(".json"){
                         // Remove _hover.webp to get character name
                         let char_name = file_name_str
-                            .strip_suffix("_hover.webp")
+                            .strip_suffix(".webp")
                             .unwrap()
                             .to_string();
+                        
 
                         characters.push(Character {
                             name: char_name.clone(),
                             position: get_character_position(
                                 &player.building,
                                 &player.location,
-                                &player.time,
                                 &char_name
                             )
                         });
@@ -188,11 +193,21 @@ pub fn add_character_activation(player: &mut Player, character: &str, bulding: &
     player.character_activations.insert((bulding.to_string(), location.to_string()), CharacterActivation { character: character.to_string(), time });
 }
 
+// ... existing code ...
+pub fn remove_character_activation(player: &mut Player, character: &str, bulding: &str, location: &str) {
+    let key = (bulding.to_string(), location.to_string());
+    if let Some(activation) = player.character_activations.get(&key) {
+        if activation.character == character {
+            player.character_activations.remove(&key);
+        }
+    }
+}
 
 
 
-pub fn get_character_position(building: &str, location: &str, time: &u8, name: &str) -> Position {
-    let path = format!("resources/locations/{}/{}/{}_{}_config.json", building, location.to_lowercase(), time, name.to_lowercase());
+
+pub fn get_character_position(building: &str, location: &str, name: &str) -> Position {
+    let path = format!("resources/locations/{}/{}/{}_config.json", building, location.to_lowercase(), name.to_lowercase());
 
     // Try to read the config file
     match std::fs::read_to_string(&path) {
@@ -224,8 +239,8 @@ pub fn get_character_position(building: &str, location: &str, time: &u8, name: &
     }
 }
 
-pub fn write_character_position(building: &str, location: &str, time: &u8, name: &str, position: &Position) {
-    let path = format!("resources/locations/{}/{}/{}_{}_config.json", building, location.to_lowercase(), time, name.to_lowercase());
+pub fn write_character_position(building: &str, location: &str, name: &str, position: &Position) {
+    let path = format!("resources/locations/{}/{}/{}_config.json", building, location.to_lowercase(), name.to_lowercase());
     println!("Saving location to {}", path);
     if let Some(dir) = std::path::Path::new(&path).parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -438,7 +453,68 @@ pub fn initialize_disabled_gateways(player: &mut Player) {
         message: "Is this her diary?".to_string(),
         unlockable_by_item: None,
     });
+    add_disabled_gateway(player, DisabledGateway {
+        building: "rose_home".to_string(),
+        location: "bedroom_hallway".to_string(),
+        time: Some(3),
+        gateway: "amy_bedroom".to_string(),
+        any_time_disabled: false,
+        message: "Amy's room is locked".to_string(),
+        unlockable_by_item: None,
+    });
 
+    add_disabled_gateway(player, DisabledGateway {
+        building: "rose_home".to_string(),
+        location: "hallway".to_string(),
+        time: Some(3),
+        gateway: "stella_bedroom".to_string(),
+        any_time_disabled: false,
+        message: "Stella's room is locked".to_string(),
+        unlockable_by_item: None,
+    });
+
+    add_disabled_gateway(player, DisabledGateway {
+        building: "rose_home".to_string(),
+        location: "hallway".to_string(),
+        time: None,
+        gateway: "rose_bedroom".to_string(),
+        any_time_disabled: true,
+        message: "Mom would be mad if I went in her room".to_string(),
+        unlockable_by_item: None,
+    });
+
+    add_disabled_gateway(player, DisabledGateway {
+        building: "mina_home".to_string(),
+        location: "kitchen".to_string(),
+        time: None,
+        gateway: "basement".to_string(),
+        any_time_disabled: true,
+        message: "It's locked".to_string(),
+        unlockable_by_item: Some(("mina_basement_key".to_string(), 1)),
+    });
+
+    add_disabled_gateway(player, DisabledGateway {
+        building: "mina_home".to_string(),
+        location: "basement".to_string(),
+        time: None,
+        gateway: "chest".to_string(),
+        any_time_disabled: true,
+        message: "It's locked".to_string(),
+        unlockable_by_item: Some(("mina_chest_key".to_string(), 1)),
+    });
+
+
+    add_disabled_gateway(player, DisabledGateway {
+        building: "susie_home".to_string(),
+        location: "basement".to_string(),
+        time: None,
+        gateway: "catacombs".to_string(),
+        any_time_disabled: true,
+        message: "This gate is locked".to_string(),
+        unlockable_by_item: Some(("susie_catacombs_key".to_string(), 1)),
+    });
+
+    
 
     let city_gateways = get_gateways("world", "city", &0).unwrap();
     for gw in city_gateways {

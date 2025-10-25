@@ -7,9 +7,10 @@ use std::default::Default;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 
+use crate::player;
 use crate::progress::{AllCharacterStats, make_default_progress, };
 use crate::quests::{Quest, get_first_quest, AllProgress, Item};
-use crate::phone_apps::messages::{Messages, Message, receive_message, send_message};
+use crate::phone_apps::messages::{Messages, Message, receive_message, send_message, make_message, make_simple_message_one_off_response};
 use crate::locations::{DisabledGateway, initialize_disabled_gateways};
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -43,7 +44,7 @@ impl Default for PlayerStats {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Player {
     pub save: u64,
-    pub name: String,
+    pub names: HashMap<String, String>,
     pub location: String,
     pub building: String,
     pub inventory: Vec<Item>,
@@ -67,12 +68,12 @@ pub struct Player {
     pub character_activations: HashMap<(String, String), CharacterActivation>,
     pub disabled_gateways: Vec<DisabledGateway>,
     pub exit_lock: bool,
+    pub day_background_overrides: Vec<String>,
 }
 
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PhoneState {
-    pub phone_book: Vec<String>,
     pub bangstar_access: bool,
     pub messages: Messages,
 }
@@ -94,114 +95,156 @@ pub fn add_player_stats(player_stats: &mut PlayerStats, rewards: &PlayerStats) {
     player_stats.infamy += rewards.infamy;
 }
 
+pub fn add_player_items(player_items: &mut Vec<Item>, rewards: &Vec<Item>) {
+    for reward in rewards {
+        // Check if an item with the same name already exists
+        if let Some(existing_item) = player_items.iter_mut().find(|item| item.item == reward.item) {
+            // Item already exists, just add the amount
+            existing_item.amount += reward.amount;
+        } else {
+            // Item doesn't exist, add it to inventory
+            player_items.push(reward.clone());
+        }
+    }
+}
+
 
 pub fn get_default_phone_state() -> PhoneState {
-    let phone_book = vec!["Stella".to_string(), "Mina".to_string(), "Rose".to_string(), "Trucy".to_string(), "Lin".to_string(), "Sophia".to_string(),  
-    "Isabel".to_string(), "Susan".to_string()];
+
 
     let mut messages: Messages = Messages { messages: HashMap::new() };
 
-    let mut initial_messages = receive_message(
-        messages, 
+    receive_message(
+        &mut messages, 
         "Amy".to_string(), 
-        "Hey [mc], how's it going? I just wanted to check in on you. We all miss you. Mom is so busy now. I don't think
+        "Hey [mc], how's it going? I just wanted to check in on you. We all miss you. [mom] is so busy now. I don't think
         she can handle all this trouble much longer. I'm glad i'm not in her shoes. Banks really are the worst. I wish dad was still here to help 🥺".to_string(),
+        None,
+        None,
+        None,
+        Some(
+            vec!(
+            make_simple_message_one_off_response("It's been tough, but I'm managing. How are you holding up?", None, true, "Amy", "I'll never get over it, but life goes on 😪", None, false),
+            make_simple_message_one_off_response("Don't worry, I'm your daddy now", None, true, "Amy", "WTF, [mc]? Do you know what you're saying? 💀" , None, false),
+            make_simple_message_one_off_response("We'll get through this together, Amy", None, true, "Amy", "Love you ❤️", None, false),
+
+        )),
+
         None
     );
 
-    initial_messages = receive_message(
-        initial_messages, 
+    receive_message(
+        &mut messages, 
         "Stella".to_string(), 
         "I cannot find my ps5 anywhere. Did you take it?".to_string(),
+        None,
+        None,
+        None,
+        None,
         None
     );
 
-    initial_messages = receive_message(
-        initial_messages, 
+    receive_message(
+        &mut messages, 
         "Stella".to_string(), 
         "Still haven't found it. I bet you took it. Or Amy did.".to_string(),
+        None,
+        None,
+        None,
+        None,
         None
     );
 
-    initial_messages = receive_message(
-        initial_messages, 
+    receive_message(
+        &mut messages, 
         "Stella".to_string(), 
-        "I looked for it everywhere. Did you take it when you moved to California? 😡 \u{1F621}".to_string(),
+        "I looked for it everywhere. Did you take it when you moved to California? 😡😇".to_string(),
+        None,
+        None,
+        None,
+        None,
         None
     );
 
-    initial_messages = receive_message(
-        initial_messages, 
+
+    receive_message(
+        &mut messages, 
         "Rose".to_string(), 
-        "My dearest [mc], I hope this message finds you well. 
+        "My dearest [mc], I hope this message finds you well. ~
         These past few months since your father's passing have been difficult for all of us. 
-        I want you to know that letting you stay with Mina wasn't an easy decision, but with all these creditors and legal matters to deal with, I needed to ensure you had stability. 
-        Your father... he was an extraordinary man, [mc]. The kind of man who could shoulder the weight of our entire family's future. 
+        I want you to know that letting you stay with Mina wasn't an easy decision, but with all these creditors and legal matters to deal with, I needed to ensure you had stability.  ~
+        Your father was an extraordinary man, [mc]. The kind of man who could shoulder the weight of our entire family's future. 
         I see so much of him in you - that same quiet strength, that same wonderfully strong energy that seems to flow through your veins. 
-        You need to learn to harness that energy, just as he did. I know this might sound strange, but you'll understand in time. 
-        [mc], no matter how strong a woman might be - and heaven knows I've had to be strong - every family needs a man who can stand tall and proud at its head. 
-        It's the natural order of things. Your father understood this, and I believe you will too. You're his son, after all. His only son. 
+        You need to learn to harness that energy, just as he did. I know this might sound strange, but you'll understand in time. ~
+        [mc], no matter how strong a woman might be, and heaven knows I've had to be strong, every family needs a man who can stand tall and proud at its head. 
+        It's the natural order of things. Your father understood this, and I believe you will too. You're his [son], after all. His only [son]. 
         I pray every day that you'll grow into the kind of man he was. The kind of man who can protect and lead his family. 
-        Take care of Mina, and take care of yourself. Remember who you are - you're your father's son. With all my love, Mom".to_string(),
+        Take care of Mina, and take care of yourself. Remember who you are. You are your father's [son]. With all my love, [mom]".to_string(),
+        None,
+        None,
+        None,
+        None,
         None
     );
 
-    initial_messages = receive_message(
-        initial_messages, 
+    receive_message(
+        &mut messages, 
         "Mina".to_string(), 
         "[mc], forgot to buy milk and i really want to make pancaks! Pretty please could you go by the store after school?".to_string(),
+        None,
+        None,
+        None,
+        None,
         None
     );
 
-    initial_messages = receive_message(
-        initial_messages, 
-        "Susan".to_string(), 
-        "Hi [mc], you didn't forget your appointment, did you?".to_string(),
-        None
-    );
-
-    initial_messages = receive_message(
-        initial_messages, 
-        "Kathy".to_string(), 
-        "Sorry [mc], I know it was a bit much. I hope I can make it up to you. Isabel gave me your number. Don't be mad at her please?".to_string(),
-        None
-    );
-
-
-
-
-    initial_messages = receive_message(
-        initial_messages, 
-        "Isabel".to_string(), 
-        "Hey [mc], I haven't seen you around school much lately. Are you okay?".to_string(),
-        None
-    );
-
-    initial_messages = send_message(
-        initial_messages, 
+    send_message(
+        &mut messages, 
         "Stella".to_string(), 
         "I didn't take it. I swear. I'm not even sure who took it. You're being annoying".to_string(),
+        None,
+        None,
+        None,
+        None,
         None
     );
 
-    initial_messages = receive_message(
-        initial_messages, 
+    receive_message(
+        &mut messages, 
         "Stella".to_string(), 
-        "I'm sorry [mc]. I'm sure someone else took it. Miss you xxx".to_string(),
+        "I'm sorry [mc]. I'm sure someone else took it. Miss you xxx ❤️".to_string(),
+        None,
+        None,
+        None,
+        None,
         None
     );
 
-    initial_messages = receive_message(
-        initial_messages, 
-        "Kathy".to_string(), 
-        "Miss you xx".to_string(),
-        Some("heart.png".to_string())
+    receive_message(
+        &mut messages, 
+        "Trucy".to_string(), 
+        "I hear you're staying with my daughter now, [mc]. You should come by some time.".to_string(),
+        None,
+        None,
+        None,
+        None,
+        None
+    );
+
+    receive_message(
+        &mut messages, 
+        "Trucy".to_string(), 
+        "Your father left me with such a big house. You're welcome to stay with us anytime.".to_string(),
+        None,
+        None,
+        None,
+        None,
+        None
     );
 
     PhoneState {
-        phone_book: phone_book,
         bangstar_access: false,
-        messages: initial_messages,
+        messages,
     }
 }
 
@@ -259,12 +302,42 @@ pub fn read_player(save: Option<&u64>) -> Player {
     }
 }
 
+pub fn alter_player_names(player: &mut Player, character: &str, new_name: &str) {
+    // Sanitize new_name: trim spaces and remove newlines
+    let sanitized_name = new_name.trim().replace('\n', "").replace('\r', "");
+
+    println!("Before alteration: {:?}", player.names);
+
+    if let Some(name) = player.names.get_mut(character) {
+        *name = sanitized_name.clone();
+        println!("Altered name of {} to {}", character, sanitized_name);
+    } else {
+        println!("Character '{}' not found in names map!", character);
+    }
+
+    if character == "mc" {
+        if let Some(name) = player.names.get_mut("mc_thoughts") {
+            *name = format!("~{} thinking~", sanitized_name);
+        }
+        println!("Altered mc_thoughts for mc to {}", sanitized_name);
+    }
+
+    println!("After alteration: {:?}", player.names);
+
+
+    if character == "mom" {
+        if new_name.to_lowercase() != "mom" && new_name.to_lowercase() != "mother" {
+            step_names(player);
+        }
+    }
+
+}
 
 
 fn default_player() -> Player {
     let mut default_player = Player {
         save: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as u64,
-        name: "Kas".to_string(),
+        names: HashMap::new(),
         location: "sophia_classroom".to_string(),
         building: "school".to_string(),
         inventory: Vec::new(),
@@ -297,7 +370,50 @@ fn default_player() -> Player {
         character_activations: HashMap::new(),
         disabled_gateways: Vec::new(),
         exit_lock: false,
+        day_background_overrides: Vec::new(),
     };
     initialize_disabled_gateways(&mut default_player);
+    default_player.day_background_overrides.push("nightclub".to_string());
+
+    default_player.names.insert("mc".to_string(), "?".to_string());
+    default_player.names.insert("mc_thoughts".to_string(), "~? thinking~".to_string());
+
+    default_player.names.insert("mom".to_string(), "?".to_string());
+
+
+    default_player.names.insert("son".to_string(), "son".to_string());
+
+    default_player.names.insert("mother".to_string(), "mother".to_string());
+
+    default_player.names.insert("half-sister".to_string(), "half-sister".to_string());
+    default_player.names.insert("sister".to_string(), "sister".to_string());
+    default_player.names.insert("sis".to_string(), "sis".to_string());
+
+    default_player.names.insert("father".to_string(), "father".to_string());
+    default_player.names.insert("dad".to_string(), "dad".to_string());
+
+    default_player.names.insert("bro".to_string(), "bro".to_string());
+    default_player.names.insert("brother".to_string(), "brother".to_string());
+
+
+
     default_player
+}
+
+fn step_names(player: &mut Player){
+    alter_player_names(player, "son", "stepson");
+
+    alter_player_names(player, "mother", "stepmother");
+
+    alter_player_names(player, "half-sister", "half-stepsister");
+    alter_player_names(player, "sister", "stepsister");
+    alter_player_names(player, "sis", "stepsis");
+
+    alter_player_names(player, "father", "stepfather");
+    alter_player_names(player, "dad", "stepdad");
+
+    alter_player_names(player, "bro", "stepbro");
+    alter_player_names(player, "brother", "stepbrother");
+
+
 }
