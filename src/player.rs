@@ -16,13 +16,14 @@ use crate::locations::{DisabledGateway, initialize_disabled_gateways};
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct PlayerStats {
     pub money: i64,
-    pub health: i64,
-    pub energy: i64,
-    pub intelligence: i64,
-    pub strength: i64,
-    pub fame: i64,
-    pub loyalty: i64,
-    pub infamy: i64,
+    pub elixer: i64,
+    // pub health: i64,
+    // pub energy: i64,
+    // pub intelligence: i64,
+    // pub strength: i64,
+    // pub fame: i64,
+    // pub loyalty: i64,
+    // pub infamy: i64,
 }
 
 
@@ -30,13 +31,14 @@ impl Default for PlayerStats {
     fn default() -> Self {
         PlayerStats {
             money: 0,
-            health: 0,
-            energy: 0,
-            intelligence: 0,
-            strength: 0,
-            fame: 0,
-            loyalty: 0,
-            infamy: 0,
+            elixer: 0,
+            // health: 0,
+            // energy: 0,
+            // intelligence: 0,
+            // strength: 0,
+            // fame: 0,
+            // loyalty: 0,
+            // infamy: 0,
         }
     }
 }
@@ -58,13 +60,10 @@ pub struct Player {
     pub character_stats: AllCharacterStats,
     pub all_quests: AllProgress,
     pub dev_mode: bool,
-    pub app_dev_mode: Option<String>,
     pub phone_dev_mode: bool,
     pub dialogue_dev_mode: bool,
     pub day_of_the_week: u8,
-    pub phone_background: String,
     pub phone_state: PhoneState,
-    pub zoom: f32,
     pub character_activations: HashMap<(String, String), CharacterActivation>,
     pub disabled_gateways: Vec<DisabledGateway>,
     pub exit_lock: bool,
@@ -74,8 +73,10 @@ pub struct Player {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PhoneState {
-    pub bangstar_access: bool,
+    pub apps_inaccessable: HashMap<String, String>,
     pub messages: Messages,
+    pub owned_backgrounds: Vec<String>,
+    pub active_background: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -86,13 +87,13 @@ pub struct CharacterActivation {
 
 pub fn add_player_stats(player_stats: &mut PlayerStats, rewards: &PlayerStats) {
     player_stats.money += rewards.money;
-    player_stats.health += rewards.health;
-    player_stats.energy += rewards.energy;
-    player_stats.intelligence += rewards.intelligence;
-    player_stats.strength += rewards.strength;
-    player_stats.fame += rewards.fame;
-    player_stats.loyalty += rewards.loyalty;
-    player_stats.infamy += rewards.infamy;
+    // player_stats.health += rewards.health;
+    // player_stats.energy += rewards.energy;
+    // player_stats.intelligence += rewards.intelligence;
+    // player_stats.strength += rewards.strength;
+    // player_stats.fame += rewards.fame;
+    // player_stats.loyalty += rewards.loyalty;
+    // player_stats.infamy += rewards.infamy;
 }
 
 pub fn add_player_items(player_items: &mut Vec<Item>, rewards: &Vec<Item>) {
@@ -242,9 +243,17 @@ pub fn get_default_phone_state() -> PhoneState {
         None
     );
 
+    let mut apps_inaccessable: HashMap<String, String> = HashMap::new();
+    apps_inaccessable.insert("bank".to_string(), "I should get a bank account".to_string());
+    apps_inaccessable.insert("date_app".to_string(), "Xes doesn't have a Meat Market yet".to_string());
+    apps_inaccessable.insert("slave_tok".to_string(), "I don't know how to sign up for Slave Tok".to_string());
+
+
     PhoneState {
-        bangstar_access: false,
+        apps_inaccessable,
         messages,
+        owned_backgrounds: vec!["stars".to_string()],
+        active_background: "stars".to_string(),
     }
 }
 
@@ -253,13 +262,13 @@ pub fn get_default_phone_state() -> PhoneState {
 
 pub fn save_player(player: &Player) {
     let encoded: Vec<u8> = bincode::serialize(&player).unwrap();
-    std::fs::write(format!("saves/{}.bin", &player.save), encoded).unwrap();
+    std::fs::write(format!("saves/{}.save", &player.save), encoded).unwrap();
 }
 
 pub fn read_player(save: Option<&u64>) -> Player {
     // If save is provided, try to read that specific save
     if let Some(save) = save {
-        let file_content = match std::fs::read(format!("saves/{}.bin", save)) {
+        let file_content = match std::fs::read(format!("saves/{}.save", save)) {
             Ok(content) => content,
             Err(_) => return default_player(),
         };
@@ -278,8 +287,8 @@ pub fn read_player(save: Option<&u64>) -> Player {
             for entry in entries {
                 if let Ok(entry) = entry {
                     if let Some(filename) = entry.file_name().to_str() {
-                        if filename.ends_with(".bin") {
-                            if let Some(save_num) = filename.trim_end_matches(".bin").parse::<u64>().ok() {
+                        if filename.ends_with(".save") {
+                            if let Some(save_num) = filename.trim_end_matches(".save").parse::<u64>().ok() {
                                 highest_save = Some(highest_save.map_or(save_num, |current| current.max(save_num)));
                             }
                         }
@@ -289,7 +298,7 @@ pub fn read_player(save: Option<&u64>) -> Player {
 
             // If found a save, try to read it
             if let Some(save_num) = highest_save {
-                if let Ok(content) = std::fs::read(format!("saves/{}.bin", save_num)) {
+                if let Ok(content) = std::fs::read(format!("saves/{}.save", save_num)) {
                     if let Ok(player) = bincode::deserialize(&content) {
                         return player;
                     }
@@ -322,14 +331,17 @@ pub fn alter_player_names(player: &mut Player, character: &str, new_name: &str) 
         println!("Altered mc_thoughts for mc to {}", sanitized_name);
     }
 
-    println!("After alteration: {:?}", player.names);
-
+    println!("Sanitized name: {}", sanitized_name);
 
     if character == "mom" {
-        if new_name.to_lowercase() != "mom" && new_name.to_lowercase() != "mother" {
+        if sanitized_name.to_lowercase() != "mom" && sanitized_name.to_lowercase() != "mother" {
             step_names(player);
+        } else {
+            regular_names(player);
         }
     }
+
+    println!("After alteration: {:?}", player.names);
 
 }
 
@@ -342,14 +354,15 @@ fn default_player() -> Player {
         building: "school".to_string(),
         inventory: Vec::new(),
         player_stats: PlayerStats {
-            money: 0,
-            health: 9,
-            energy: 0,
-            intelligence: 0,
-            strength: 0,
-            fame: 0,
-            loyalty: 10,
-            infamy: 0,
+            money: 20000,
+            elixer: 900,
+            // health: 9,
+            // energy: 0,
+            // intelligence: 0,
+            // strength: 0,
+            // fame: 0,
+            // loyalty: 10,
+            // infamy: 0,
         },
         all_quests: get_first_quest(),
         time: 0,
@@ -360,13 +373,10 @@ fn default_player() -> Player {
         main_story_progress: 0,
         character_stats: make_default_progress(),
         dev_mode: false,
-        app_dev_mode: None,
         phone_dev_mode: false,
         dialogue_dev_mode: false,
         day_of_the_week: 0,
-        phone_background: "Lin".to_string(),
         phone_state: get_default_phone_state(),
-        zoom: 1.0,
         character_activations: HashMap::new(),
         disabled_gateways: Vec::new(),
         exit_lock: false,
@@ -415,5 +425,22 @@ fn step_names(player: &mut Player){
     alter_player_names(player, "bro", "stepbro");
     alter_player_names(player, "brother", "stepbrother");
 
+}
+
+
+fn regular_names(player: &mut Player){
+    alter_player_names(player, "son", "son");
+
+    alter_player_names(player, "mother", "mother");
+
+    alter_player_names(player, "half-sister", "half-sister");
+    alter_player_names(player, "sister", "sister");
+    alter_player_names(player, "sis", "sis");
+
+    alter_player_names(player, "father", "father");
+    alter_player_names(player, "dad", "dad");
+
+    alter_player_names(player, "bro", "bro");
+    alter_player_names(player, "brother", "brother");
 
 }

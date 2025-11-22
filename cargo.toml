@@ -19,6 +19,8 @@ ab_glyph = "0.2.22"
 image = "0.25.1"
 ffmpeg-next = "7.0.0"
 libc = "0.2.177"
+bytemuck = "1.24.0"
+crevice = "0.13.0"
 
 [build-dependencies]
 ffmpeg-next = "7.0.0"

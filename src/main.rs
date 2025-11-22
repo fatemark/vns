@@ -1,16 +1,25 @@
+use ffmpeg_next::decoder::check;
 use ffmpeg_next::time::current;
 use ggez::context::Has;
 use ggez::input::mouse;
+use ggez::mint::Point2;
 use ggez::{Context, GameResult};
-use ggez::graphics::{self, DrawParam, Image, Drawable, FontData};
-use ggez::event::{self, EventHandler};
+use ggez::graphics::{self, DrawParam, Drawable, FontData, Image, InstanceArray, Shader, ShaderParams};
+use ggez::event::{self, EventHandler, MouseButton};
 use ggez::input::keyboard::{KeyCode, KeyInput};
 use ggez::audio::{self, SoundSource};
 
+// use crevice::std140::{AsStd140};
+
+use ggez::glam::{Vec2, Vec4};
+use crevice::std140::{AsStd140, Vec2 as Std140Vec2, Vec4 as Std140Vec4};
+
+
+use std::hash::Hash;
 use std::path::Path;
 use std::collections::HashMap;
 use serde_json::Value;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Utc, format, offset};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, option};
@@ -18,10 +27,10 @@ use std::io::{Read, Write};
 use std::process::Command;
 use std::thread;
 use std::sync::{Arc, Mutex};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::any::Any; 
 
-use rand::seq::SliceRandom;
+use rand::seq::{SliceRandom, index};
 use rand::thread_rng;
 
 mod player;
@@ -36,6 +45,7 @@ mod quests;
 mod phone_apps;
 mod locations_scripts;
 mod homepage;
+mod tilemapstate;
 mod movie;
 
 use constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
@@ -44,37 +54,53 @@ use world::WorldState;
 use dialogue::{DialogueState, Dialogue, Button, ButtonAction, replace_text_placeholders, replace_displayed_name};
 use locations::{get_location, GateWay, Location};
 use phone::{
-    get_phone_book_offsets_from_config, 
-    get_phone_book_offsets, 
-    get_first_phonebook_area_from_config, 
-    get_small_phone_icon_debug_config, 
     get_read_unread_message_config,
-    read_top_right_ui_config,
-    write_top_right_ui_config,
-    TopRightUi};
+    PhoneStateConfig,
+    get_phone_config,
+    PhoneLocation,
+    PhysicalButtons,
+    PhoneApp,
+    };
+use crate::phone::Phone;
 use crate::phone_apps::messages::{receive_message, send_message, Message, Messages, MessagesBySender, send_message_message, PhoneMessagesState, RectDetect, choose_response};
 use crate::quests::{check_active_quest};
 use crate::helper::format_number;
 use crate::progress::AllCharacterStats;
 use crate::homepage::{HOME_PAGE_BUTTON_IMAGE_PATH, HOME_PAGE_IMAGE_PATH, HomePageState};
 use crate::movie::{DecodedVideo, start_decoding_video_threaded, update_frame, start_movie, create_video_decoder, VideoDecoderManager, reset_movie};
+use crate::tilemapstate::{BASE_TILE_HEIGHT, BASE_TILE_WIDTH, TILES_PER_COLUMN, TILES_PER_ROW, TileMapState, TileSettings};
+use bytemuck;
+
+
 
 const STATS_FONT: &str = "MeowScript";
 const DEFAULT_STAT_TEXT_COLOR: graphics::Color = graphics::Color::new(0.0, 0.0, 0.0, 1.0);
+
+const XES_MONEY_IMAGE_PATH_SMALL: &str = "/ui/xes_dollar_small.png";
+const ELIXER_IMAGE_PATH_SMALL: &str = "/ui/elixer_small.png";
+
+const TOP_RIGHT_UI: [&str; 4] = ["bag", "settings", "map", "time"];
+const HOME_APPS_PHONE_STRINGS: [&str; 8] = ["bank", "messages", "calling", "gallery", "save", "progress", "date_app", "slave_tok"];
+const HOME_APPS_PHONE: [PhoneApp; 8] = [PhoneApp::Bank, PhoneApp::Messages, PhoneApp::Calling, PhoneApp::Gallery, PhoneApp::Save, PhoneApp::Progress, PhoneApp::MeatMarket, PhoneApp::SlaveTok];
+
+const PHONEBOOK_IMAGES_PER_ROW: usize = 2;
+
 
 #[derive(Clone)]
 enum GameStateType {
     Dialogue,
     World,
-    HomePageState
+    HomePageState,
+    TileMapState,
 }
 
 
 trait GameState: ScaledDrawing {
-    fn update(&mut self, ctx: &mut Context) -> GameResult;
-    fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, image_cache: &mut HashMap<String, Image>) -> GameResult;
-    fn key_down_event(&mut self, ctx: &mut Context, input: KeyInput, repeated: bool) -> GameResult;
-    fn mouse_button_down_event(&mut self, ctx: &mut Context, button: event::MouseButton, x: f32, y: f32) -> GameResult;
+    fn update(&mut self, ctx: &mut Context, player: &mut Player) -> GameResult;
+    fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, image_cache: &mut HashMap<String, Image>, player: &mut Player) -> GameResult;
+    fn key_up_event(&mut self, ctx: &mut Context, input: KeyInput) -> GameResult;
+    fn key_down_event(&mut self, ctx: &mut Context, input: KeyInput, repeated: bool,  player: &mut Player,) -> GameResult;
+    fn mouse_button_down_event(&mut self, ctx: &mut Context, button: event::MouseButton, x: f32, y: f32, player: &mut Player) -> GameResult;
     fn text_input_event(&mut self, ctx: &mut Context, character: char) -> GameResult;
     
     // Method to check if state transition is requested
@@ -82,7 +108,6 @@ trait GameState: ScaledDrawing {
         None
     }
 
-    fn get_player(&self) -> Player;
     fn as_any(&self) -> &dyn Any;  // Add this method
 
     fn request_ui_change(&mut self) -> Option<UIChange> {
@@ -103,22 +128,24 @@ trait GameState: ScaledDrawing {
 }
 
 pub struct UIChange {
-    pub in_phone: Option<bool>,
-    pub small_phone_hover: Option<bool>,
-    pub phone_button_hover: Option<String>,
-    pub in_app: Option<String>,
-    pub back_button_click: Option<bool>,
-    pub forward_button_click: Option<bool>,
+    pub display_message: Option<String>,
     pub offsets: Option<(f32, f32)>,
     pub sleep_time: Option<bool>,
     pub updated_location_building: Option<(String, String, u8)>,
     pub movie_scenes_to_cache: Option<Vec<MoviePlaying>>,
     pub play_movie_from_cache: Option<usize>,
     pub stop_playing_movie: bool,
-    pub updated_time: Option<u8>,
     pub dirty: bool,
+    pub music_change: Option<MusicType>,
 }
 
+#[derive(Clone)]
+pub enum MovieDisplayType {
+    Right,
+    Left,
+    Fullscreen,
+    Phone
+}
 
 #[derive(Clone)]
 pub struct MoviePlaying{
@@ -127,7 +154,10 @@ pub struct MoviePlaying{
     pub double_loop_movie: bool,
     pub fading_into_movie: Option<usize>,
     pub fading_alpha: f32,
+    pub movie_display_type: MovieDisplayType,
 }
+
+
 
 pub struct MoviePlayingState {
     pub movie_playback_speed: f32,
@@ -137,6 +167,32 @@ pub struct MoviePlayingState {
     pub home_page_screen_movies: Vec<String>,
     pub cached_movies: Vec<MoviePlaying>,
 }
+
+#[derive(AsStd140)]
+struct BlurUniforms {
+    blur_direction_x: f32,
+    blur_direction_y: f32,
+    resolution_x: f32,
+    resolution_y: f32,
+    blur_amount: f32,
+}
+
+// #[derive(AsStd140)]
+// struct GlassUniforms {
+//     resolution: Std140Vec2,
+//     color1: Std140Vec4,
+//     color2: Std140Vec4,
+// }
+
+
+pub struct Shaders {
+    pub glow_shader: graphics::Shader,
+    pub blur_shader: graphics::Shader,
+    shader_params: ShaderParams<BlurUniforms>,
+    shader_params_second_pass: ShaderParams<BlurUniforms>,
+
+}
+
 
 pub trait ScaledDrawing {
     fn get_scaled_dimensions(&self, window_width: f32, window_height: f32) -> (f32, f32, f32, f32) {
@@ -166,47 +222,30 @@ pub trait ScaledDrawing {
 impl ScaledDrawing for DialogueState {}
 impl ScaledDrawing for WorldState {}
 impl ScaledDrawing for HomePageState {}
+impl ScaledDrawing for TileMapState {}
 
 
 
 struct MainState {
+    shaders: Shaders,
     current_state: Box<dyn GameState>,
     player: Player,
     in_dialogue: bool,
-    dialogue_box: Image,
     background: String,
     character_images: HashMap<String, Image>,
-    stats_menu: Image,
-    small_phone: Image,
-    stats_menu_small_phone_hover: Image,
-    in_phone: bool,
-    phone_background_image: Image,
-    small_phone_hover: bool,
-    phone_button_hover_images: HashMap<String, Image>,
-    hovering_button: bool,
-    hovering_button_type: Option<String>,
-    in_app: Option<String>,
     phone_quick_save: Image,
-    home_images: HomeImages,
-    phone_book_images: Vec<PhoneBookImage>,
-    phone_book_images_cache: HashMap<String, Image>,
-    phone_book_images_cache_hover: HashMap<String, Image>,
+    phone_book_images: HashMap<usize, Vec<PhoneBookImage>>,
     phone_book_hover: Option<String>,
     selected_phone_book_character: Option<String>,
-    calling_active_page: i32,
+    calling_active_page: usize,
     background_music: BackgroundMusic,
     phone_message_notifications_alerts: VecDeque<(String, i16)>,
     phone_message_notifications_first_draw: VecDeque<bool>,
-    extra_small_icons: HashMap<String, Image>,
     small_phone_notification_image: Image,
     pending_notifications: Vec<String>,
-    read_message_image_bg: Image,
-    unread_message_image_bg: Image,
-    read_message_image_bg_hover: Image,
-    unread_message_image_bg_hover: Image,
     phone_messages_state: PhoneMessagesState,
-    ui_images: UIimages,
-    ui_hovers: UIhovers,
+    phone_state_config: PhoneStateConfig,
+    top_right_ui_hover: Option<usize>,
     time: u8,
     time_click_cooldown: f32, 
     image_cache: HashMap<String, Image>,
@@ -217,64 +256,49 @@ struct MainState {
     offsets: (f32, f32),
     background_width: f32,
     background_height: f32,
-    buttons: Vec<Button>,
     progress_quest_selected: Option<String>,
     progress_quest_hover: Option<String>,
     progress_quests_selected_hover: Option<i32>,
     progress_single_quest_selected: Option<i32>,
-    calling_stats_image: Image,
     movie_playing_state: MoviePlayingState,
     dirty: bool,
+    game_settings: GameSettings,
 }
 
-struct HomeImages {
-    bank: Image,
-    date_app: Image,
-    gallery: Image,
-    messages: Image,
-    calling: Image,
-    progress: Image,
-}
 
-struct UIhovers {
-    bag_hover: bool,
-    settings_hover: bool,
-    map_hover: bool,
-    time_hover: bool,
-}
+
 
 struct BackgroundMusic {
     background_music: audio::Source,
     background_music_volume: f32,
     background_music_playing: bool,
+    music_types: HashMap<MusicType, String>,
+    active_music_type: MusicType,
+}
+
+#[derive(Hash, Eq, PartialEq, Debug, Clone)]
+pub enum MusicType {
+    Dark,
+    Energetic,
+    Excited,
+    Happy,
+    Sad,
+    None
 }
 
 struct PhoneBookImage {
     image: String,
-    hover_image: String,
     name: String,
     col_x: f32,
     row_y: f32,
     page: i32,
 }
 
-struct UIimages {
-    bag_image: Image,
-    bag_image_hover: Image,
-    settings_image: Image,
-    settings_image_hover: Image,
-    map_image: Image,
-    map_image_hover: Image,
-    morning_image: Image,
-    afternoon_image: Image,
-    evening_image: Image,
-    night_image: Image,
-    morning_image_hover: Image,
-    afternoon_image_hover: Image,
-    evening_image_hover: Image,
-    night_image_hover: Image,
-}
 
+
+struct GameSettings {
+    pub volume: f32,
+}
 
 
 impl MainState {
@@ -283,6 +307,9 @@ impl MainState {
         let home_page_videos_count = 5;
         let mut player = player;
 
+        let game_settings = GameSettings {
+            volume: 0.0,
+        };
 
         // add fonts
         ctx.gfx.add_font("MeowScript", FontData::from_path(ctx, "/fonts/MeowScript-Regular.ttf")?);
@@ -297,49 +324,23 @@ impl MainState {
         ctx.gfx.add_font("EmojiFont", emoji_font);
 
         let mut image_cache = HashMap::new();
-        check_image_cache(&mut image_cache, ctx, "/locations/world/city/default.webp")?;
 
+        
         check_image_cache(&mut image_cache, ctx, HOME_PAGE_BUTTON_IMAGE_PATH)?;
         check_image_cache(&mut image_cache, ctx, HOME_PAGE_IMAGE_PATH)?;
 
 
-        // get gateway images in /locations/world/city/gateways
-        // let gateway_images = ctx.fs.read_dir("/locations/world/city/gateways")?;
-        // for image in gateway_images {
-        //     if let Some(file_name) = image.file_name() {
-        //         let file_name = file_name.to_string_lossy();
-        //         if file_name.ends_with(".webp") && !skip_gateways{
-        //             check_image_cache(&mut image_cache, ctx, &format!("/locations/world/city/gateways/{}", file_name))?;
-        //             println!("loaded gateway images, {:?}", file_name);
-
-        //     }
-        //     }
-        // }
-       
-        // let night_gateway_images = ctx.fs.read_dir("/locations/world/city/night_gateways")?;
-        // for image in night_gateway_images {
-        //     if let Some(file_name) = image.file_name() {
-        //         let file_name = file_name.to_string_lossy();
-        //         if file_name.ends_with(".webp") && !skip_gateways {
-        //             check_image_cache(&mut image_cache, ctx, &format!("/locations/world/city/night_gateways/{}", file_name))?;
-        //     }
-        //     }
-        // }
+        check_image_cache(&mut image_cache, ctx, "/tiles/grass.png")?;
 
 
 
-        // Load stats menu overlay
-        let stats_menu = Image::from_path(ctx, format!("/phone_ui/ui.png"))?;
-        let stats_menu_small_phone_hover = Image::from_path(ctx, format!("/phone_ui/{}/small_phone_hover.png", player.phone_background.to_lowercase()))?;
-        let small_phone = Image::from_path(ctx, format!("/phone_ui/{}/small_phone.png", player.phone_background.to_lowercase()))?;
-        let phone_background_image = Image::from_path(ctx, format!("/phone_ui/backgrounds/{}.png", player.phone_background.to_lowercase()))?;
+
+
+
         
-        let mut phone_button_hover_images = HashMap::new();
         let phone = phone::get_phone();
-        for (button_type, button) in &phone.phone_buttons {
-            let hover_path = format!("/phone_ui/home_icons/{}_hover.png", button_type);
-            phone_button_hover_images.insert(button_type.clone(), Image::from_path(ctx, hover_path)?);
-        }
+
+        
 
 
         let in_dialogue = player.in_dialogue;
@@ -348,13 +349,17 @@ impl MainState {
         let location = get_location(&player);
 
 
-            let bg_path = if player.time < 3 || player.day_background_overrides.contains(&player.building.to_string()) { format!("/locations/{}/{}/default.webp",
-                &player.building.to_lowercase(),
-                location.name.to_lowercase()) } else {
-                    format!("/locations/{}/{}/night.webp",
-                &player.building.to_lowercase(),
-                location.name.to_lowercase())
-                };
+        // let bg_path: String = if player.time < 3 || player.day_background_overrides.contains(&player.building.to_string()) { format!("/locations/{}/{}/default.webp",
+        //     &player.building.to_lowercase(),
+        //     location.name.to_lowercase()) } else {
+        //         format!("/locations/{}/{}/night.webp",
+        //     &player.building.to_lowercase(),
+        //     location.name.to_lowercase())
+        //     };
+            let bg_path: String = "/locations/school/sophia_classroom/default.webp".to_string();
+
+            
+
             let background = Image::from_path(ctx, &bg_path)?;
     
 
@@ -382,125 +387,95 @@ impl MainState {
 
 
 
-        let dialogue_box = Image::from_path(ctx, "/dialogue_box.png")?;
         // save game
         let phone_quick_save: Image = Image::from_path(ctx, format!("/phone_ui/quick_save.png"))?;
         // calling
-        let phone_calling_home: Image = Image::from_path(ctx, format!("/phone_ui/calling/home.png"))?;
         let mut page = 0;
-        let mut phone_book_images = Vec::new();
-        
-        let mut phone_book_images_cache = HashMap::new();
-        let mut phone_book_images_cache_hover = HashMap::new();
-        for (i, (name, character)) in player.character_stats.characters.iter()
-        .filter(|(_, character)| character.phone_number)
-        .enumerate() {            
-            let image_path = format!("/phone_ui/calling/icons/{}.webp", name.to_lowercase());
-            let image = Image::from_path(ctx, image_path.clone())?;
-            phone_book_images_cache.insert(name.clone(), image);
-            
 
-            let hover_image_path = format!("/phone_ui/calling/icons/{}_hover.webp", name.to_lowercase());
-            let hover_image = Image::from_path(ctx, hover_image_path.clone())?;
-            phone_book_images_cache_hover.insert(name.clone(), hover_image);
-            // Calculate row and column within the current page
-            let row = (i % 6) / 2;
-            let col = (i % 6) % 2;
-            
-            // Calculate page number
-            page = i / 6;
-            
-            let col_x = col as f32;
-            let row_y = row as f32;
-                        
-            phone_book_images.push(PhoneBookImage {
-                image: image_path,
-                hover_image: hover_image_path,
-                name: name.clone(),
-                col_x,
-                row_y,
-                page: page as i32,
-            });
+        let mut phone_book_images: HashMap<usize, Vec<PhoneBookImage>> = HashMap::new();
+        
+        
+        let total_phone_book = PHONEBOOK_IMAGES_PER_ROW * 3; // images per page
+
+            for (i, (name, _character)) in player.character_stats.characters.iter()
+            .filter(|(_, character)| character.phone_number)
+            .enumerate() {            
+                let image_path = format!("/phone_ui/calling/icons/{}.png", name.to_lowercase());
+
+                // Calculate row and column within the current page
+                let row = (i % total_phone_book) / PHONEBOOK_IMAGES_PER_ROW;
+                let col = (i % total_phone_book) % PHONEBOOK_IMAGES_PER_ROW;
+
+                // Calculate page number
+                page = i / total_phone_book;
+                
+                let col_x = col as f32;
+                let row_y = row as f32;
+                            
+                let page_numbers = phone_book_images.get_mut(&page);
+                if let Some(existing_page) = page_numbers {
+                    existing_page.push(PhoneBookImage {
+                        image: image_path,
+                        name: name.clone(),
+                        col_x,
+                        row_y,
+                        page: page as i32,
+                    });
+                } else {
+                    phone_book_images.insert(page, vec![PhoneBookImage {
+                        image: image_path.clone(),
+                        name: name.clone(),
+                        col_x,
+                        row_y,
+                        page: page as i32,
+                    }]);
+
+                }
         }
     
-        // bank app
-        let phone_bank: Image = Image::from_path(ctx, format!("/phone_ui/bank/home.png"))?;
-        // dating app
-        let phone_dating_home: Image = Image::from_path(ctx, format!("/phone_ui/date_app/home.png"))?;
-        let phone_dating_buy: Image = Image::from_path(ctx, format!("/phone_ui/date_app/buy.png"))?;
-        // gallery app
-        let phone_gallery_home: Image = Image::from_path(ctx, format!("/phone_ui/gallery/home.png"))?;
-        let phone_messages_home: Image = Image::from_path(ctx, format!("/phone_ui/messages/home.png"))?;
-        let phone_progress_home: Image = Image::from_path(ctx, format!("/phone_ui/progress/home.png"))?;
-
-        let home_images = HomeImages {
-            bank: phone_bank,
-            date_app: phone_dating_home,
-            gallery: phone_gallery_home,
-            messages: phone_messages_home,
-            calling: phone_calling_home,
-            progress: phone_progress_home,
-        };
 
         // load small_phone_notification_image
         let small_phone_notification_image = Image::from_path(ctx, "/phone_ui/small_phone_notification.png")?;
 
         // extra small icons
-        let mut extra_small_icons = HashMap::new();
-        let extra_small_icons_path = "/phone_ui/small_icons";
-        // Load all extra small icon images from the directory
-        let entries = ctx.fs.read_dir(extra_small_icons_path)?;
-        for entry in entries {
-            if let Some(name) = entry.file_stem() {
-                if let Some(name_str) = name.to_str() {
-                    if name_str != ".DS_Store" {
-                        let image = Image::from_path(ctx, format!("{}/{}.webp", extra_small_icons_path, name_str))?;
-                        extra_small_icons.insert(name_str.to_lowercase(), image);
-                    }
-                }
-            }
-        }
-
-        let calling_stats_image = Image::from_path(ctx, "/phone_ui/calling/stats.png")?;
+        // let mut extra_small_icons = HashMap::new();
+        // let extra_small_icons_path = "/phone_ui/small_icons";
+        // // Load all extra small icon images from the directory
+        // let entries = ctx.fs.read_dir(extra_small_icons_path)?;
+        // for entry in entries {
+        //     if let Some(name) = entry.file_stem() {
+        //         if let Some(name_str) = name.to_str() {
+        //             if name_str != ".DS_Store" {
+        //                 let image = Image::from_path(ctx, format!("{}/{}.webp", extra_small_icons_path, name_str))?;
+        //                 extra_small_icons.insert(name_str.to_lowercase(), image);
+        //             }
+        //         }
+        //     }
+        // }
 
 
-        // load read and unread message background images
-        let read_message_image_bg = Image::from_path(ctx, "/phone_ui/messages/read_message.png")?;
-        let unread_message_image_bg = Image::from_path(ctx, "/phone_ui/messages/unread_message.png")?;
-        let read_message_image_bg_hover = Image::from_path(ctx, "/phone_ui/messages/read_message_hover.png")?;
-        let unread_message_image_bg_hover = Image::from_path(ctx, "/phone_ui/messages/unread_message_hover.png")?;
 
+        let mut music_types: HashMap<MusicType, String> = HashMap::new();
+        music_types.insert(MusicType::Happy, "/sounds/music/happy-Blue-Ribbons-TrackTribe.mp3".to_string());
+        music_types.insert(MusicType::Energetic, "/sounds/music/energetic_Blue_Danube_by_Strauss_Strauss.mp3".to_string());
+        music_types.insert(MusicType::Excited, "/sounds/music/excited_Messiah_by_Handel.mp3".to_string());
+        music_types.insert(MusicType::Sad, "/sounds/music/sad_Fur_Elise_by_Beethoven_Beethoven.mp3".to_string());
+        music_types.insert(MusicType::Dark, "/sounds/music/dark_Moonlight_Sonata_by_Beethoven.mp3".to_string());
 
         // music
-        let mut background_music = audio::Source::new(ctx, "/sounds/background.mp3")?;
+        let mut background_music = audio::Source::new(ctx, music_types.get(&MusicType::Happy).unwrap().clone())?;
         background_music.set_repeat(true);  // Set music to loop
         background_music.play(ctx)?;  // Play music
-        background_music.set_volume(0.5);
+        background_music.set_volume(game_settings.volume);
         
         let time = player.time;
 
       //  let gateway_hover_images = get_gateway_hover_images(&mut image_cache, ctx, &player.building, &location, if player.day_background_overrides.contains(&player.building.to_string()) { &0 } else { &time })?;
 
 
-        if player.building == "world" {
-            player.zoom = 2.0;
-        } else {
-            player.zoom = 1.0;
-        }
-
         let offsets = if player.building == "world" {(0.0, 0.0)} else {(0.0, 0.0)};
-        let buttons = vec![
-            Button {
-                text: "Back".to_string(),
-                rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
-                action: ButtonAction::Back,
-            },
-            Button {
-                text: "Save".to_string(),
-                rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
-                action: ButtonAction::Save,
-            },
-        ];
+
+        
 
         println!("player exit lock initial: {}", player.exit_lock);
 
@@ -551,9 +526,46 @@ impl MainState {
             double_loop_movie: false,
             fading_into_movie: None,
             fading_alpha: 0.0,
+            movie_display_type: MovieDisplayType::Right,
         };
 
+
+
+        let phone_state_config = get_phone_config();
+
+        let glow_shader = graphics::ShaderBuilder::new()
+            .fragment_code(include_str!("shaders/hover_glow.wgsl"))
+            .build(&ctx.gfx)?;
+
+        let blur_shader = graphics::ShaderBuilder::new()
+            .fragment_code(include_str!("shaders/blur.wgsl"))
+            .build(&ctx.gfx)?;
+
+
+
+        let win = ctx.gfx.window().inner_size();
+        let blur_uniforms = BlurUniforms {
+            blur_direction_x: 1.0,
+            blur_direction_y: 0.0,
+            resolution_x: win.width as f32,
+            resolution_y: win.height as f32,
+            blur_amount: 2.0,
+        };
+
+        let params = graphics::ShaderParamsBuilder::new(&blur_uniforms).build(ctx);
+
+        let blur_uniforms_second = BlurUniforms {
+            blur_direction_x: 0.0,
+            blur_direction_y: 1.0,
+            resolution_x: win.width as f32,
+            resolution_y: win.height as f32,
+            blur_amount: 2.0,
+        };
+        let shader_params_second_pass = graphics::ShaderParamsBuilder::new(&blur_uniforms_second).build(ctx);
+
         Ok(MainState {
+            shaders: Shaders {glow_shader, blur_shader, shader_params: params, shader_params_second_pass},
+
             current_state: Box::new(HomePageState::new(ctx, player.dev_mode)?),
             // current_state: if player.in_dialogue {
             //     Box::new(DialogueState::new(ctx, player.clone(), dialogue_box.clone())?)
@@ -561,25 +573,11 @@ impl MainState {
             //     Box::new(WorldState::new(ctx, player.clone(), gateway_hover_images, offsets, background_width, background_height)?)
             //  },
             player,
-            dialogue_box,
             in_dialogue,
             background: bg_path,
             character_images,
-            stats_menu,
-            small_phone,
-            in_phone: false,
-            small_phone_hover: false,
-            stats_menu_small_phone_hover,
-            phone_background_image,
-            phone_button_hover_images,
-            hovering_button: false,
-            hovering_button_type: None,
-            in_app: None,
             phone_quick_save,
-            home_images,
             phone_book_images,
-            phone_book_images_cache,
-            phone_book_images_cache_hover,
             selected_phone_book_character: None,
             phone_book_hover: None,
             calling_active_page: 0,
@@ -587,18 +585,16 @@ impl MainState {
             background_music,
             background_music_volume: 0.0,
             background_music_playing: true,
+            music_types,
+            active_music_type: MusicType::Happy,
             },
             phone_message_notifications_alerts: VecDeque::new(),
             phone_message_notifications_first_draw: VecDeque::new(),
-            extra_small_icons,
             small_phone_notification_image,
             pending_notifications: Vec::new(),
-            read_message_image_bg,
-            unread_message_image_bg,
-            read_message_image_bg_hover,
-            unread_message_image_bg_hover,
             phone_messages_state: PhoneMessagesState {
                 hovering_read_unread_message: None,
+                messages_locations: Vec::new(),
                 messages_y_offset: 0.0,
                 entered_messages_by_sender: None,
                 entered_messages_by_sender_name: None,
@@ -607,28 +603,8 @@ impl MainState {
                 optional_responses_detect: None,
                 optional_response_hover: None,
             },
-            ui_images: UIimages {
-                bag_image: Image::from_path(ctx, "/phone_ui/topright/bag.png")?,
-                bag_image_hover: Image::from_path(ctx, "/phone_ui/topright/bag_hover.png")?,
-                settings_image: Image::from_path(ctx, "/phone_ui/topright/settings.png")?,
-                settings_image_hover: Image::from_path(ctx, "/phone_ui/topright/settings_hover.png")?,
-                map_image: Image::from_path(ctx, "/phone_ui/topright/map.png")?,
-                map_image_hover: Image::from_path(ctx, "/phone_ui/topright/map_hover.png")?,
-                morning_image: Image::from_path(ctx, "/phone_ui/topright/morning.png")?,
-                morning_image_hover: Image::from_path(ctx, "/phone_ui/topright/morning_hover.png")?,
-                afternoon_image: Image::from_path(ctx, "/phone_ui/topright/afternoon.png")?,
-                afternoon_image_hover: Image::from_path(ctx, "/phone_ui/topright/afternoon_hover.png")?,
-                evening_image: Image::from_path(ctx, "/phone_ui/topright/evening.png")?,
-                evening_image_hover: Image::from_path(ctx, "/phone_ui/topright/evening_hover.png")?,
-                night_image: Image::from_path(ctx, "/phone_ui/topright/night.png")?,
-                night_image_hover: Image::from_path(ctx, "/phone_ui/topright/night_hover.png")?,
-            },
-            ui_hovers: UIhovers {
-                bag_hover: false,
-                settings_hover: false,
-                map_hover: false,
-                time_hover: false,
-            },
+            phone_state_config,
+            top_right_ui_hover: None,
             time,
             time_click_cooldown: 0.0,
             image_cache,
@@ -639,12 +615,10 @@ impl MainState {
             offsets,
             background_width,
             background_height,
-            buttons,
             progress_quest_selected: None,
             progress_quest_hover: None,
             progress_quests_selected_hover: None,
             progress_single_quest_selected: None,
-            calling_stats_image,
             movie_playing_state: MoviePlayingState {
                 movie_playback_speed: 1.0,
                 playing_movie: true,
@@ -654,15 +628,18 @@ impl MainState {
                 cached_movies: Vec::new(),
             },
             dirty: true,
+            game_settings,
+
         })
     
   
         
     }
 
-    fn transition_state(&mut self, ctx: &mut Context, mut state_type: GameStateType, update_player: bool) -> GameResult {
+    fn transition_state(&mut self, ctx: &mut Context, mut state_type: GameStateType) -> GameResult {
         // Get updated player state
-
+        let was_in_homepage = self.current_state.as_any().downcast_ref::<HomePageState>().is_some();
+        
         self.movie_playing_state.current_movie = None;
         self.movie_playing_state.playing_movie = false;
         self.movie_playing_state.movies.clear();
@@ -679,31 +656,28 @@ impl MainState {
             }
         }
         
-        let mut previous_state_player = if update_player { self.current_state.get_player() } else { self.player.clone() };
-       // location changes are handled in the world state or dialogue state
 
-       if previous_state_player.character_stats.characters.iter()
+        // location changes are handled in the world state or dialogue state
+        if self.player.building == "world" { state_type = GameStateType::TileMapState; }
+
+
+       if self.player.character_stats.characters.iter()
        .filter(|(name, character)| 
            character.phone_number && 
-           !self.phone_book_images.iter().any(|pbi| pbi.name.to_lowercase() == name.to_lowercase())
+           !self.phone_book_images.values().flatten().any(|pbi| pbi.name.to_lowercase() == name.to_lowercase())
        )
        .count() > 0 {
-        check_phone_book_images(&mut self.phone_book_images, &previous_state_player.character_stats, ctx, &mut self.phone_book_images_cache, &mut self.phone_book_images_cache_hover);
+        check_phone_book_images(&mut self.phone_book_images, &self.player.character_stats, ctx);
        }
 
-       previous_state_player.phone_state = self.player.phone_state.clone();
+       self.player.phone_state = self.player.phone_state.clone();
 
-        self.player = previous_state_player;
 
         self.player.time = self.time;
 
         let location = get_location(&self.player);
 
-        if self.player.building == "world" {
-            self.player.zoom = 2.0;
-        } else {
-            self.player.zoom = 1.0;
-        }
+
 
         let mut new_background_width = self.background_width;
         let mut new_background_height = self.background_height;
@@ -779,9 +753,10 @@ impl MainState {
 
         // Create new state
         self.current_state = match state_type {
-            GameStateType::Dialogue => Box::new(DialogueState::new(ctx, self.player.clone(), self.dialogue_box.clone())?),
-            GameStateType::World => Box::new(WorldState::new(ctx, self.player.clone(), gateway_hover_images, (0.0, 0.0), new_background_width,new_background_height)?),
+            GameStateType::Dialogue => Box::new(DialogueState::new(ctx, &mut self.player)?),
+            GameStateType::World => Box::new(WorldState::new(ctx, &mut self.player, gateway_hover_images, (0.0, 0.0), new_background_width,new_background_height)?),
             GameStateType::HomePageState => Box::new(HomePageState::new(ctx, self.player.dev_mode)?),
+            GameStateType::TileMapState => Box::new(TileMapState::new(ctx, &self.player)?),
         };
         
         self.simulating_new_location = true;
@@ -804,7 +779,7 @@ impl MainState {
         let (viewport_width, viewport_height, offset_x, offset_y) = 
             self.current_state.get_scaled_dimensions(window_width, window_height);
         
-            canvas.set_scissor_rect(graphics::Rect::new(
+            let _ = canvas.set_scissor_rect(graphics::Rect::new(
                 offset_x,
                 offset_y,
                 viewport_width,
@@ -824,53 +799,69 @@ impl MainState {
         if self.player.building != "world" {
             self.offsets = (0.0, 0.0);
         }
+
+
+
         // Draw background
-        canvas.draw(*background_image.as_ref().unwrap(), DrawParam::default()
-            .scale([viewport_width * &self.player.zoom / background_width, viewport_height * &self.player.zoom / background_height])
-            .dest([offset_x + self.offsets.0 * scale_x, offset_y + self.offsets.1 * scale_y])
-            .color(if self.in_dialogue {
-                graphics::Color::new(0.7, 0.7, 0.7, 1.0)
-            } else {
-                graphics::Color::new(1.0, 1.0, 1.0, 1.0)
-            }));
-
-
-
-
         // If in dialogue, create blur effect using multiple semi-transparent overlays
-        if self.in_dialogue {
-            let blur_steps = 3;
-            let blur_amount = 2.0;
-            
-            for i in 0..blur_steps {
-                let offset = i as f32 * blur_amount;
-                
-                // Draw offset copies with reduced alpha
-                for &(dx, dy) in &[(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-                    canvas.draw(*background_image.as_ref().unwrap(), DrawParam::default()
-                        .scale([viewport_width * &self.player.zoom / background_width, viewport_height * &self.player.zoom / background_height])
-                        .dest([
-                            offset_x + self.offsets.0 * scale_x + dx * offset,
-                            offset_y + self.offsets.1 * scale_y + dy * offset
-                        ])
-                        .color(graphics::Color::new(0.7, 0.7, 0.7, 0.1)));
-                }
-            }
+        if !self.current_state.as_any().downcast_ref::<WorldState>().is_some() {
+            draw_image_with_blur(
+                ctx,
+                canvas,
+                &self.shaders.blur_shader,
+                &self.shaders.shader_params,
+                &self.shaders.shader_params_second_pass,
+                background_image.as_ref().unwrap(),
+                viewport_width / background_width,
+                viewport_height / background_height,
+                offset_x + self.offsets.0 * scale_x,
+                offset_y + self.offsets.1 * scale_y,
+            )?;
+
+            // let passes = [
+            //     (4, 1.5, 0.08), // 4 samples at a small offset with low alpha
+            //     (4, 3.5, 0.05), // 4 samples at a medium offset with lower alpha
+            // ];
+
+            // for &(steps, amount, alpha) in &passes {
+            //     for i in 1..=steps {
+            //         let offset = (i as f32 / steps as f32) * amount;
+            //         // Draw in 4 diagonal directions for a smoother circular pattern
+            //         for &(dx, dy) in &[(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            //             canvas.draw(*background_image.as_ref().unwrap(), DrawParam::default()
+            //                 .scale([viewport_width / background_width, viewport_height / background_height])
+            //                 .dest([
+            //                     offset_x + self.offsets.0 * scale_x + dx * offset,
+            //                     offset_y + self.offsets.1 * scale_y + dy * offset
+            //                 ])
+            //                 .color(graphics::Color::new(0.7, 0.7, 0.7, alpha)));
+            //         }
+            //     }
+            // }
         
-        // Add final darkening overlay
-        let blur_rect = graphics::Mesh::new_rectangle(
-            ctx,
-            graphics::DrawMode::fill(),
-            graphics::Rect::new(
-                offset_x,
-                offset_y,
-                viewport_width,
-                viewport_height
-            ),
-            graphics::Color::new(0.0, 0.0, 0.0, 0.2)
-        )?;
-        canvas.draw(&blur_rect, DrawParam::default());
-    }
+            // // Add final darkening overlay
+            // let blur_rect = graphics::Mesh::new_rectangle(
+            //     ctx,
+            //     graphics::DrawMode::fill(),
+            //     graphics::Rect::new(
+            //         offset_x,
+            //         offset_y,
+            //         viewport_width,
+            //         viewport_height
+            //     ),
+            //     graphics::Color::new(0.0, 0.0, 0.0, 0.2)
+            // )?;
+            // canvas.draw(&blur_rect, DrawParam::default());
+        } else {
+            canvas.draw(*background_image.as_ref().unwrap(), DrawParam::default()
+                .scale([viewport_width / background_width, viewport_height / background_height])
+                .dest([offset_x + self.offsets.0 * scale_x, offset_y + self.offsets.1 * scale_y])
+                .color(if self.in_dialogue {
+                    graphics::Color::new(0.7, 0.7, 0.7, 1.0)
+                } else {
+                    graphics::Color::new(1.0, 1.0, 1.0, 1.0)
+                }));
+        }
 
 
     if let Some(world_state) = self.current_state.as_any().downcast_ref::<WorldState>() {
@@ -917,6 +908,1117 @@ impl MainState {
         }
     }
 
+        Ok(())
+    }
+
+    fn draw_top_left_stats(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
+    let window_size = ctx.gfx.window().inner_size();
+    let window_width = window_size.width as f32;
+    let window_height = window_size.height as f32;
+
+    let (viewport_width, viewport_height, offset_x, offset_y) = 
+        self.current_state.get_scaled_dimensions(window_width, window_height);
+    
+    // Calculate scaling factors
+    let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
+    let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
+
+    let dollar_image = check_image_cache(&mut self.image_cache, ctx, XES_MONEY_IMAGE_PATH_SMALL);
+    let dollar_image_x = offset_x + viewport_width * 0.007;
+    let dollar_image_y = offset_y + viewport_height * 0.02;
+    let dollar_image_height = dollar_image.as_ref().unwrap().height() as f32;
+    let dollar_image_width = dollar_image.as_ref().unwrap().width() as f32;
+
+    let dollar_text_start_x = dollar_image_x * 1.5 + dollar_image_width * scale_x;
+
+    let rect_x = dollar_image_x  - dollar_image_width * scale_y * 0.1;
+    let rect_width = viewport_width * 0.12;
+
+
+    let rect_height = dollar_image.as_ref().unwrap().height() as f32 * scale_y * 1.2;
+    let dollar_rect = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+        graphics::Rect::new(
+            rect_x,
+            dollar_image_y - dollar_image_height * scale_y * 0.1, // Position just below the image
+            rect_width,
+            rect_height,
+        ),
+        15.0, // rounded corner radius
+        graphics::Color::new(0.82, 0.84, 0.81, 0.8),
+    )?;
+    canvas.draw(&dollar_rect, DrawParam::default());
+
+    let elixer_rect = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+        graphics::Rect::new(
+            rect_x,
+            dollar_image_y - dollar_image_height * scale_y * 0.1 + rect_height * 1.1, // Position just below the image
+            rect_width,
+            rect_height,
+        ),
+        15.0, // rounded corner radius
+        graphics::Color::new(0.83, 0.16, 0.8, 0.8),
+    )?;
+    canvas.draw(&elixer_rect, DrawParam::default());
+
+
+
+    let dollar_rect_stroke = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(4.0)),
+        graphics::Rect::new(
+            rect_x,
+            dollar_image_y - dollar_image_height * scale_y * 0.1,
+            rect_width,
+            rect_height,
+        ),
+        15.0, // rounded corner radius
+        graphics::Color::new(0.47, 0.61, 0.58, 1.0), // Darker green for border
+    )?;
+    canvas.draw(&dollar_rect_stroke, DrawParam::default());
+
+    let elixer_rect_stroke = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(4.0)),
+        graphics::Rect::new(
+            rect_x,
+            dollar_image_y - dollar_image_height * scale_y * 0.1 + rect_height * 1.1,
+            rect_width,
+            rect_height,
+        ),
+        15.0, // rounded corner radius
+        graphics::Color::new(0.23, 0.09, 0.37, 1.0),
+    )?;
+    canvas.draw(&elixer_rect_stroke, DrawParam::default());
+
+
+
+
+    
+    canvas.draw(*dollar_image.as_ref().unwrap(), DrawParam::default()
+        .scale([scale_x, scale_y])
+        .dest([dollar_image_x, dollar_image_y])
+        .color([1.0, 1.0, 1.0, 1.0]));
+
+    let elixer_image = check_image_cache(&mut self.image_cache, ctx, ELIXER_IMAGE_PATH_SMALL);
+
+    let elixer_scale = dollar_image_height * scale_y / elixer_image.as_ref().unwrap().height() as f32;
+    let elixer_image_y = dollar_image_y + rect_height * 1.1;
+
+    canvas.draw(*elixer_image.as_ref().unwrap(), DrawParam::default()
+        .scale([elixer_scale, elixer_scale])
+        .dest([dollar_image_x + dollar_image_width * 0.5 * scale_x - elixer_image.as_ref().unwrap().width() as f32 * 0.5 * elixer_scale, elixer_image_y])
+        .color([1.0, 1.0, 1.0, 1.0]));
+    
+    
+    
+    let money = "$".to_owned() + &format_number(self.player.player_stats.money) ;
+    let money_stats_text = graphics::Text::new(graphics::TextFragment::new(&money).scale(90.0 * &scale_x).font("HostGroteskBoldLight")); // scale text size
+    canvas.draw(&money_stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([dollar_text_start_x, dollar_image_y]));
+
+    let elixer = "€".to_owned() + &format_number(self.player.player_stats.elixer) ;
+    let elixer_stats_text = graphics::Text::new(graphics::TextFragment::new(&elixer).scale(90.0 * &scale_x).font("HostGroteskBoldLight")); // scale text size
+    canvas.draw(&elixer_stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([dollar_text_start_x, elixer_image_y]));
+
+    Ok(())
+    }
+
+
+    fn draw_messages_app(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, phone_scale: f32, phone_x: f32, phone_top_y: f32, phone_width: f32, phone_screen_height: f32) -> GameResult {
+
+                // load messages images
+                if self.phone_messages_state.messages_images.is_none() {
+                    let mut images = HashMap::new();
+                    
+                    // Helper function to load image if not already loaded
+                    let mut load_image_if_needed = |sender: &str, image_path: &str| -> GameResult<()> {
+                        let full_path = format!("{}/{}", sender, image_path);
+                        if !images.contains_key(&full_path) {
+                            let image = Image::from_path(ctx, format!("/messages_images/{}", full_path))?;
+                            images.insert(full_path, image);
+                        }
+                        Ok(())
+                    };
+                    
+                    // Load images from all messages
+                    for (_, messages_by_sender) in &self.player.phone_state.messages.messages {
+                        // Check received messages
+                        for message in &messages_by_sender.messages {
+                            if let Some(image_path) = &message.image {
+                                load_image_if_needed(&message.sender.to_lowercase(), image_path)?;
+                            }
+                        }
+                        
+                    }
+                    
+                    self.phone_messages_state.messages_images = Some(images);
+
+                }
+
+
+
+
+
+                if self.phone_messages_state.entered_messages_by_sender.is_none() {
+
+                    // Start masked drawing
+                    let _ = canvas.set_scissor_rect(graphics::Rect::new(
+                        0.0,
+                        phone_top_y,  // Top boundary
+                        phone_x + phone_width,
+                        phone_top_y + phone_screen_height  // Height (adjusted for top and bottom margins)
+                    ));
+                    
+                
+
+                    let mut visible_message_locations: Vec<(f32, f32, f32, f32, usize)> = Vec::new();
+
+                    // Display messages
+                    for (i, (name, message)) in self.player.phone_state.messages.messages.iter().enumerate() {
+                        // Calculate vertical offset for each message (adjust 150.0 to change spacing)
+                            
+                        let last_message = message.messages.last().unwrap();
+
+                        let message_height = 0.17 * phone_screen_height;
+
+                        let message_x = phone_x + 0.1 * phone_width;
+
+                        let y_offset = (message_height) * i as f32 + self.phone_messages_state.messages_y_offset;
+
+                        if y_offset + message_height < 0.0 {
+                            continue; // Skip drawing messages above the visible area
+                        }
+                        if y_offset - message_height > phone_screen_height {
+                            break; // Stop drawing further messages if we've exceeded the visible area
+                        }
+
+                        let message_y = phone_top_y + y_offset;
+
+
+                        if let Some(hover) = self.phone_messages_state.hovering_read_unread_message {
+                            if i == hover {
+                                let highlight_rect = graphics::Mesh::new_rounded_rectangle(
+                                    ctx,
+                                    graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+                                    graphics::Rect::new(
+                                        message_x - phone_width * 0.05,
+                                        message_y,
+                                        phone_width * 0.9,
+                                        message_height,
+                                    ),
+                                    0.0, // rounded corner radius
+                                    graphics::Color::new(0.8, 0.8, 0.8, 1.0),
+                                )?;
+                                canvas.draw(&highlight_rect, DrawParam::default());
+                            }
+                        }
+                        visible_message_locations.push((message_x - phone_width * 0.05, message_x + phone_width * 0.9, message_y, message_y + message_height, i));
+
+
+                        let points = [
+                            [message_x + phone_width * 0.1, message_y],
+                            [message_x + phone_width * 0.85, message_y],
+                        ];
+                        let line = graphics::Mesh::new_line(&ctx.gfx, &points, 1.0, graphics::Color::new(0.8, 0.8, 0.8, 0.8))?;
+                        canvas.draw(&line, DrawParam::default());
+
+                        canvas.set_premultiplied_text(false);
+
+                            // Load and draw the message icon
+                        let small_icon_path = format!("/phone_ui/small_icons/{}.webp", name.to_lowercase());
+                        // Load and draw the notification icon
+                        let icon = check_image_cache(&mut self.image_cache, ctx, &small_icon_path);
+                        let icon_height = icon.as_ref().unwrap().height() as f32;
+                        let padding_y = 0.05 * message_height;
+                        let icon_scale = (message_height - 2.0 * padding_y) / icon_height;
+
+                        let icon_width = icon.as_ref().unwrap().width() as f32 * icon_scale;
+
+                        canvas.draw(*icon.as_ref().unwrap(), DrawParam::default()
+                            .dest([message_x + 0.1 * icon_width, message_y + padding_y])
+                            .scale([icon_scale, icon_scale])
+                            .color([1.0, 1.0, 1.0, 1.0]));
+
+                        if !message.read {
+                            let circle = graphics::Mesh::new_circle(
+                                ctx,
+                                graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+                                [
+                                    message_x - icon_width * 0.05,
+                                    message_y + message_height * 0.5 - 10.0 * phone_scale,
+                                ],
+                                20.0 * phone_scale,
+                                0.05,
+                                graphics::Color::new(0.5, 0.5, 1.0, 0.9),
+                            )?;
+                            canvas.draw(&circle, DrawParam::default());
+                            let circle_stroke = graphics::Mesh::new_circle(
+                                ctx,
+                                graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(1.0)),
+                                [
+                                    message_x - icon_width * 0.05,
+                                    message_y + message_height * 0.5 - 10.0 * phone_scale,
+                                ],
+                                20.0 * phone_scale,
+                                0.05,
+                                graphics::Color::new(0.0, 0.0, 0.0, 0.9),
+                            )?;
+                            canvas.draw(&circle_stroke, DrawParam::default());
+                        }
+
+                    
+                        // draw sender name in message preview
+                        let title_text = graphics::Text::new(
+                            graphics::TextFragment::new(name.to_string())
+                                .scale(70.0 * phone_scale)
+                                .font("HostGroteskBoldExtra"),
+                        );
+                        
+                        canvas.draw(
+                            &title_text,
+                            DrawParam::default()
+                                .color(graphics::Color::BLACK)
+                                .dest([message_x + icon_width * 1.2, message_y])
+                        );
+
+
+
+                        let title = replace_text_placeholders(&last_message.message, &self.player);
+
+                        // Draw message title
+                        let truncated_title = if title.len() < 22 {
+                            title.to_owned()
+                        } else {
+                            title[0..22].to_owned() + "..."
+                        };
+                        
+                        let title_text = graphics::Text::new(
+                            graphics::TextFragment::new(truncated_title)
+                                .scale(70.0 * phone_scale)
+                                .font("HostGroteskLightItalic"),
+                        );
+                        
+
+                        canvas.draw(
+                            &title_text,
+                            DrawParam::default()
+                                .color(graphics::Color::BLACK)
+                                .dest([message_x + icon_width * 1.2, message_y + 80.0 * phone_scale])
+                        );
+
+
+                    }
+
+                    self.phone_messages_state.messages_locations = visible_message_locations;
+                
+                } else {
+                // draw this message exchange
+                if let Some(messages_by_sender) = &self.phone_messages_state.entered_messages_by_sender {
+                    // Combine and sort all messages
+                    // let mut all_messages: Vec<(&Message, bool)> = Vec::new();
+                    
+                    // // Add received messages (is_sent_by_mc = false)
+                    // for message in &messages_by_sender.messages {
+                    //     all_messages.push((&message, message.mc_sent_message));
+                    // }
+
+                    // let real_message_count = all_messages.len();
+                    
+                    // if self.phone_messages_state.optional_responses.is_some()  {
+                    //     for response in self.phone_messages_state.optional_responses.as_ref().unwrap() {
+                    //         all_messages.push((&response, true));
+                    //     }
+                    // }
+                    
+
+
+                    // // Start masked drawing for scrollable area
+                    // let _ = canvas.set_scissor_rect(graphics::Rect::new(
+                    //     0.0,
+                    //     offset_y + 140.0 * scale_y,  // Top boundary
+                    //     window_width,
+                    //     viewport_height - 510.0 * scale_y  // Height (adjusted for top and bottom margins)
+                    // ));
+
+                    
+
+                    // let mut response_detects: Vec<RectDetect> = Vec::new();
+                    // let mut messagecount = 0;
+                    // let mut response_count: i8 = 0;
+
+                    // // Draw messages
+                    // let mut current_y = 400.0 + self.phone_messages_state.messages_y_offset;
+                    
+                    // for (message, is_sent_by_mc) in all_messages {
+                    //     let is_response: bool = messagecount >= real_message_count;
+                    //     let time_as_date = DateTime::from_timestamp(message.timestamp as i64, 0).unwrap();
+
+                    //     // Calculate text dimensions
+                    //     let max_text_width = 740.0; // Reduced from 500.0 to make text narrower
+                         
+                    //     // Build mixed text+emoji layout with wrapping
+                    //     let font_name = "HostGroteskBoldExtra";
+                    //     let font_scale = 40.0 * scale_x; // keep prior scaling behavior
+                    //     let emoji_target_px = 40.0 * scale_x; // match text height visually
+
+                    //     // Helper: basic emoji detection (single codepoint emojis)
+                    //     let is_emoji_char = |ch: char| -> bool {
+                    //         let c = ch as u32;
+                    //         (0x1F300..=0x1FAFF).contains(&c) // Misc Symbols & Pictographs, Supplemental Symbols & Pictographs
+                    //             || (0x1F900..=0x1F9FF).contains(&c) // Supplemental Symbols
+                    //             || (0x2600..=0x27BF).contains(&c)   // Misc symbols, dingbats
+                    //             || (0x1F1E6..=0x1F1FF).contains(&c) // Regional indicator symbols
+                    //             || c == 0xFE0F // VS16
+                    //     };
+
+                    //     // Tokenize into segments (Text or Emoji image name): accumulate text runs
+                    //     enum Seg {
+                    //         Txt(String),
+                    //         Emoji(String), // hex filename without extension
+                    //         Newline,
+                    //     }
+                    //     let mut segs: Vec<Seg> = Vec::new();
+                    //     let mut current = String::new();
+
+                    //     let message_for_display = replace_text_placeholders(&message.message, &self.player);
+                    //     println!("Rendering message: {}", message_for_display);
+
+                    //     for ch in message_for_display.chars() {
+                    //         if ch == '~' { // force line break
+                    //             if !current.is_empty() { segs.push(Seg::Txt(std::mem::take(&mut current))); }
+                    //             segs.push(Seg::Newline);
+                    //             continue;
+                    //         }
+                    //         if is_emoji_char(ch) {
+                    //             if !current.is_empty() { segs.push(Seg::Txt(std::mem::take(&mut current))); }
+                    //             let hex = format!("{:x}", ch as u32);
+                    //             segs.push(Seg::Emoji(hex));
+                    //         } else {
+                    //             current.push(ch);
+                    //         }
+                    //     }
+                    //     if !current.is_empty() { segs.push(Seg::Txt(current)); }
+
+                    //     // Layout into lines with wrapping
+                    //     struct Item {
+                    //         kind: u8, // 0=text, 1=emoji
+                    //         x_unscaled: f32,
+                    //         text: Option<graphics::Text>,
+                    //         emoji_key: Option<String>, // "/emojis/<hex>.png"
+                    //         emoji_scale: f32,
+                    //     }
+                    //     struct Line { items: Vec<Item>, height_unscaled: f32 }
+
+                    //     let mut lines: Vec<Line> = vec![Line { items: Vec::new(), height_unscaled: 0.0 }];
+                    //     let mut cursor_x_unscaled = 0.0f32;
+
+                    //     // Split text segments into word-like chunks preserving whitespace so wrapping is nice
+                    //     // let split_words = |s: &str| -> Vec<String> {
+                    //     //     let mut out = Vec::new();
+                    //     //     let mut buf = String::new();
+                    //     //     let mut chars = s.chars().peekable();
+                    //     //     let checks = ['.', '!', '?', ','];
+                    //     //     while let Some(ch) = chars.next() {
+                    //     //         buf.push(ch);
+                                
+                    //     //         // If we have a period, check if next char is whitespace
+                    //     //         if checks.contains(&ch) && chars.peek().map_or(false, |next| next.is_whitespace()) {
+                    //     //             // Include the whitespace with the period
+                    //     //                 buf.push(' ');
+                                    
+                    //     //         } else if ch.is_whitespace() {
+                    //     //             // Handle regular whitespace as before
+                                    
+                    //     //             out.push(std::mem::take(&mut buf));
+                    //     //         }
+                    //     //     }
+
+                    //     //     if !buf.is_empty() { out.push(buf); }
+                    //     //     out
+                    //     // };
+                    //     let split_words = |s: &str| -> Vec<String> {
+                    //         let mut out = Vec::new();
+                    //         let mut buf = String::new();
+                    //         for ch in s.chars() {
+                    //             if ch.is_whitespace() {
+                    //                 if !buf.is_empty() {
+                    //                     out.push(std::mem::take(&mut buf));
+                    //                 }
+                    //                 // Push an empty string to represent a space, which can be handled by the caller.
+                    //             //    out.push(String::new()); 
+                    //             } else {
+                    //                 buf.push(ch);
+                    //             }
+                    //         }
+                    //         if !buf.is_empty() {
+                    //             out.push(buf);
+                    //         }
+                    //         out
+                    //     };
+
+
+
+
+                    //     for seg in segs {
+                    //         match seg {
+                    //             Seg::Newline => {
+                    //                 // finalize current line
+                    //                 if lines.last().map(|l| l.items.is_empty()).unwrap_or(true) {
+                    //                     // keep empty line with height from font
+                    //                     let t = graphics::Text::new(graphics::TextFragment::new(" ").scale(font_scale).font(font_name));
+                    //                     let dims = t.dimensions(ctx).unwrap_or(graphics::Rect::new(0.0,0.0,0.0,0.0));
+                    //                     let h_unscaled = dims.h / scale_y; // follow existing code's vertical conversion
+                    //                     lines.last_mut().unwrap().height_unscaled = lines.last().unwrap().height_unscaled.max(h_unscaled);
+                    //                 }
+                    //                 lines.push(Line { items: Vec::new(), height_unscaled: 0.0 });
+                    //                 cursor_x_unscaled = 0.0;
+                    //             }
+                    //             Seg::Txt(s) => {
+                    //                     println!("Word chunk: '{}'", s);
+
+                    //                 for token in split_words(&s) {
+                    //                     println!("Word token: '{}'", token);
+
+                    //                     let t: graphics::Text = graphics::Text::new(graphics::TextFragment::new(token.clone()).scale(font_scale).font(font_name));
+                    //                     let dims = t.dimensions(ctx).unwrap_or(graphics::Rect::new(0.0,0.0,0.0,0.0));
+                    //                     let w_unscaled = if scale_x != 0.0 { dims.w / scale_x } else { dims.w };
+                    //                     let h_unscaled = if scale_y != 0.0 { 1.2 * dims.h / scale_y } else { dims.h };
+                    //                     // wrap if needed
+                    //                     if cursor_x_unscaled + w_unscaled > max_text_width {
+                    //                         // new line
+                    //                         if lines.last().unwrap().items.is_empty() {
+                    //                             lines.last_mut().unwrap().height_unscaled = lines.last().unwrap().height_unscaled.max(h_unscaled);
+                    //                         }
+                    //                         lines.push(Line { items: Vec::new(), height_unscaled: 0.0 });
+                    //                         cursor_x_unscaled = 0.0;
+                    //                     }
+                    //                     let line = lines.last_mut().unwrap();
+                    //                     line.height_unscaled = line.height_unscaled.max(h_unscaled);
+                    //                     line.items.push(Item {
+                    //                         kind: 0,
+                    //                         x_unscaled: cursor_x_unscaled,
+                    //                         text: Some(t),
+                    //                         emoji_key: None,
+                    //                         emoji_scale: 1.0,
+                    //                     });
+                    //                     cursor_x_unscaled += w_unscaled + 7.0 / scale_x;
+                    //                 }
+                    //             }
+                    //             Seg::Emoji(hex) => {
+                    //                 let key = format!("/fonts/twemoji/assets/72x72/{}.png", hex);
+                    //                 if !self.image_cache.contains_key(&key) {
+                    //                     if let Ok(img) = Image::from_path(ctx, &key) { self.image_cache.insert(key.clone(), img); }
+                    //                 }
+                    //                 if let Some(img) = self.image_cache.get(&key) {
+                    //                     let scale = emoji_target_px / img.height() as f32;
+                    //                     let w_scaled = img.width() as f32 * scale;
+                    //                     let h_scaled = img.height() as f32 * scale;
+                    //                     let w_unscaled = if scale_x != 0.0 { w_scaled / scale_x } else { w_scaled };
+                    //                     let h_unscaled = if scale_y != 0.0 { h_scaled / scale_y } else { h_scaled };
+                    //                     // wrap if needed
+                    //                     if cursor_x_unscaled + w_unscaled > max_text_width {
+                    //                         lines.push(Line { items: Vec::new(), height_unscaled: 0.0 });
+                    //                         cursor_x_unscaled = 0.0;
+                    //                     }
+                    //                     let line = lines.last_mut().unwrap();
+                    //                     line.height_unscaled = line.height_unscaled.max(h_unscaled);
+                    //                     line.items.push(Item {
+                    //                         kind: 1,
+                    //                         x_unscaled: cursor_x_unscaled,
+                    //                         text: None,
+                    //                         emoji_key: Some(key.clone()),
+                    //                         emoji_scale: scale,
+                    //                     });
+                    //                     cursor_x_unscaled += w_unscaled;
+                    //                 } 
+
+                    //             }
+                    //         }
+                    //     }
+
+                    //     // Compute total content height (unscaled)
+                    //     let content_height_unscaled: f32 = lines.iter().map(|l| if l.height_unscaled > 0.0 { l.height_unscaled } else { (emoji_target_px/scale_y).max(1.0) }).sum();
+
+                    //     // Calculate rectangle dimensions and position
+                    //     let padding = 20.0; // Padding inside bubble (unscaled)
+                    //     let rect_width = max_text_width + padding * 2.0; // Fixed width based on max_text_width
+                    //     let rect_height = if is_response { content_height_unscaled + padding * 2.0 } else { content_height_unscaled + padding * 3.5 }; // Extra space for time if not optional response
+                        
+                    //     let rect_x: f32 = if !is_sent_by_mc {
+                    //         1750.0 + 720.0 - rect_width - 30.0 // Right align for sent messages
+                    //     } else {
+                    //         if is_response {
+                    //         1750.0 + 720.0 - rect_width - 15.0 // Right align for sent messages
+                    //         } else {
+                    //             1770.0 
+                    //         }
+                    //     };
+
+                    //     // Create and draw message bubble
+                    //     let stroke = graphics::Mesh::new_rounded_rectangle(
+                    //         ctx,
+                    //         graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(3.0)),
+                    //         graphics::Rect::new(
+                    //             offset_x + rect_x * scale_x * 0.94,
+                    //             offset_y + current_y * scale_y,
+                    //             rect_width * scale_x,
+                    //             rect_height * scale_y
+                    //         ),
+                    //         20.0, // corner radius
+                    //         graphics::Color::BLACK,
+                    //     )?;
+
+                    //     if is_response {
+                    //         response_detects.push(RectDetect {
+                    //                 x: offset_x + rect_x * scale_x * 0.94,
+                    //                 x_end: offset_x + rect_x * scale_x * 0.94 + rect_width * scale_x,
+                    //                 y: offset_y + current_y * scale_y,
+                    //                 y_end: offset_y + current_y * scale_y + rect_height * scale_y
+                    //         });
+                    //     }
+                        
+
+                    //     // Draw fill rectangle
+                    //     let fill = graphics::Mesh::new_rounded_rectangle(
+                    //         ctx,
+                    //         graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+                    //         graphics::Rect::new(
+                    //             offset_x + rect_x * scale_x * 0.94,
+                    //             offset_y + current_y * scale_y,
+                    //             rect_width * scale_x,
+                    //             rect_height * scale_y
+                    //         ),
+                    //         20.0, // corner radius
+                    //         if messagecount >= real_message_count {
+                    //             if self.phone_messages_state.optional_response_hover.is_some() && response_count == self.phone_messages_state.optional_response_hover.unwrap() {
+                    //                 graphics::Color::new(0.2, 0.8, 0.8, 1.0) // Slightly darker gray on hover
+                    //             } else {
+                    //                 graphics::Color::new(0.9, 0.9, 0.9, 1.0) // Light gray for optional responses
+                    //             }
+                    //         } else if is_sent_by_mc {
+                    //             graphics::Color::new(0.8, 0.9, 1.0, 1.0) // Light blue for sent
+                    //         } else {
+                    //             graphics::Color::new(1.0, 0.8, 0.9, 1.0) // Light pink for received
+                    //         },
+                    //     )?;
+
+                    //     // Draw both meshes
+                    //     canvas.draw(&fill, DrawParam::default());
+                    //     canvas.draw(&stroke, DrawParam::default());
+
+                    //     // Draw laid out content
+                    //     let mut y_accum_unscaled = padding; // start after top padding
+                    //     for line in &lines {
+                    //         let line_h = if line.height_unscaled > 0.0 { line.height_unscaled } else { (emoji_target_px/scale_y).max(1.0) };
+                    //         for item in &line.items {
+                    //             let dest_x = offset_x + (rect_x + padding + item.x_unscaled) * scale_x * 0.95;
+                    //             let dest_y = offset_y + (current_y + y_accum_unscaled) * scale_y;
+                    //             match item.kind {
+                    //                 0 => {
+                    //                     if let Some(t) = &item.text {
+                    //                         canvas.draw(
+                    //                             t,
+                    //                             DrawParam::default()
+                    //                                 .dest([dest_x, dest_y])
+                    //                                 .color(graphics::Color::BLACK)
+                    //                         );
+                    //                     }
+                    //                 }
+                    //                 _ => {
+                    //                     if let Some(key) = &item.emoji_key {
+                    //                         if let Some(img) = self.image_cache.get(key) {
+                    //                             canvas.draw(
+                    //                                 img,
+                    //                                 DrawParam::default()
+                    //                                     .dest([dest_x, dest_y])
+                    //                                     .scale([item.emoji_scale, item.emoji_scale])
+                    //                             );
+                    //                         }
+                    //                     }
+                    //                 }
+                    //             }
+                    //         }
+                    //         y_accum_unscaled += line_h;
+                    //     }
+
+
+                    //     if !is_response {
+                    //         // Draw time text below content
+                    //         let time_text = graphics::Text::new(
+                    //             graphics::TextFragment::new(&time_as_date.to_string())
+                    //                 .scale(40.0 * scale_x)
+                    //                 .font("HostGroteskBoldRegular")
+                    //         );
+
+                    //         canvas.draw(
+                    //             &time_text,
+                    //             DrawParam::default()
+                    //                 .dest([
+                    //                     if is_sent_by_mc {
+                    //                         offset_x + (rect_x + rect_width - padding - time_text.dimensions(ctx).unwrap().w / if scale_x!=0.0 {1.0} else {1.0}) * scale_x * 0.85
+                    //                     } else {
+                    //                         offset_x + (rect_x + padding) * scale_x * 0.95
+                    //                     },
+                    //                     offset_y + (current_y + padding + content_height_unscaled) * scale_y
+                    //                 ])
+                    //                 .color(graphics::Color::new(0.5, 0.5, 0.5, 1.0))
+                    //         );
+
+                        
+                    //         current_y += rect_height + 15.0; // Add spacing between messages
+
+
+                    //         // Draw message image if present
+                    //         if let Some(image_path) = &message.image {
+                    //             let full_path = format!("{}/{}", message.sender.to_lowercase(), image_path);
+                    //             if let Some(images) = &self.phone_messages_state.messages_images {
+                    //                 if let Some(message_image) = images.get(&full_path) {
+                    //                     let image_scale = 0.5 * scale_x; // Adjust scale as needed
+                    //                     let scaled_height = message_image.height() as f32 * image_scale;
+                                        
+                    //                     canvas.draw(
+                    //                         message_image,
+                    //                         DrawParam::default()
+                    //                             .scale([image_scale, image_scale])
+                    //                             .dest([
+                    //                                 if is_sent_by_mc {
+                    //                                     offset_x + (rect_x + rect_width - padding - message_image.width() as f32 * image_scale) * scale_x * 0.98
+                    //                                 } else {
+                    //                                     offset_x + (rect_x + padding) * scale_x * 0.92
+                    //                                 },
+                    //                                 offset_y + current_y * scale_y
+                    //                             ])
+                    //                     );
+                                        
+                    //                     current_y += scaled_height + 10.0; // Add image height plus spacing
+                    //                 }
+                    //             }
+                    //         }
+                    //     } else  {
+                    //         current_y += rect_height + 15.0; // Add spacing between messages
+                    //         response_count += 1;
+                    //     }
+
+
+
+                    //     messagecount += 1;
+                    //     if messagecount == real_message_count {
+                    //         current_y += 70.0; // Extra space after real messages
+                    //     }
+                        
+
+                    // }
+
+
+                    // if response_detects.is_empty() {
+                    //     self.phone_messages_state.optional_responses_detect = None;
+                    // } else {
+                    //     self.phone_messages_state.optional_responses_detect = Some(response_detects);
+                    // }
+
+
+
+                    // let sender_name = if let Some(entered_messages_by_sender_name) = &self.phone_messages_state.entered_messages_by_sender_name {
+                    //     entered_messages_by_sender_name
+                    // } else {
+                    //     &"?".to_string()
+                    // };
+
+
+                    // let sender_text = graphics::Text::new(
+                    //     graphics::TextFragment::new(sender_name)
+                    //         .scale(100.0 * scale_x)
+                    //         .font("MeowScript")
+                    //         .color(graphics::Color::new(1.0, 0.8, 0.9, 1.0))
+                    // );
+                        
+
+                    // let text_dims = sender_text.dimensions(ctx).unwrap();
+                    // let rect_width = 880.0 * scale_x;  // Width of the name rectangle
+                    // let rect_x = offset_x + 1670.0 * scale_x * 0.94;  // X position of rectangle
+                    
+                    // // Calculate center position for text
+                    // let text_x = rect_x + (rect_width - text_dims.w) / 2.0;
+                    // let text_y = offset_y + 220.0 * scale_y + (130.0 * scale_y - text_dims.h) / 2.0;
+
+
+                    // // Create and draw name bubble
+                    // let name_rect = graphics::Mesh::new_rounded_rectangle(
+                    //     ctx,
+                    //     graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+                    //     graphics::Rect::new(
+                    //         offset_x + 1670.0 * scale_x * 0.94,
+                    //         offset_y + 220.0 * scale_y,
+                    //         rect_width,
+                    //         130.0 * scale_y,
+                    //     ),
+                    //     10.0,
+                    //     graphics::Color::new(0.3, 0.5, 0.9, 1.0), // Blue with transparency
+                    // )?;
+                    
+                    // canvas.draw(&name_rect, DrawParam::default());
+                    // canvas.draw(
+                    //     &sender_text,
+                    //     DrawParam::default()
+                    //         .color(graphics::Color::WHITE)
+                    //         .dest([text_x, text_y])
+                    // );
+
+                    // // Reset scissor rect
+                    // let _ = canvas.set_scissor_rect(graphics::Rect::new(
+                    //     0.0,
+                    //     0.0,
+                    //     window_width,
+                    //     window_height
+                    // ));
+                    }
+
+
+
+                }
+
+    Ok(())
+    }
+
+    fn draw_calling_app(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, phone_scale: f32, phone_x: f32, y_offset: f32, phone_width: f32) -> GameResult {
+        if self.selected_phone_book_character.is_some() {
+
+            let character = self.selected_phone_book_character.clone().unwrap();
+
+            let phone_image = check_image_cache(&mut self.image_cache, ctx, format!("/phone_ui/calling/icons/{}.png", character.to_lowercase()).as_str());
+            
+            let icon_scale = (phone_width) / 512.0;
+
+
+            canvas.draw(
+                *phone_image.as_ref().unwrap(),
+                DrawParam::default()
+                    .scale([icon_scale, icon_scale])
+                    .dest([phone_x, y_offset])
+            );
+
+            let stats_width = phone_width * 0.85;
+            let stats_x = phone_x + 0.075 * phone_width;
+
+            let stats_height = phone_width * 0.225;
+            let stats_y = y_offset + icon_scale * 518.0;
+
+
+            let stats_rect = graphics::Mesh::new_rounded_rectangle(
+                ctx,
+                graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+                graphics::Rect::new(
+                    stats_x,
+                    stats_y,
+                    stats_width,
+                    stats_height
+                ),
+                25.0,
+                graphics::Color::new(0.3, 0.5, 0.9, 0.8),
+            )?;
+
+            
+            // Add stroke around the rectangle
+            let stats_rect_stroke = graphics::Mesh::new_rounded_rectangle(
+                ctx,
+                graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(2.0)),
+                graphics::Rect::new(
+                    stats_x,
+                    stats_y,
+                    stats_width,
+                    stats_height
+                ),
+                25.0,
+                graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+            )?;
+
+            canvas.draw(&stats_rect, DrawParam::default());
+            canvas.draw(&stats_rect_stroke, DrawParam::default());
+            
+            let character_stats = self.player.character_stats.characters.get(&character).unwrap();
+        
+
+
+            const STATS: [&str; 4] = ["Love", "Submissiveness", "Lust", "Energy"];
+            let stats_numbers: Vec<i32> = vec![
+                character_stats.change_stats.love,
+                character_stats.change_stats.submissiveness,
+                character_stats.change_stats.lust,
+                character_stats.change_stats.energy,
+            ];
+            const STATS_RECT_FILL_COLORS: [graphics::Color; 4] = [
+                graphics::Color::new(1.0, 0.5, 0.9, 0.4), // Pink for Love
+                graphics::Color::new(0.5, 0.8, 1.0, 0.4), // Light Blue for Submissiveness
+                graphics::Color::new(1.0, 0.7, 0.3, 0.4), // Orange for Lust
+                graphics::Color::new(0.3, 1.0, 0.5, 0.4), // Light Green for Energy
+            ];
+
+            let stat_padding_x = 0.03 * stats_width;
+            let stat_width = (stats_width - stat_padding_x * 3.0) / 2.0;
+
+
+            let stat_padding_y = 0.04 * stats_height;
+            let stat_height = (stats_height - stat_padding_y * 3.0) / 2.0;
+
+            for (i, stat) in STATS.iter().enumerate() {
+
+                let col = i % 2;
+                let row = i / 2;
+
+                let x_stat = stats_x + stat_padding_x + (stat_width + stat_padding_x) * col as f32;
+                let y_stat =  stats_y + stat_padding_y + (stat_height + stat_padding_y) * row as f32;
+
+                let image = check_image_cache(&mut self.image_cache, ctx, format!("/phone_ui/icons/{}.png", stat.to_lowercase()).as_str());
+
+
+                let stats_rect = graphics::Mesh::new_rounded_rectangle(
+                    ctx,
+                    graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+                    graphics::Rect::new(
+                        x_stat,
+                        y_stat,
+                        stat_width,
+                        stat_height
+                    ),
+                    25.0, // rounded corner radius
+                    STATS_RECT_FILL_COLORS[i], 
+                )?;
+
+                canvas.draw(&stats_rect, DrawParam::default());
+
+                let scissor_rect = graphics::Rect::new(
+                    x_stat,
+                    y_stat,
+                    stat_width * (stats_numbers[i] as f32 + 20.0) / 120.0,
+                    stat_height
+                );
+                let _ = canvas.set_scissor_rect(scissor_rect);
+
+                let mut fill_color = STATS_RECT_FILL_COLORS[i];
+                fill_color.a = 1.0;
+                let stats_rect_fill = graphics::Mesh::new_rounded_rectangle(
+                    ctx,
+                    graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+                    graphics::Rect::new(
+                        x_stat,
+                        y_stat,
+                        stat_width,
+                        stat_height
+                    ),
+                    25.0, // rounded corner radius
+                    if stats_numbers[i] <= 10 { graphics::Color::new(1.0, 0.0, 0.0, 0.9) } else if stats_numbers[i] >= 90 { graphics::Color::GREEN } else { fill_color }, 
+                )?;
+
+                canvas.draw(&stats_rect_fill, DrawParam::default());
+
+                canvas.set_default_scissor_rect();
+                
+
+                // Add stroke around the rectangle
+                let stats_rect_stroke = graphics::Mesh::new_rounded_rectangle(
+                    ctx,
+                    graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(2.0)),
+                    graphics::Rect::new(
+                        x_stat,
+                        y_stat,
+                        stat_width,
+                        stat_height
+                    ),
+                    25.0, // rounded corner radius
+                    graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+                )?;
+
+                canvas.draw(&stats_rect_stroke, DrawParam::default());
+
+                let image_scale = 0.9 * stat_height / (image.as_ref().unwrap().height() as f32);
+                let image_width = image.as_ref().unwrap().width() as f32 * image_scale;
+                canvas.draw(*image.as_ref().unwrap(), DrawParam::default()
+                    .scale([image_scale, image_scale])
+                    .dest([x_stat + stat_padding_x, y_stat + 0.05 * image_scale * (image.as_ref().unwrap().height() as f32)])
+                    .color([1.0, 1.0, 1.0, 1.0]));
+
+                let love_text = graphics::Text::new(graphics::TextFragment::new(&format!("{} %", stats_numbers[i])).scale(124.0 * phone_scale).font(STATS_FONT));
+                canvas.draw(&love_text, DrawParam::default().color(if stats_numbers[i] <= 10 { graphics::Color::RED } else if stats_numbers[i] >= 90 { graphics::Color::GREEN } else { graphics::Color::WHITE }).dest([x_stat + 2.0 * stat_padding_x + image_width, y_stat - stat_height * 0.1]));
+            }
+
+
+            let money_y = stats_y + stats_height + stat_padding_y * 2.0;
+
+            let money_stats_rect = graphics::Mesh::new_rounded_rectangle(
+                ctx,
+                graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+                graphics::Rect::new(
+                    stats_x,
+                    money_y,
+                    stats_width,
+                    stat_height
+                ),
+                10.0, // rounded corner radius
+                graphics::Color::new(0.0, 0.4, 0.0, 0.65), 
+            )?;
+            canvas.draw(&money_stats_rect, DrawParam::default());
+
+            let money_stats_rect_stroke = graphics::Mesh::new_rounded_rectangle(
+                ctx,
+                graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(2.0)),
+                graphics::Rect::new(
+                    stats_x,
+                    money_y,
+                    stats_width,
+                    stat_height
+                ),
+                10.0, // rounded corner radius
+                graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+            )?;
+
+            canvas.draw(&money_stats_rect_stroke, DrawParam::default());
+
+            let money_image = check_image_cache(&mut self.image_cache, ctx, "/phone_ui/icons/money.png");
+            let image_scale = 0.9 * stat_height / (money_image.as_ref().unwrap().height() as f32);
+            let image_width = money_image.as_ref().unwrap().width() as f32 * image_scale;
+            canvas.draw(*money_image.as_ref().unwrap(), DrawParam::default()
+                .scale([image_scale, image_scale])
+                .dest([stats_x + 2.0 * stat_padding_x, money_y + 0.05 * image_scale * (money_image.as_ref().unwrap().height() as f32)])
+                .color([1.0, 1.0, 1.0, 1.0]));
+
+
+            //    let money = graphics::Text::new(graphics::TextFragment::new(&format!("${}", stats_numbers[i])).scale(124.0 * phone_scale).font(STATS_FONT));
+            let money_text = graphics::TextFragment::new(&format!("Not Working")).scale(104.0 * phone_scale).font(STATS_FONT);
+            let money: graphics::Text = graphics::Text::new(money_text);
+            let money_width = money.dimensions(ctx).map_or(0.0, |rect| rect.w);
+
+            canvas.draw(&money, DrawParam::default().color(graphics::Color::RED).dest([stats_x + 0.5 * stats_width - 0.5 * money_width, money_y - stat_height * 0.1]));
+            // if character_stats.working.is_some() {
+            //     let working_text = graphics::Text::new(graphics::TextFragment::new(&format!("{}", character_stats.working.as_ref().unwrap())).scale(100.0 * phone_scale).font("HostGroteskBoldRegular"));
+            //     canvas.draw(&working_text, DrawParam::default().color(graphics::Color::WHITE).dest([phone_x + 1735.0 * phone_scale, phone_y + 1655.0 * phone_scale]));
+            // } else {
+            //     let working_text = graphics::Text::new(graphics::TextFragment::new("Not set to work").scale(100.0 * phone_scale).font("HostGroteskBoldRegular"));
+            //     canvas.draw(&working_text, DrawParam::default().color(graphics::Color::WHITE).dest([phone_x + 1735.0 * phone_scale, phone_y + 1655.0 * phone_scale]));
+            // }
+
+
+
+
+        } else {
+
+
+
+
+            let icon_scale = 0.775 * (phone_width) / (PHONEBOOK_IMAGES_PER_ROW as f32 * 512.0);
+            let icon_width = 512.0 * icon_scale;
+            let icon_height = 512.0 * icon_scale;
+            let padding_x: f32 = (phone_width - 2.0 * icon_width) * 0.3333;
+            // Calculate dimensions for the name rectangle
+            let label_width = 512.0 * icon_scale;
+            let label_height = 60.0 * icon_scale;
+            
+            let padding_y: f32 = 0.5 * label_height;
+
+
+            let mut phone_book_page_map: Vec<(f32, f32, f32, f32, String)> = Vec::new();
+
+            let phone_book_images = self.phone_book_images.get(&self.calling_active_page);
+            if let Some(page) = phone_book_images {
+                for (i, phone_book_image) in page.iter().enumerate() {
+
+                    let scaled_offset_x = phone_book_image.col_x * (icon_width + padding_x) + padding_x;
+                    let scaled_offset_y = phone_book_image.row_y * (512.0 * icon_scale + label_height + padding_y);
+                    
+                    
+                    let phone_image = check_image_cache(&mut self.image_cache, ctx, format!("/phone_ui/calling/icons/{}.png", &phone_book_image.name.to_lowercase()).as_str());
+
+                    // canvas.draw(
+                    //     *phone_image.as_ref().unwrap(),
+                    //     DrawParam::default()
+                    //         .scale([icon_scale, icon_scale])
+                    //         .dest([phone_x + scaled_offset_x, y_offset + scaled_offset_y]),
+                    // );
+
+                    // Draw hover image if applicable
+                    let hover = if self.phone_book_hover.is_some() && self.phone_book_hover.as_ref().unwrap() == &phone_book_image.name {
+                        true
+                    } else {
+                        false
+                    };
+                    draw_image_with_optional_hover(canvas, 
+                        &self.shaders.glow_shader, 
+                        *phone_image.as_ref().unwrap(),
+                        icon_scale, 
+                        icon_scale, 
+                        phone_x + scaled_offset_x, 
+                        y_offset + scaled_offset_y, 
+                        hover, 
+                        20.0 * icon_scale)?;
+                    
+                        
+
+                    let name_rect_y = y_offset + scaled_offset_y + icon_height + padding_y * 0.5;
+                    let name_rect = graphics::Mesh::new_rounded_rectangle(
+                        ctx,
+                        graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+                        graphics::Rect::new(
+                            phone_x + scaled_offset_x,
+                            name_rect_y, // Position just below the image
+                            label_width,
+                            label_height
+                        ),
+                        5.0, // rounded corner radius
+                        graphics::Color::new(0.3, 0.5, 0.9, 0.8), // Blue with transparency
+                    )?;
+                    canvas.draw(&name_rect, DrawParam::default());
+                    
+                    // Add stroke around the rectangle
+                    let name_rect_stroke = graphics::Mesh::new_rounded_rectangle(
+                        ctx,
+                        graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(2.0)),
+                        graphics::Rect::new(
+                            phone_x + scaled_offset_x,
+                            name_rect_y, // Position just below the image
+                            label_width,
+                            label_height
+                        ),
+                        5.0, // rounded corner radius
+                        graphics::Color::new(0.2, 0.2, 0.2, 1.0), // Dark stroke
+                    )?;
+                    canvas.draw(&name_rect_stroke, DrawParam::default());
+                    
+                    // Draw the contact name inside the rectangle
+                    let contact_name = graphics::Text::new(
+                        graphics::TextFragment::new(&phone_book_image.name)
+                            .scale(64.0 * icon_scale)
+                            .font("HostGroteskBoldRegular")
+                    );
+                    
+                    // Get text dimensions to center it in the rect
+                    let text_dims = contact_name.dimensions(ctx).unwrap_or(graphics::Rect::new(0.0, 0.0, 0.0, 0.0));
+                    
+                    canvas.draw(
+                        &contact_name,
+                        DrawParam::default()
+                            .color(graphics::Color::WHITE)
+                            .dest([
+                                phone_x + scaled_offset_x + (label_width - text_dims.w) / 2.0,
+                                name_rect_y + (label_height - text_dims.h) / 2.0
+                            ])
+                    );
+
+                    phone_book_page_map.push((
+                        phone_x + scaled_offset_x,
+                        phone_x + scaled_offset_x + icon_width,
+                        y_offset + scaled_offset_y,
+                        name_rect_y + label_height,
+                        phone_book_image.name.clone(),
+                    ));
+
+
+                    
+                }
+                self.phone_state_config.calling_app_config.phone_book_page_map = phone_book_page_map;
+            }
+        }
 
         Ok(())
     }
@@ -935,45 +2037,188 @@ impl MainState {
         let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
         let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
 
-        // Draw stats menu
-        canvas.draw(&self.stats_menu, DrawParam::default()
-            .scale([scale_x, scale_y])
-            .dest([offset_x, offset_y])
-            .color([1.0, 1.0, 1.0, if self.in_dialogue { 0.0 } else { 1.0 }]));
+        self.draw_top_left_stats(ctx, canvas)?;
+
+
+        let phone_background_image = check_image_cache(&mut self.image_cache, ctx, &format!("/phone_ui/backgrounds/{}.png", self.player.phone_state.active_background));
+
+
+        let phone_scale = if self.phone_state_config.in_phone { scale_x * 1.15 } else { scale_x * 0.3 };
+        let phone_offset_y = if self.phone_state_config.in_phone {  offset_y - 0.06 * viewport_height } else { offset_y + viewport_height * 0.73 };
         
-            // draw small phone
-            canvas.draw(&self.small_phone, DrawParam::default()
-                .scale([scale_x, scale_y])
-                .dest([offset_x, offset_y])
-                .color([1.0, 1.0, 1.0, if self.in_dialogue || self.in_phone { 0.0 } else { 1.0 }]));
-    
-    
-            canvas.draw(&self.stats_menu_small_phone_hover, DrawParam::default()
-                .scale([scale_x, scale_y])
-                .dest([offset_x, offset_y])
-                .color([1.0, 1.0, 1.0, if self.small_phone_hover { 1.0 } else { 0.0 }]));
-    
-            canvas.draw(&self.phone_background_image, DrawParam::default()
-                .scale([scale_x, scale_y])
-                .dest([offset_x, offset_y])
-                .color([1.0, 1.0, 1.0, if self.in_phone { 1.0 } else { 0.0 }]));
-    
-                if self.hovering_button && self.hovering_button_type.is_some() && self.in_app.is_none() {
-                    let hover_image = self.phone_button_hover_images.get(self.hovering_button_type.as_ref().unwrap());
-                    if let Some(image) = hover_image {
-                        canvas.draw(image, DrawParam::default()
-                            .scale([scale_x, scale_y])
-                            .dest([offset_x, offset_y])
-                            .color([1.0, 1.0, 1.0, 1.0]));
-                    }
+        let width = phone_background_image.as_ref().unwrap().width() as f32 * phone_scale;
+        let phone_x = if self.phone_state_config.in_phone { offset_x + 0.5 * viewport_width - width * 0.5 } else { offset_x + width * 0.02 };
+
+        if !self.phone_state_config.in_phone {
+            self.phone_state_config.phone.position = None;
+            self.phone_state_config.phone.small_phone_position = Some(PhoneLocation {
+                x: phone_x,
+                y: phone_offset_y,
+                width,
+                height: phone_background_image.as_ref().unwrap().height() as f32 * phone_scale,
+            });
+        } else {
+            self.phone_state_config.phone.small_phone_position = None;
+            self.phone_state_config.phone.position = Some(PhoneLocation {
+                x: phone_x,
+                y: phone_offset_y,
+                width,
+                height: phone_background_image.as_ref().unwrap().height() as f32 * phone_scale,
+            });
+        }
+
+
+        let hovered = !self.phone_state_config.in_phone && self.phone_state_config.small_phone_hover;
+
+        let mut draw_background = true;
+        if let Some(in_app) = self.phone_state_config.in_app.clone() {
+
+
+
+            let background_color = match &in_app {
+            PhoneApp::Bank => None,
+            PhoneApp::Messages => graphics::Color::new(0.95, 0.95, 0.95, 1.0).into(),
+            PhoneApp::Calling => graphics::Color::new(0.85, 0.85, 0.85, 0.7).into(),
+            PhoneApp::Gallery => graphics::Color::new(0.95, 0.95, 0.95, 1.0).into(),
+            PhoneApp::Save => None,
+            PhoneApp::Progress => graphics::Color::new(0.95, 0.95, 0.95, 1.0).into(),
+            PhoneApp::MeatMarket => None,
+            PhoneApp::SlaveTok => None,
+            };
+            if background_color.is_some() && background_color.unwrap().a == 1.0 {
+                draw_background = false;
             }
+
+            if let Some(color) = background_color {
+                let background_rect = graphics::Mesh::new_rectangle(
+                    ctx,
+                    graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
+                    graphics::Rect::new(
+                        phone_x + 0.05 * width,
+                        0.1 * viewport_height + offset_y,
+                        width * 0.9,
+                        0.8 * viewport_height
+                        
+                    ),
+                    color,
+                )?;
+
+                if draw_background {
+                    canvas.draw(*phone_background_image.as_ref().unwrap(), DrawParam::new()
+                        .scale([phone_scale, phone_scale])
+                        .dest([phone_x, phone_offset_y])
+                        .color([1.0, 1.0, 1.0, 1.0]));
+                }
+
+                canvas.draw(&background_rect, DrawParam::default());
+
+            }
+        } else {
+            canvas.draw(*phone_background_image.as_ref().unwrap(), DrawParam::new()
+                .scale([phone_scale, phone_scale])
+                .dest([phone_x, phone_offset_y])
+                .color([1.0, 1.0, 1.0, 1.0]));
+        }
+
+
+        let phone_image = check_image_cache(&mut self.image_cache, ctx, "/phone_ui/phone.png");
+
+
+        draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, *phone_image.as_ref().unwrap(), phone_scale, phone_scale, phone_x, phone_offset_y, hovered, 5.0)?;
+
+
+        if self.phone_state_config.in_app.is_none() {
+            let app_scale = phone_scale;
+            let app_width = app_scale * 256.0;
+            let mid_padding = app_width * 0.08;
+
+            let side_padding = (width - 2.0 * mid_padding - 3.0 * app_width) * 0.5;
+
+            let mut home_app_hover_map: Vec<(f32, f32, f32, f32, usize)> = Vec::new();
+            let mut app_x = side_padding + phone_x;
+            let mut app_y = phone_offset_y + 360.0 * phone_scale;
+            for (i, app_icon) in HOME_APPS_PHONE_STRINGS.iter().enumerate() {
+                let app_image = check_image_cache(&mut self.image_cache, ctx, &format!("/phone_ui/home_icons/{}.png", app_icon));
+                if i > 0 && i % 3 == 0 {
+                    app_x = side_padding + phone_x;
+                    app_y += app_width + mid_padding;
+                }
+
+                let app_hovered = self.phone_state_config.phone_button_hover.is_some() && self.phone_state_config.phone_button_hover.as_ref().unwrap() == &i;
+
+
+                draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, app_image.as_ref().unwrap(), app_scale, app_scale, app_x, app_y, app_hovered, 10.0)?;
+
+
+
+                home_app_hover_map.push((app_x, app_x + app_width, app_y, app_y + app_width, i));
+                app_x += app_width + mid_padding;
+
+
+        }
+
+            self.phone_state_config.home_app_hover_map = home_app_hover_map;
+        }
+
+        let home_x = phone_x + width * 0.5 - 256.0 * phone_scale * 0.5;
+        let home_y = phone_offset_y + 0.9 * viewport_height;
+
+        let forward_x = phone_x + width * 0.645;
+        let back_x = phone_x + width * 0.105;
+
+        let arrows_y = phone_offset_y + 0.898 * viewport_height;
+
+        self.phone_state_config.phone_physical_buttons_state.phone_physical_buttons_locations = vec![
+            (PhysicalButtons::Home, PhoneLocation {
+                x: home_x,
+                width: 256.0 * phone_scale,
+                y: home_y,
+                height: 128.0 * phone_scale,
+            }),
+            (PhysicalButtons::Forward, PhoneLocation {
+                x: forward_x,
+                width: 256.0 * phone_scale,
+                y: arrows_y,
+                height: 128.0 * phone_scale,
+            }),
+                (PhysicalButtons::Back, PhoneLocation {
+                x: back_x,
+                width: 256.0 * phone_scale,
+                y: arrows_y,
+                height: 128.0 * phone_scale,
+            }),
+        ];
+
+        if let Some(hover) = &self.phone_state_config.phone_physical_buttons_state.phone_physical_button_hover {
+            match hover {
+                PhysicalButtons::Home => {
+                    // draw home button hover
+                    let home_button_image = check_image_cache(&mut self.image_cache, ctx, "/phone_ui/physical_phone_buttons/home.png");
+                    draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, home_button_image.as_ref().unwrap(), phone_scale, phone_scale, home_x, home_y, true, 3.0)?;
+
+                },
+                PhysicalButtons::Forward => {
+                    // draw forward button hover
+                    let forward_button_image = check_image_cache(&mut self.image_cache, ctx, "/phone_ui/physical_phone_buttons/forward.png");
+                    draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, forward_button_image.as_ref().unwrap(), phone_scale, phone_scale, forward_x, arrows_y, true, 5.0)?;
+
+                },
+                PhysicalButtons::Back => {
+                    // draw back button hover
+                    let back_button_image = check_image_cache(&mut self.image_cache, ctx, "/phone_ui/physical_phone_buttons/back.png");
+                    draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, back_button_image.as_ref().unwrap(), phone_scale, phone_scale, back_x, arrows_y, true, 5.0)?;
+
+                },
+            }
+        }
+
+
 
 
 
 
         // draw phone message notifications alerts if not in_phone
-        if !self.in_dialogue {
-            if !self.in_phone{
+            if !self.phone_state_config.in_phone{
                 // Draw message notifications
                 for (i, (sender, remaining_time)) in self.phone_message_notifications_alerts.iter().enumerate() {
                     // Calculate opacity based on remaining time (5000ms total duration)
@@ -985,11 +2230,11 @@ impl MainState {
                         .color([1.0, 1.0, 1.0, opacity]));     
             
             
+                    let small_icon_path = format!("/phone_ui/small_icons/{}.webp", sender.to_lowercase());
                     // Load and draw the notification icon
-                    let icon = self.extra_small_icons.get(&sender.to_lowercase())
-                        .expect("Icon should exist in extra_small_icons");
+                    let icon = check_image_cache(&mut self.image_cache, ctx, &small_icon_path);
                     
-                    canvas.draw(icon, DrawParam::default()
+                    canvas.draw(*icon.as_ref().unwrap(), DrawParam::default()
                     .dest([offset_x + 75.0 * scale_x, offset_y + 1665.0 * scale_y])
                     .scale([scale_x * 0.68, scale_y * 0.68])
                     .color([1.0, 1.0, 1.0, opacity]));
@@ -1031,101 +2276,32 @@ impl MainState {
             }
 
 
-        // draw top right ui images:
-        canvas.draw( if self.ui_hovers.bag_hover { &self.ui_images.bag_image_hover } else { &self.ui_images.bag_image }, DrawParam::default()
-        .scale([scale_x, scale_y])
-        .dest([offset_x, offset_y])
-        .color([1.0, 1.0, 1.0, 1.0 ]));
 
-        
-        canvas.draw(if self.ui_hovers.settings_hover { &self.ui_images.settings_image_hover } else { &self.ui_images.settings_image }, DrawParam::default()
-        .scale([scale_x, scale_y])
-        .dest([offset_x, offset_y])
-        .color([1.0, 1.0, 1.0, 1.0 ]));
+        for (i, ui_top_right) in TOP_RIGHT_UI.iter().enumerate() {
+            let image = check_image_cache(&mut self.image_cache, ctx, &format!("/ui/topright_icons/{}.png", if ui_top_right == &"time" {
+                match self.player.time {
+                    0 => "morning",
+                    1 => "afternoon",
+                    2 => "evening",
+                    3 => "night",
+                    _ => "morning",
+                }
+            } else {
+                ui_top_right
+            }));
 
-
-        canvas.draw(if self.ui_hovers.map_hover { &self.ui_images.map_image_hover } else { &self.ui_images.map_image }, DrawParam::default()
-        .scale([scale_x, scale_y])
-        .dest([offset_x, offset_y])
-        .color([1.0, 1.0, 1.0, 1.0 ]));
-        
-        let time_image = match self.player.time {
-            0 => if self.ui_hovers.time_hover { &self.ui_images.morning_image_hover } else { &self.ui_images.morning_image },
-            1 => if self.ui_hovers.time_hover { &self.ui_images.afternoon_image_hover } else { &self.ui_images.afternoon_image },
-            2 => if self.ui_hovers.time_hover { &self.ui_images.evening_image_hover } else { &self.ui_images.evening_image },
-            3 => if self.ui_hovers.time_hover { &self.ui_images.night_image_hover } else { &self.ui_images.night_image },
-            _ => if self.ui_hovers.time_hover { &self.ui_images.morning_image_hover } else { &self.ui_images.morning_image },
-        };
-        canvas.draw(time_image, DrawParam::default()
-        .scale([scale_x, scale_y])
-        .dest([offset_x, offset_y])
-        .color([1.0, 1.0, 1.0, 1.0 ]));
-
-
-
-        // draw player stats with padding from top-left corner
-        let mut padding_x = 250.0; // pixels of padding from edges
-        let mut padding_y = 95.0; // pixels of padding from edges
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.money);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
-
-        padding_x += 325.0;
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.fame);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
- 
-        padding_x += 320.0;
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.energy);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(if self.player.player_stats.energy <= 10 { graphics::Color::new(1.0, 0.0, 0.0, 1.0) } else { DEFAULT_STAT_TEXT_COLOR }).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
- 
-        padding_x += 280.0;
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.loyalty);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
- 
-
-        padding_x = 250.0;
-        padding_y = 200.0;
-
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.strength);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
-
-        padding_x += 325.0;
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.intelligence);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
- 
-        padding_x += 320.0;
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.health);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(if self.player.player_stats.health <= 10 { graphics::Color::new(1.0, 0.0, 0.0, 1.0) } else { DEFAULT_STAT_TEXT_COLOR }).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
- 
-        padding_x += 280.0;
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-        let stats_text = format_number(self.player.player_stats.infamy);
-        let stats_text = graphics::Text::new(graphics::TextFragment::new(&stats_text).scale(74.0 * &scale_x).font(STATS_FONT)); // scale text size
-        canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
- 
-
+            if let Ok(image) = image {
+                canvas.draw(image, DrawParam::default()
+                .scale([scale_x * 0.7, scale_y * 0.7])
+                .dest([offset_x + viewport_width - (TOP_RIGHT_UI.len() - i)  as f32 * viewport_width * 0.05, offset_y + 0.005 * viewport_height])
+                .color( if self.top_right_ui_hover.is_some() && self.top_right_ui_hover.unwrap() == i { [1.3, 1.3, 1.3, 1.0 ]  } else { [1.0, 1.0, 1.0, 1.0 ] }));
+            }
         }
+
+
+
+
+        
 
 
 
@@ -1133,770 +2309,23 @@ impl MainState {
 
 
         // Handle drawing for in_app home screen
-        if let Some(in_app) = &self.in_app {
+        if let Some(in_app) = self.phone_state_config.in_app.clone() {
 
 
+            if in_app == PhoneApp::Calling {
 
-            let image: Option<&Image> = match in_app.as_str() {
-                "bank" => Some(&self.home_images.bank),
-                "date_app" => Some(&self.home_images.date_app),
-                "gallery" => Some(&self.home_images.gallery),
-                "messages" => Some(&self.home_images.messages),
-                "calling" => Some(&self.home_images.calling),
-                "progress" => Some(&self.home_images.progress),
-                _ => None,
-            };
-
-            if let Some(image) = image {
-                canvas.draw(
-                    image,
-                    DrawParam::default()
-                        .scale([scale_x, scale_y])
-                        .dest([offset_x, offset_y])
-                        .color([1.0, 1.0, 1.0, 1.0]),
-                );
+                self.draw_calling_app(ctx, canvas, phone_scale, phone_x, offset_y + 0.11 * viewport_height, width)?;
             }
 
-            if in_app == "calling" {
+            if in_app == PhoneApp::Messages {
 
+                self.draw_messages_app(ctx, canvas, phone_scale, phone_x, offset_y + 0.106 * viewport_height, width, 0.612 * viewport_height)?;
 
-                if self.selected_phone_book_character.is_some() {
 
-                    let character = self.selected_phone_book_character.clone().unwrap();
-
-
-                    canvas.draw(
-                        &self.phone_book_images_cache[&character],
-                        DrawParam::default()
-                            .scale([scale_x * 1.97, scale_y * 2.0])
-                            .dest([offset_x - 1500.0 * scale_x, offset_y - 180.0 * scale_y])
-                    );
-
-                    canvas.draw(&self.calling_stats_image, DrawParam::default()
-                    .scale([scale_x * 1.97, scale_y * 2.0])
-                    .dest([offset_x - 1500.0 * scale_x, offset_y - 180.0 * scale_y])
-                    );
-                    
-                    let character_stats = self.player.character_stats.characters.get(&character).unwrap();
-             
-                    let love_text = graphics::Text::new(graphics::TextFragment::new(&format!("{} %", character_stats.change_stats.love)).scale(124.0 * scale_x).font(STATS_FONT));
-                    canvas.draw(&love_text, DrawParam::default().color(if character_stats.change_stats.love <= 10 { graphics::Color::RED } else if character_stats.change_stats.love >= 90 { graphics::Color::GREEN } else { graphics::Color::WHITE }).dest([offset_x + 1740.0 * scale_x, offset_y + 1310.0 * scale_y]));
-
-                    let submissive_text = graphics::Text::new(graphics::TextFragment::new(&format!("{} %", character_stats.change_stats.submissiveness)).scale(124.0 * scale_x).font(STATS_FONT));
-                    canvas.draw(&submissive_text, DrawParam::default().color(if character_stats.change_stats.submissiveness <= 10 { graphics::Color::RED } else if character_stats.change_stats.submissiveness >= 90 { graphics::Color::GREEN } else { graphics::Color::WHITE }).dest([offset_x + 1740.0 * scale_x, offset_y + 1430.0 * scale_y]));
-
-                    let lust_text = graphics::Text::new(graphics::TextFragment::new(&format!("{} %", character_stats.change_stats.lust)).scale(124.0 * scale_x).font(STATS_FONT));
-                    canvas.draw(&lust_text, DrawParam::default().color(if character_stats.change_stats.lust <= 10 { graphics::Color::RED } else if character_stats.change_stats.lust >= 90 { graphics::Color::GREEN } else { graphics::Color::WHITE }).dest([offset_x + 2140.0 * scale_x, offset_y + 1310.0 * scale_y]));
-
-                    let energy_text = graphics::Text::new(graphics::TextFragment::new(&format!("{} %", character_stats.change_stats.energy)).scale(124.0 * scale_x).font(STATS_FONT));
-                    canvas.draw(&energy_text, DrawParam::default().color(if character_stats.change_stats.energy <= 10 { graphics::Color::RED } else if character_stats.change_stats.energy >= 90 { graphics::Color::GREEN } else { graphics::Color::WHITE }).dest([offset_x + 2140.0 * scale_x, offset_y + 1430.0 * scale_y]));
-
-                    if character_stats.working.is_some() {
-                        let working_text = graphics::Text::new(graphics::TextFragment::new(&format!("{}", character_stats.working.as_ref().unwrap())).scale(100.0 * scale_x).font("HostGroteskBoldRegular"));
-                        canvas.draw(&working_text, DrawParam::default().color(graphics::Color::WHITE).dest([offset_x + 1735.0 * scale_x, offset_y + 1655.0 * scale_y]));
-                    } else {
-                        let working_text = graphics::Text::new(graphics::TextFragment::new("Not set to work").scale(100.0 * scale_x).font("HostGroteskBoldRegular"));
-                        canvas.draw(&working_text, DrawParam::default().color(graphics::Color::WHITE).dest([offset_x + 1735.0 * scale_x, offset_y + 1655.0 * scale_y]));
-                    }
-
-                } else {
-                    let (phone_book_offset_x, phone_book_offset_y) = get_phone_book_offsets_from_config();
-                    for phone_book_image in &self.phone_book_images {
-                        if phone_book_image.page == self.calling_active_page {
-                            let scaled_offset_x = phone_book_image.col_x * phone_book_offset_x * scale_x;
-                            let scaled_offset_y = phone_book_image.row_y * phone_book_offset_y * scale_y;
-
-                            
-
-                            canvas.draw(
-                                &self.phone_book_images_cache[&phone_book_image.name],
-                                DrawParam::default()
-                                    .scale([scale_x, scale_y])
-                                    .dest([offset_x + scaled_offset_x, offset_y + scaled_offset_y]),
-                            );
-
-                            // Draw hover image if applicable
-                            if Some(&phone_book_image.name) == self.phone_book_hover.as_ref() {
-                                canvas.draw(
-                                    &self.phone_book_images_cache_hover[&phone_book_image.name],
-                                    DrawParam::default()
-                                        .scale([scale_x, scale_y])
-                                        .dest([offset_x + scaled_offset_x, offset_y + scaled_offset_y]),
-                                );
-                            }
-
-                            // Calculate dimensions for the name rectangle
-                            let label_width = 360.0 * scale_x;
-                            let label_height = 80.0 * scale_y;
-                            
-                            let name_rect = graphics::Mesh::new_rounded_rectangle(
-                                ctx,
-                                graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
-                                graphics::Rect::new(
-                                    offset_x + scaled_offset_x + 1600.0 * scale_x,
-                                    offset_y + scaled_offset_y + 600.0 * scale_y, // Position just below the image
-                                    label_width,
-                                    label_height
-                                ),
-                                5.0, // rounded corner radius
-                                graphics::Color::new(0.3, 0.5, 0.9, 0.8), // Blue with transparency
-                            )?;
-                            canvas.draw(&name_rect, DrawParam::default());
-                            
-                            // Add stroke around the rectangle
-                            let name_rect_stroke = graphics::Mesh::new_rounded_rectangle(
-                                ctx,
-                                graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(2.0)),
-                                graphics::Rect::new(
-                                    offset_x + scaled_offset_x + 1600.0 * scale_x,
-                                    offset_y + scaled_offset_y + 600.0 * scale_y,
-                                    label_width,
-                                    label_height
-                                ),
-                                5.0, // rounded corner radius
-                                graphics::Color::new(0.2, 0.2, 0.2, 1.0), // Dark stroke
-                            )?;
-                            canvas.draw(&name_rect_stroke, DrawParam::default());
-                            
-                            // Draw the contact name inside the rectangle
-                            let contact_name = graphics::Text::new(
-                                graphics::TextFragment::new(&phone_book_image.name)
-                                    .scale(64.0 * scale_x)
-                                    .font("HostGroteskBoldRegular")
-                            );
-                            
-                            // Get text dimensions to center it in the rect
-                            let text_dims = contact_name.dimensions(ctx).unwrap_or(graphics::Rect::new(0.0, 0.0, 0.0, 0.0));
-                            
-                            canvas.draw(
-                                &contact_name,
-                                DrawParam::default()
-                                    .color(graphics::Color::WHITE)
-                                    .dest([
-                                        offset_x + scaled_offset_x + 1600.0 * scale_x + (label_width - text_dims.w) / 2.0,
-                                        offset_y + scaled_offset_y + 600.0 * scale_y + (label_height - text_dims.h) / 2.0
-                                    ])
-                            );
-
-
-
-
-                        }
-                    }
-                }
-            }
-
-            if in_app == "messages" {
-
-
-
-                // load messages images
-                if self.phone_messages_state.messages_images.is_none() {
-                    let mut images = HashMap::new();
-                    
-                    // Helper function to load image if not already loaded
-                    let mut load_image_if_needed = |sender: &str, image_path: &str| -> GameResult<()> {
-                        let full_path = format!("{}/{}", sender, image_path);
-                        if !images.contains_key(&full_path) {
-                            let image = Image::from_path(ctx, format!("/messages_images/{}", full_path))?;
-                            images.insert(full_path, image);
-                        }
-                        Ok(())
-                    };
-                    
-                    // Load images from all messages
-                    for (_, messages_by_sender) in &self.player.phone_state.messages.messages {
-                        // Check received messages
-                        for message in &messages_by_sender.messages {
-                            if let Some(image_path) = &message.image {
-                                load_image_if_needed(&message.sender.to_lowercase(), image_path)?;
-                            }
-                        }
-                        
-                    }
-                    
-                    self.phone_messages_state.messages_images = Some(images);
-
-                }
-
-
-
-
-
-                if self.phone_messages_state.entered_messages_by_sender.is_none() {
-
-                    // Start masked drawing
-                    let _ = canvas.set_scissor_rect(graphics::Rect::new(
-                        0.0,
-                        offset_y + 140.0 * scale_y,  // Top boundary
-                        window_width,
-                        viewport_height - 510.0 * scale_y  // Height (adjusted for top and bottom margins)
-                    ));
-                
-                    // Collect and sort messages by time
-                    let mut recent_messages: Vec<(u32, &String, &Message, bool)> = Vec::new();
-
-                    for (sender, messages_by_sender) in &self.player.phone_state.messages.messages {
-                        let last_message: &Message = messages_by_sender.messages.last().unwrap();
-                        recent_messages.push((last_message.timestamp, sender, &last_message, messages_by_sender.read));
-                    }                
-                    
-                    // Sort by time (most recent first)
-                    recent_messages.sort_by(|a, b| b.0.cmp(&a.0));
-                    
-                    // Display messages
-                    for (i, (_time, sender, message, is_read)) in recent_messages.iter().enumerate() {
-                        // Calculate vertical offset for each message (adjust 150.0 to change spacing)
-                        let y_offset = 250.0 * i as f32 + self.phone_messages_state.messages_y_offset;
-                        
-                        // Draw message background based on read status
-                        let bg_image = if *is_read {
-                            if self.phone_messages_state.hovering_read_unread_message.is_some() && i as u8 == self.phone_messages_state.hovering_read_unread_message.unwrap() {
-                                &self.read_message_image_bg_hover
-                            } else {
-                                &self.read_message_image_bg
-                            }
-                        } else {
-                            if self.phone_messages_state.hovering_read_unread_message.is_some() && i as u8 == self.phone_messages_state.hovering_read_unread_message.unwrap() {
-                                &self.unread_message_image_bg_hover
-                            } else {
-                                &self.unread_message_image_bg
-                            }
-                        };
-
-
-                        
-                        // draw message background
-                        canvas.draw(
-                            bg_image,
-                            DrawParam::default()
-                                .scale([scale_x, scale_y])
-                                .dest([offset_x, offset_y + y_offset * scale_y])
-                        );
-                        canvas.set_premultiplied_text(false);
-
-
-                        // draw sender name in message preview
-                        let title_text = graphics::Text::new(
-                            graphics::TextFragment::new(sender.to_string())
-                                .scale(70.0 * scale_x)
-                                .font("HostGroteskBoldExtra"),
-                        );
-                        
-                        canvas.draw(
-                            &title_text,
-                            DrawParam::default()
-                                .color(graphics::Color::BLACK)
-                                .dest([offset_x + 1820.0 * scale_x, offset_y + (y_offset + 425.0) * scale_y])
-                        );
-
-
-
-                        let title = replace_text_placeholders(&message.message, &self.player);
-
-                        // Draw message title
-                        let truncated_title = if title.len() < 20 {
-                            title.to_owned()
-                        } else {
-                            title[0..20].to_owned() + "..."
-                        };
-                        
-                        let title_text = graphics::Text::new(
-                            graphics::TextFragment::new(truncated_title)
-                                .scale(70.0 * scale_x)
-                                .font("HostGroteskLightItalic"),
-                        );
-                        
-
-                        canvas.draw(
-                            &title_text,
-                            DrawParam::default()
-                                .color(graphics::Color::BLACK)
-                                .dest([offset_x + 1820.0 * scale_x, offset_y + (y_offset + 485.0) * scale_y])
-                        );
-
-
-                        // Load and draw the message icon
-                        let icon = self.extra_small_icons.get(&sender.to_lowercase())
-                            .expect("Icon should exist in extra_small_icons");
-                        
-                        canvas.draw(icon, DrawParam::default()
-                        .dest([offset_x + 1574.0 * scale_x, offset_y + (393.0 + y_offset) * scale_y])
-                        .scale([scale_x * 0.46, scale_y * 0.46])
-                        .color([1.0, 1.0, 1.0, 1.0]));
-
-
-                    }
-                
-                } else {
-                // draw this message exchange
-                if let Some(messages_by_sender) = &self.phone_messages_state.entered_messages_by_sender {
-                    // Combine and sort all messages
-                    let mut all_messages: Vec<(&Message, bool)> = Vec::new();
-                    
-                    // Add received messages (is_sent_by_mc = false)
-                    for message in &messages_by_sender.messages {
-                        all_messages.push((&message, message.mc_sent_message));
-                    }
-
-                    let real_message_count = all_messages.len();
-                    
-                    if self.phone_messages_state.optional_responses.is_some()  {
-                        for response in self.phone_messages_state.optional_responses.as_ref().unwrap() {
-                            all_messages.push((&response, true));
-                        }
-                    }
-                    
-
-
-                    // Start masked drawing for scrollable area
-                    let _ = canvas.set_scissor_rect(graphics::Rect::new(
-                        0.0,
-                        offset_y + 140.0 * scale_y,  // Top boundary
-                        window_width,
-                        viewport_height - 510.0 * scale_y  // Height (adjusted for top and bottom margins)
-                    ));
-
-                    
-
-                    let mut response_detects: Vec<RectDetect> = Vec::new();
-                    let mut messagecount = 0;
-                    let mut response_count: i8 = 0;
-
-                    // Draw messages
-                    let mut current_y = 400.0 + self.phone_messages_state.messages_y_offset;
-                    
-                    for (message, is_sent_by_mc) in all_messages {
-                        let is_response: bool = messagecount >= real_message_count;
-                        let time_as_date = DateTime::from_timestamp(message.timestamp as i64, 0).unwrap();
-
-                        // Calculate text dimensions
-                        let max_text_width = 740.0; // Reduced from 500.0 to make text narrower
-                         
-                        // Build mixed text+emoji layout with wrapping
-                        let font_name = "HostGroteskBoldExtra";
-                        let font_scale = 40.0 * scale_x; // keep prior scaling behavior
-                        let emoji_target_px = 40.0 * scale_x; // match text height visually
-
-                        // Helper: basic emoji detection (single codepoint emojis)
-                        let is_emoji_char = |ch: char| -> bool {
-                            let c = ch as u32;
-                            (0x1F300..=0x1FAFF).contains(&c) // Misc Symbols & Pictographs, Supplemental Symbols & Pictographs
-                                || (0x1F900..=0x1F9FF).contains(&c) // Supplemental Symbols
-                                || (0x2600..=0x27BF).contains(&c)   // Misc symbols, dingbats
-                                || (0x1F1E6..=0x1F1FF).contains(&c) // Regional indicator symbols
-                                || c == 0xFE0F // VS16
-                        };
-
-                        // Tokenize into segments (Text or Emoji image name): accumulate text runs
-                        enum Seg {
-                            Txt(String),
-                            Emoji(String), // hex filename without extension
-                            Newline,
-                        }
-                        let mut segs: Vec<Seg> = Vec::new();
-                        let mut current = String::new();
-
-                        let message_for_display = replace_text_placeholders(&message.message, &self.player);
-                        println!("Rendering message: {}", message_for_display);
-
-                        for ch in message_for_display.chars() {
-                            if ch == '~' { // force line break
-                                if !current.is_empty() { segs.push(Seg::Txt(std::mem::take(&mut current))); }
-                                segs.push(Seg::Newline);
-                                continue;
-                            }
-                            if is_emoji_char(ch) {
-                                if !current.is_empty() { segs.push(Seg::Txt(std::mem::take(&mut current))); }
-                                let hex = format!("{:x}", ch as u32);
-                                segs.push(Seg::Emoji(hex));
-                            } else {
-                                current.push(ch);
-                            }
-                        }
-                        if !current.is_empty() { segs.push(Seg::Txt(current)); }
-
-                        // Layout into lines with wrapping
-                        struct Item {
-                            kind: u8, // 0=text, 1=emoji
-                            x_unscaled: f32,
-                            text: Option<graphics::Text>,
-                            emoji_key: Option<String>, // "/emojis/<hex>.png"
-                            emoji_scale: f32,
-                        }
-                        struct Line { items: Vec<Item>, height_unscaled: f32 }
-
-                        let mut lines: Vec<Line> = vec![Line { items: Vec::new(), height_unscaled: 0.0 }];
-                        let mut cursor_x_unscaled = 0.0f32;
-
-                        // Split text segments into word-like chunks preserving whitespace so wrapping is nice
-                        // let split_words = |s: &str| -> Vec<String> {
-                        //     let mut out = Vec::new();
-                        //     let mut buf = String::new();
-                        //     let mut chars = s.chars().peekable();
-                        //     let checks = ['.', '!', '?', ','];
-                        //     while let Some(ch) = chars.next() {
-                        //         buf.push(ch);
-                                
-                        //         // If we have a period, check if next char is whitespace
-                        //         if checks.contains(&ch) && chars.peek().map_or(false, |next| next.is_whitespace()) {
-                        //             // Include the whitespace with the period
-                        //                 buf.push(' ');
-                                    
-                        //         } else if ch.is_whitespace() {
-                        //             // Handle regular whitespace as before
-                                    
-                        //             out.push(std::mem::take(&mut buf));
-                        //         }
-                        //     }
-
-                        //     if !buf.is_empty() { out.push(buf); }
-                        //     out
-                        // };
-                        let split_words = |s: &str| -> Vec<String> {
-                            let mut out = Vec::new();
-                            let mut buf = String::new();
-                            for ch in s.chars() {
-                                if ch.is_whitespace() {
-                                    if !buf.is_empty() {
-                                        out.push(std::mem::take(&mut buf));
-                                    }
-                                    // Push an empty string to represent a space, which can be handled by the caller.
-                                //    out.push(String::new()); 
-                                } else {
-                                    buf.push(ch);
-                                }
-                            }
-                            if !buf.is_empty() {
-                                out.push(buf);
-                            }
-                            out
-                        };
-
-
-
-
-                        for seg in segs {
-                            match seg {
-                                Seg::Newline => {
-                                    // finalize current line
-                                    if lines.last().map(|l| l.items.is_empty()).unwrap_or(true) {
-                                        // keep empty line with height from font
-                                        let t = graphics::Text::new(graphics::TextFragment::new(" ").scale(font_scale).font(font_name));
-                                        let dims = t.dimensions(ctx).unwrap_or(graphics::Rect::new(0.0,0.0,0.0,0.0));
-                                        let h_unscaled = dims.h / scale_y; // follow existing code's vertical conversion
-                                        lines.last_mut().unwrap().height_unscaled = lines.last().unwrap().height_unscaled.max(h_unscaled);
-                                    }
-                                    lines.push(Line { items: Vec::new(), height_unscaled: 0.0 });
-                                    cursor_x_unscaled = 0.0;
-                                }
-                                Seg::Txt(s) => {
-                                        println!("Word chunk: '{}'", s);
-
-                                    for token in split_words(&s) {
-                                        println!("Word token: '{}'", token);
-
-                                        let t: graphics::Text = graphics::Text::new(graphics::TextFragment::new(token.clone()).scale(font_scale).font(font_name));
-                                        let dims = t.dimensions(ctx).unwrap_or(graphics::Rect::new(0.0,0.0,0.0,0.0));
-                                        let w_unscaled = if scale_x != 0.0 { dims.w / scale_x } else { dims.w };
-                                        let h_unscaled = if scale_y != 0.0 { 1.2 * dims.h / scale_y } else { dims.h };
-                                        // wrap if needed
-                                        if cursor_x_unscaled + w_unscaled > max_text_width {
-                                            // new line
-                                            if lines.last().unwrap().items.is_empty() {
-                                                lines.last_mut().unwrap().height_unscaled = lines.last().unwrap().height_unscaled.max(h_unscaled);
-                                            }
-                                            lines.push(Line { items: Vec::new(), height_unscaled: 0.0 });
-                                            cursor_x_unscaled = 0.0;
-                                        }
-                                        let line = lines.last_mut().unwrap();
-                                        line.height_unscaled = line.height_unscaled.max(h_unscaled);
-                                        line.items.push(Item {
-                                            kind: 0,
-                                            x_unscaled: cursor_x_unscaled,
-                                            text: Some(t),
-                                            emoji_key: None,
-                                            emoji_scale: 1.0,
-                                        });
-                                        cursor_x_unscaled += w_unscaled + 7.0 / scale_x;
-                                    }
-                                }
-                                Seg::Emoji(hex) => {
-                                    let key = format!("/fonts/twemoji/assets/72x72/{}.png", hex);
-                                    if !self.image_cache.contains_key(&key) {
-                                        if let Ok(img) = Image::from_path(ctx, &key) { self.image_cache.insert(key.clone(), img); }
-                                    }
-                                    if let Some(img) = self.image_cache.get(&key) {
-                                        let scale = emoji_target_px / img.height() as f32;
-                                        let w_scaled = img.width() as f32 * scale;
-                                        let h_scaled = img.height() as f32 * scale;
-                                        let w_unscaled = if scale_x != 0.0 { w_scaled / scale_x } else { w_scaled };
-                                        let h_unscaled = if scale_y != 0.0 { h_scaled / scale_y } else { h_scaled };
-                                        // wrap if needed
-                                        if cursor_x_unscaled + w_unscaled > max_text_width {
-                                            lines.push(Line { items: Vec::new(), height_unscaled: 0.0 });
-                                            cursor_x_unscaled = 0.0;
-                                        }
-                                        let line = lines.last_mut().unwrap();
-                                        line.height_unscaled = line.height_unscaled.max(h_unscaled);
-                                        line.items.push(Item {
-                                            kind: 1,
-                                            x_unscaled: cursor_x_unscaled,
-                                            text: None,
-                                            emoji_key: Some(key.clone()),
-                                            emoji_scale: scale,
-                                        });
-                                        cursor_x_unscaled += w_unscaled;
-                                    } 
-
-                                }
-                            }
-                        }
-
-                        // Compute total content height (unscaled)
-                        let content_height_unscaled: f32 = lines.iter().map(|l| if l.height_unscaled > 0.0 { l.height_unscaled } else { (emoji_target_px/scale_y).max(1.0) }).sum();
-
-                        // Calculate rectangle dimensions and position
-                        let padding = 20.0; // Padding inside bubble (unscaled)
-                        let rect_width = max_text_width + padding * 2.0; // Fixed width based on max_text_width
-                        let rect_height = if is_response { content_height_unscaled + padding * 2.0 } else { content_height_unscaled + padding * 3.5 }; // Extra space for time if not optional response
-                        
-                        let rect_x: f32 = if !is_sent_by_mc {
-                            1750.0 + 720.0 - rect_width - 30.0 // Right align for sent messages
-                        } else {
-                            if is_response {
-                            1750.0 + 720.0 - rect_width - 15.0 // Right align for sent messages
-                            } else {
-                                1770.0 
-                            }
-                        };
-
-                        // Create and draw message bubble
-                        let stroke = graphics::Mesh::new_rounded_rectangle(
-                            ctx,
-                            graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(3.0)),
-                            graphics::Rect::new(
-                                offset_x + rect_x * scale_x * 0.94,
-                                offset_y + current_y * scale_y,
-                                rect_width * scale_x,
-                                rect_height * scale_y
-                            ),
-                            20.0, // corner radius
-                            graphics::Color::BLACK,
-                        )?;
-
-                        if is_response {
-                            response_detects.push(RectDetect {
-                                    x: offset_x + rect_x * scale_x * 0.94,
-                                    x_end: offset_x + rect_x * scale_x * 0.94 + rect_width * scale_x,
-                                    y: offset_y + current_y * scale_y,
-                                    y_end: offset_y + current_y * scale_y + rect_height * scale_y
-                            });
-                        }
-                        
-
-                        // Draw fill rectangle
-                        let fill = graphics::Mesh::new_rounded_rectangle(
-                            ctx,
-                            graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
-                            graphics::Rect::new(
-                                offset_x + rect_x * scale_x * 0.94,
-                                offset_y + current_y * scale_y,
-                                rect_width * scale_x,
-                                rect_height * scale_y
-                            ),
-                            20.0, // corner radius
-                            if messagecount >= real_message_count {
-                                if self.phone_messages_state.optional_response_hover.is_some() && response_count == self.phone_messages_state.optional_response_hover.unwrap() {
-                                    graphics::Color::new(0.2, 0.8, 0.8, 1.0) // Slightly darker gray on hover
-                                } else {
-                                    graphics::Color::new(0.9, 0.9, 0.9, 1.0) // Light gray for optional responses
-                                }
-                            } else if is_sent_by_mc {
-                                graphics::Color::new(0.8, 0.9, 1.0, 1.0) // Light blue for sent
-                            } else {
-                                graphics::Color::new(1.0, 0.8, 0.9, 1.0) // Light pink for received
-                            },
-                        )?;
-
-                        // Draw both meshes
-                        canvas.draw(&fill, DrawParam::default());
-                        canvas.draw(&stroke, DrawParam::default());
-
-                        // Draw laid out content
-                        let mut y_accum_unscaled = padding; // start after top padding
-                        for line in &lines {
-                            let line_h = if line.height_unscaled > 0.0 { line.height_unscaled } else { (emoji_target_px/scale_y).max(1.0) };
-                            for item in &line.items {
-                                let dest_x = offset_x + (rect_x + padding + item.x_unscaled) * scale_x * 0.95;
-                                let dest_y = offset_y + (current_y + y_accum_unscaled) * scale_y;
-                                match item.kind {
-                                    0 => {
-                                        if let Some(t) = &item.text {
-                                            canvas.draw(
-                                                t,
-                                                DrawParam::default()
-                                                    .dest([dest_x, dest_y])
-                                                    .color(graphics::Color::BLACK)
-                                            );
-                                        }
-                                    }
-                                    _ => {
-                                        if let Some(key) = &item.emoji_key {
-                                            if let Some(img) = self.image_cache.get(key) {
-                                                canvas.draw(
-                                                    img,
-                                                    DrawParam::default()
-                                                        .dest([dest_x, dest_y])
-                                                        .scale([item.emoji_scale, item.emoji_scale])
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            y_accum_unscaled += line_h;
-                        }
-
-
-                        if !is_response {
-                            // Draw time text below content
-                            let time_text = graphics::Text::new(
-                                graphics::TextFragment::new(&time_as_date.to_string())
-                                    .scale(40.0 * scale_x)
-                                    .font("HostGroteskBoldRegular")
-                            );
-
-                            canvas.draw(
-                                &time_text,
-                                DrawParam::default()
-                                    .dest([
-                                        if is_sent_by_mc {
-                                            offset_x + (rect_x + rect_width - padding - time_text.dimensions(ctx).unwrap().w / if scale_x!=0.0 {1.0} else {1.0}) * scale_x * 0.85
-                                        } else {
-                                            offset_x + (rect_x + padding) * scale_x * 0.95
-                                        },
-                                        offset_y + (current_y + padding + content_height_unscaled) * scale_y
-                                    ])
-                                    .color(graphics::Color::new(0.5, 0.5, 0.5, 1.0))
-                            );
-
-                        
-                            current_y += rect_height + 15.0; // Add spacing between messages
-
-
-                            // Draw message image if present
-                            if let Some(image_path) = &message.image {
-                                let full_path = format!("{}/{}", message.sender.to_lowercase(), image_path);
-                                if let Some(images) = &self.phone_messages_state.messages_images {
-                                    if let Some(message_image) = images.get(&full_path) {
-                                        let image_scale = 0.5 * scale_x; // Adjust scale as needed
-                                        let scaled_height = message_image.height() as f32 * image_scale;
-                                        
-                                        canvas.draw(
-                                            message_image,
-                                            DrawParam::default()
-                                                .scale([image_scale, image_scale])
-                                                .dest([
-                                                    if is_sent_by_mc {
-                                                        offset_x + (rect_x + rect_width - padding - message_image.width() as f32 * image_scale) * scale_x * 0.98
-                                                    } else {
-                                                        offset_x + (rect_x + padding) * scale_x * 0.92
-                                                    },
-                                                    offset_y + current_y * scale_y
-                                                ])
-                                        );
-                                        
-                                        current_y += scaled_height + 10.0; // Add image height plus spacing
-                                    }
-                                }
-                            }
-                        } else  {
-                            current_y += rect_height + 15.0; // Add spacing between messages
-                            response_count += 1;
-                        }
-
-
-
-                        messagecount += 1;
-                        if messagecount == real_message_count {
-                            current_y += 70.0; // Extra space after real messages
-                        }
-                        
-
-                    }
-
-
-                    if response_detects.is_empty() {
-                        self.phone_messages_state.optional_responses_detect = None;
-                    } else {
-                        self.phone_messages_state.optional_responses_detect = Some(response_detects);
-                    }
-
-
-
-                    let sender_name = if let Some(entered_messages_by_sender_name) = &self.phone_messages_state.entered_messages_by_sender_name {
-                        entered_messages_by_sender_name
-                    } else {
-                        &"?".to_string()
-                    };
-
-
-                    let sender_text = graphics::Text::new(
-                        graphics::TextFragment::new(sender_name)
-                            .scale(100.0 * scale_x)
-                            .font("MeowScript")
-                            .color(graphics::Color::new(1.0, 0.8, 0.9, 1.0))
-                    );
-                        
-
-                    let text_dims = sender_text.dimensions(ctx).unwrap();
-                    let rect_width = 880.0 * scale_x;  // Width of the name rectangle
-                    let rect_x = offset_x + 1670.0 * scale_x * 0.94;  // X position of rectangle
-                    
-                    // Calculate center position for text
-                    let text_x = rect_x + (rect_width - text_dims.w) / 2.0;
-                    let text_y = offset_y + 220.0 * scale_y + (130.0 * scale_y - text_dims.h) / 2.0;
-
-
-                    // Create and draw name bubble
-                    let name_rect = graphics::Mesh::new_rounded_rectangle(
-                        ctx,
-                        graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
-                        graphics::Rect::new(
-                            offset_x + 1670.0 * scale_x * 0.94,
-                            offset_y + 220.0 * scale_y,
-                            rect_width,
-                            130.0 * scale_y,
-                        ),
-                        10.0,
-                        graphics::Color::new(0.3, 0.5, 0.9, 1.0), // Blue with transparency
-                    )?;
-                    
-                    canvas.draw(&name_rect, DrawParam::default());
-                    canvas.draw(
-                        &sender_text,
-                        DrawParam::default()
-                            .color(graphics::Color::WHITE)
-                            .dest([text_x, text_y])
-                    );
-
-                    // Reset scissor rect
-                    let _ = canvas.set_scissor_rect(graphics::Rect::new(
-                        0.0,
-                        0.0,
-                        window_width,
-                        window_height
-                    ));
-                    }
-
-
-
-                }
             }
 
 
-            if in_app == "progress" {
+            if in_app == PhoneApp::Progress {
                 // Draw each character's active quest
 
                 let _ = canvas.set_scissor_rect(graphics::Rect::new(
@@ -2013,10 +2442,13 @@ impl MainState {
                                         .dest([offset_x + 1900.0 * scale_x, offset_y + (y_offset + 50.0) * scale_y])
                                 );
     
-                                let icon = self.extra_small_icons.get(&if character == "main" { "mc".to_string().to_lowercase() } else { character.to_lowercase() })
-                                    .unwrap_or_else(|| self.extra_small_icons.get("mc").expect("Default MC icon not found"));
+
+                    let small_icon_path = format!("/phone_ui/small_icons/{}.webp", if character == "main" { "mc".to_string().to_lowercase() } else { character.to_lowercase() });
+                    // Load and draw the notification icon
+                    let icon = check_image_cache(&mut self.image_cache, ctx, &small_icon_path);
+                    
                             
-                                canvas.draw(icon, DrawParam::default()
+                    canvas.draw(*icon.as_ref().unwrap(), DrawParam::default()
                                 .dest([offset_x + 1550.0 * scale_x, offset_y + (y_offset - 15.0) * scale_y])
                                 .scale([scale_x * 0.86, scale_y * 0.86])
                                 .color([1.0, 1.0, 1.0, 1.0]));
@@ -2038,13 +2470,13 @@ impl MainState {
                                 if let Some(stats) = &item.stats_required {
                                     item_text.push_str("Required stats:\n");
                                     if stats.money > 0 { item_text.push_str(&format!("  Money: {}\n", stats.money)); }
-                                    if stats.health > 0 { item_text.push_str(&format!("  Health: {}\n", stats.health)); }
-                                    if stats.energy > 0 { item_text.push_str(&format!("  Energy: {}\n", stats.energy)); }
-                                    if stats.intelligence > 0 { item_text.push_str(&format!("  Intelligence: {}\n", stats.intelligence)); }
-                                    if stats.strength > 0 { item_text.push_str(&format!("  Strength: {}\n", stats.strength)); }
-                                    if stats.fame > 0 { item_text.push_str(&format!("  Fame: {}\n", stats.fame)); }
-                                    if stats.loyalty > 0 { item_text.push_str(&format!("  Loyalty: {}\n", stats.loyalty)); }
-                                    if stats.infamy > 0 { item_text.push_str(&format!("  Infamy: {}\n", stats.infamy)); }
+                                    // if stats.health > 0 { item_text.push_str(&format!("  Health: {}\n", stats.health)); }
+                                    // if stats.energy > 0 { item_text.push_str(&format!("  Energy: {}\n", stats.energy)); }
+                                    // if stats.intelligence > 0 { item_text.push_str(&format!("  Intelligence: {}\n", stats.intelligence)); }
+                                    // if stats.strength > 0 { item_text.push_str(&format!("  Strength: {}\n", stats.strength)); }
+                                    // if stats.fame > 0 { item_text.push_str(&format!("  Fame: {}\n", stats.fame)); }
+                                    // if stats.loyalty > 0 { item_text.push_str(&format!("  Loyalty: {}\n", stats.loyalty)); }
+                                    // if stats.infamy > 0 { item_text.push_str(&format!("  Infamy: {}\n", stats.infamy)); }
                                 }
                                 
                                 // Add item requirements if any
@@ -2164,13 +2596,15 @@ impl MainState {
                                     .dest([offset_x + 1900.0 * scale_x, offset_y + (y_offset + 50.0) * scale_y])
                             );
 
-                            let icon = self.extra_small_icons.get(&if character == "main" { "mc".to_string().to_lowercase() } else { character.to_lowercase() })
-                                .unwrap_or_else(|| self.extra_small_icons.get("mc").expect("Default MC icon not found"));
-                        
-                            canvas.draw(icon, DrawParam::default()
-                            .dest([offset_x + 1550.0 * scale_x, offset_y + (y_offset - 15.0) * scale_y])
-                            .scale([scale_x * 0.86, scale_y * 0.86])
-                            .color([1.0, 1.0, 1.0, 1.0]));
+                            let small_icon_path = format!("/phone_ui/small_icons/{}.webp", if character == "main" { "mc".to_string().to_lowercase() } else { character.to_lowercase() });
+                            // Load and draw the notification icon
+                            let icon = check_image_cache(&mut self.image_cache, ctx, &small_icon_path);
+                            
+                                    
+                            canvas.draw(*icon.as_ref().unwrap(), DrawParam::default()
+                                .dest([offset_x + 1550.0 * scale_x, offset_y + (y_offset - 15.0) * scale_y])
+                                .scale([scale_x * 0.86, scale_y * 0.86])
+                                .color([1.0, 1.0, 1.0, 1.0]));
                             
 
                             // Find the QuestItem with the highest quest_item_id
@@ -2287,13 +2721,15 @@ impl MainState {
                                     .dest([offset_x + 1900.0 * scale_x, offset_y + (y_offset + 50.0) * scale_y])
                             );
 
-                            let icon = self.extra_small_icons.get(&if character == "main" { "mc".to_string().to_lowercase() } else { character.to_lowercase() })
-                                .unwrap_or_else(|| self.extra_small_icons.get("mc").expect("Default MC icon not found"));
-                        
-                            canvas.draw(icon, DrawParam::default()
-                            .dest([offset_x + 1550.0 * scale_x, offset_y + (y_offset - 15.0) * scale_y])
-                            .scale([scale_x * 0.86, scale_y * 0.86])
-                            .color([1.0, 1.0, 1.0, 1.0]));
+                            let small_icon_path = format!("/phone_ui/small_icons/{}.webp", if character == "main" { "mc".to_string().to_lowercase() } else { character.to_lowercase() });
+                            // Load and draw the notification icon
+                            let icon = check_image_cache(&mut self.image_cache, ctx, &small_icon_path);
+                            
+                                    
+                            canvas.draw(*icon.as_ref().unwrap(), DrawParam::default()
+                                .dest([offset_x + 1550.0 * scale_x, offset_y + (y_offset - 15.0) * scale_y])
+                                .scale([scale_x * 0.86, scale_y * 0.86])
+                                .color([1.0, 1.0, 1.0, 1.0]));
                             
 
                             // Find the QuestItem with the highest quest_item_id
@@ -2330,7 +2766,7 @@ impl MainState {
             
         }
 
-        if self.in_phone && &self.saving_player_alpha > &0.0 {
+        if self.phone_state_config.in_phone && &self.saving_player_alpha > &0.0 {
             canvas.draw(
                 &self.phone_quick_save,
                 DrawParam::default()
@@ -2341,7 +2777,7 @@ impl MainState {
         }
 
 
-        canvas.set_scissor_rect(graphics::Rect::new(
+        let _ = canvas.set_scissor_rect(graphics::Rect::new(
             0.0,
             0.0,
             window_width,
@@ -2361,12 +2797,17 @@ impl MainState {
                 let real_index = movie.current_frame_index; //if movie.is_currently_reversing { &movie.total_frames - &movie.current_frame_index } else { movie.current_frame_index };
                 if let Some(frame) = movie.frames.get(&real_index) {
 
-                    let (win_width, win_height) = ctx.gfx.drawable_size();
+                    // let (win_width, win_height) = ctx.gfx.drawable_size();
+
+                    let window_size = ctx.gfx.window().inner_size();
+                    let win_width = window_size.width as f32;
+                    let win_height = window_size.height as f32;
+
                     let (viewport_width, viewport_height, offset_x, _offset_y) =
                         self.current_state.get_scaled_dimensions(win_width, win_height);
 
                     // Scale the video to match the viewport height
-                    let scale = viewport_height / frame.height() as f32;
+                    let scale: f32 = viewport_height / frame.height() as f32;
                     let scaled_video_width = frame.width() as f32 * scale;
 
                     // Position the video on the right side of the viewport
@@ -2408,10 +2849,283 @@ impl MainState {
             
         };
         
-        
         Ok(())
     }
 
+        fn draw_display_message(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
+            if let Some((message, fade_duration, alpha_fade_ratio, time_before_fade)) = &mut self.phone_state_config.message {
+                
+                let (viewport_width, viewport_height, offset_x, offset_y) =
+                    self.current_state.get_scaled_dimensions(
+                        ctx.gfx.window().inner_size().width as f32,
+                        ctx.gfx.window().inner_size().height as f32,
+                    );
+
+                let alpha = *fade_duration * *alpha_fade_ratio;
+
+                // Scale box height based on viewport
+                let box_height = viewport_height * 0.2; // 20% of viewport height
+
+                let dialogue_box = graphics::Mesh::new_rectangle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    graphics::Rect::new(
+                        offset_x,
+                        offset_y + viewport_height - box_height,
+                        viewport_width,
+                        box_height
+                    ),
+                    graphics::Color::from_rgba(0, 0, 0, (255.0 * alpha) as u8),
+                )?;
+                canvas.draw(&dialogue_box, DrawParam::default());
+
+                // Scale text size based on viewport height
+                let text_scale = viewport_height * 0.03; // 3% of viewport height
+                let text = graphics::Text::new(graphics::TextFragment::new(message.clone()).scale(text_scale));
+                
+                // Center text in dialogue box
+                let text_dims = text.dimensions(ctx);
+                let text_x = offset_x + (viewport_width - text_dims.unwrap().w) / 2.0;
+                let text_y = offset_y + viewport_height - (box_height + text_dims.unwrap().h) / 2.0;
+
+                canvas.set_premultiplied_text(false);
+
+                canvas.draw(&text, DrawParam::default()
+                    .dest([text_x, text_y])
+                    .color([1.0, 1.0, 1.0, alpha]));
+
+                if *time_before_fade <= 0.0 {
+                    *fade_duration -= ctx.time.delta().as_millis() as f32;
+                }
+                println!("⏳ Phone message duration remaining: {} ms", *fade_duration);
+
+            }
+
+            Ok(())
+        }
+
+        fn phone_mouse_button_down(&mut self, ctx: &mut Context, button: event::MouseButton, x: f32, y: f32, viewport_width: f32, viewport_height: f32, offset_x: f32, offset_y: f32) -> GameResult {
+
+            if button == MouseButton::Left {
+                self.phone_state_config.message = None;
+            }
+
+            // handle small phone click
+            if button == MouseButton::Left && self.phone_state_config.small_phone_hover {
+                self.phone_state_config.in_phone = true;
+
+                return Ok(());
+            }
+
+            if button == MouseButton::Left && !self.phone_state_config.phone_hover && self.phone_state_config.in_phone{
+                self.phone_state_config.in_phone = false;
+                self.phone_state_config.in_app = None;
+            }
+
+
+
+            if button == MouseButton::Left && self.phone_state_config.in_phone {
+            // Check for phone button selection
+                if self.phone_state_config.in_app.is_none() {
+                    if let Some(hover) = self.phone_state_config.phone_button_hover {
+                        if self.player.phone_state.apps_inaccessable.contains_key(HOME_APPS_PHONE_STRINGS[hover]) {
+                            self.phone_state_config.message = Some((
+                                self.player.phone_state.apps_inaccessable.get(HOME_APPS_PHONE_STRINGS[hover]).unwrap().to_string(),
+                                3000.0,
+                                1.0 / 3000.0,
+                                1000.0,
+                            ));
+                            return Ok(());
+                        }
+                        // Use .get().cloned() to avoid moving out of the const array
+                        self.phone_state_config.in_app = HOME_APPS_PHONE.get(hover).cloned();
+                        self.phone_messages_state.messages_y_offset = 0.0;
+                    }
+                    
+                    if let Some(hover) = &self.phone_state_config.phone_physical_buttons_state.phone_physical_button_hover {
+                        if hover == &PhysicalButtons::Home || hover == &PhysicalButtons::Back {
+
+                            if self.phone_state_config.in_phone {
+                                self.phone_state_config.in_phone = false;
+                                self.phone_message_notifications_alerts.clear();
+                                self.phone_message_notifications_first_draw.clear();
+                            } else {
+                                self.phone_messages_state.messages_y_offset = 0.0;
+                            }
+                        }
+                    }
+
+                } else if let Some(hover) = &self.phone_state_config.phone_physical_buttons_state.phone_physical_button_hover{
+                    match hover {
+                        PhysicalButtons::Back => {
+                            if self.phone_state_config.in_phone && self.phone_state_config.in_app.is_some() {
+                                if self.phone_state_config.in_app == Some(PhoneApp::Calling) {
+                                    if self.selected_phone_book_character.is_some() {
+                                        self.selected_phone_book_character = None;
+                                    } else {
+                                        if self.calling_active_page > 0 {
+                                            self.calling_active_page -= 1;
+                                        }
+                                    }
+                                }
+                                else if self.phone_state_config.in_app == Some(PhoneApp::Messages) {
+                                    if self.phone_messages_state.entered_messages_by_sender_name.is_none() {
+                                        self.phone_state_config.in_app = None;
+                                    }
+
+                                    self.phone_messages_state.entered_messages_by_sender = None;
+                                    self.phone_messages_state.entered_messages_by_sender_name = None;
+                                    self.phone_messages_state.messages_y_offset = 0.0;
+                                }
+                                else if self.phone_state_config.in_app == Some(PhoneApp::Progress) {
+                                    self.phone_messages_state.messages_y_offset = 0.0;
+
+                                    if self.progress_single_quest_selected.is_some() {
+                                        self.progress_single_quest_selected = None;
+                                        self.progress_quests_selected_hover = None;
+                                    } else if self.progress_quest_selected.is_some() {
+                                        self.progress_quest_selected = None;
+                                        self.progress_quest_hover = None;
+                                    } else {
+                                        self.phone_state_config.in_app = None;
+                                    }
+                                } else {
+                                    self.phone_state_config.in_app = None;
+                                }
+                            }
+                        },                        
+                    
+                        PhysicalButtons::Forward => {
+                            if self.phone_state_config.in_phone && self.phone_state_config.in_app.is_some() {
+                                if self.phone_state_config.in_app == Some(PhoneApp::Calling) {
+                                    self.calling_active_page += 1;
+                                }
+                                self.phone_messages_state.messages_y_offset = 0.0;
+
+                            }
+                        },
+                        PhysicalButtons::Home => {
+                            self.phone_state_config.in_app = None;
+                        },
+                    }
+
+                }
+            }
+
+            Ok(())
+        }
+
+        
+
+    fn update_phone(&mut self, ctx: &mut Context) -> GameResult {
+        // if self.phone_state_config.in_app.is_some() && self.phone_state_config.in_app.as_deref() == Some("save") {
+        //     self.phone_state_config.in_app = None;
+        // }
+
+
+        self.phone_state_config.phone_physical_buttons_state.phone_physical_back_button_clicked = false;
+        self.phone_state_config.phone_physical_buttons_state.phone_physical_forward_button_clicked = false;
+
+
+        Ok(())
+    }
+
+    fn check_phone_mouse(&mut self, ctx: &mut Context, mouse_pos: &Point2<f32>) {
+
+
+
+
+        if self.phone_state_config.in_phone {
+            if self.phone_state_config.home_app_hover_map.len() > 0 {
+                let mut hovered_button: Option<usize> = None;
+                for (x, x_max, y, y_max, i) in &self.phone_state_config.home_app_hover_map {
+                    if &mouse_pos.x >= &x
+                        && &mouse_pos.x <= &x_max
+                        && &mouse_pos.y >= &y
+                        && &mouse_pos.y <= &y_max {
+                        hovered_button = Some(i.clone());
+                        break;
+                    }
+                }
+                if self.phone_state_config.phone_button_hover != hovered_button {
+                    self.phone_state_config.phone_button_hover = hovered_button;
+                    self.dirty = true;
+                    return;
+                }
+            }
+
+            if self.phone_state_config.phone_physical_buttons_state.phone_physical_buttons_locations.len() > 0 {
+                let mut hovered_physical_button: Option<PhysicalButtons> = None;
+                for (button, position) in &self.phone_state_config.phone_physical_buttons_state.phone_physical_buttons_locations {
+                    if mouse_pos.x >= position.x
+                        && mouse_pos.x <= position.x + position.width
+                        && mouse_pos.y >= position.y
+                        && mouse_pos.y <= position.y + position.height {
+                        hovered_physical_button = Some(button.clone());
+                        break;
+                    }
+                }
+
+                if self.phone_state_config.phone_physical_buttons_state.phone_physical_button_hover != hovered_physical_button {
+                    self.phone_state_config.phone_physical_buttons_state.phone_physical_button_hover = hovered_physical_button;
+                    self.dirty = true;
+                    return;
+                };
+            }
+
+
+            if let Some(big_phone_pos) = &self.phone_state_config.phone.position {
+                if mouse_pos.x >= big_phone_pos.x 
+                && mouse_pos.x  <= big_phone_pos.x + big_phone_pos.width
+                && mouse_pos.y >= big_phone_pos.y 
+                && mouse_pos.y <= big_phone_pos.y + big_phone_pos.height {
+                    if !self.phone_state_config.phone_hover {
+                        self.dirty = true;
+                        self.phone_state_config.phone_hover = true;
+                    }
+                } else {
+                    if self.phone_state_config.phone_hover {
+                        self.dirty = true;
+                        self.phone_state_config.phone_hover = false;
+                    }
+                }
+            }
+        }
+
+
+        
+        if !self.phone_state_config.in_phone {
+
+            if self.phone_state_config.phone_button_hover.is_some() {
+                self.phone_state_config.phone_button_hover = None;
+                self.dirty = true;
+            }
+
+
+            if let Some(pos) = &self.phone_state_config.phone.small_phone_position {
+                if mouse_pos.x >= pos.x 
+                && mouse_pos.x <= pos.x + pos.width
+                && mouse_pos.y >= pos.y 
+                && mouse_pos.y <= pos.y + pos.height {
+                    if !self.phone_state_config.small_phone_hover {
+                        self.dirty = true;
+                        self.phone_state_config.small_phone_hover = true;
+                        
+                    }
+                } else {
+                    if self.phone_state_config.small_phone_hover {
+                        self.dirty = true;
+                        self.phone_state_config.small_phone_hover = false;
+                    }
+                }
+        }
+        } else {
+            if self.phone_state_config.small_phone_hover {
+                self.dirty = true;
+                self.phone_state_config.small_phone_hover = false;
+            }
+        }
+    }
 
 }
 
@@ -2419,8 +3133,13 @@ impl EventHandler for MainState {
     fn update(&mut self, ctx: &mut Context) -> GameResult {
         // Skip all other processing if movie is playing
 
-
+        if self.player.dev_mode { println!("🕹️ Updating dev mode"); }
         
+        if self.current_state.as_any().is::<WorldState>() || self.current_state.as_any().is::<TileMapState>() {
+            let _ = self.update_phone(ctx);
+
+        }
+
 
         // Update auto-save timer
         // self.auto_save_timer += ctx.time.delta().as_secs_f32();
@@ -2431,7 +3150,7 @@ impl EventHandler for MainState {
 
         // Check for state transition
         if let Some(next_state) = self.current_state.next_state() {
-            self.transition_state(ctx, next_state, true)?;
+            self.transition_state(ctx, next_state)?;
         }
 
 
@@ -2441,70 +3160,19 @@ impl EventHandler for MainState {
                 self.dirty = true;
             }
 
-            if let Some(in_phone) = ui_change.in_phone {
-                self.in_phone = in_phone;
-                if in_phone {
-                    self.phone_message_notifications_alerts.clear();
-                    self.phone_message_notifications_first_draw.clear();
-                } else {
-                    self.phone_messages_state.messages_y_offset = 0.0;
-                }
-            }
-            if let Some(ui_change) = ui_change.small_phone_hover {
-                self.small_phone_hover = ui_change;
+            if ui_change.display_message.is_some() {
+                self.phone_state_config.message = Some((ui_change.display_message.unwrap(), 2000.0, 1.0 / 2000.0, 2000.0));
             }
 
-            // Reset hovering state before checking new hover
-            self.hovering_button = false;
-            self.hovering_button_type = None;
-            // Only set hover if there's a button being hovered
-            if let Some(phone_button_hover) = ui_change.phone_button_hover {
-                self.hovering_button = true;
-                self.hovering_button_type = Some(phone_button_hover);
-            }
-        
-            if let Some(in_app) = ui_change.in_app {
-                self.in_app = Some(in_app);
-            } else {
-                self.in_app = None;
-                self.phone_messages_state.messages_y_offset = 0.0;
-            }
+            if let Some(new_music) = &ui_change.music_change {
+                println!("Changing music to: {:?}", new_music);
+                if new_music != &self.background_music.active_music_type {
+                    println!("Changing music to 2: {:?}", new_music);
 
-            if let Some(back_button_click) = ui_change.back_button_click {
-                if self.in_phone && self.in_app.is_some() && back_button_click {
-                    if self.in_app.as_deref() == Some("calling") {
-                        if self.selected_phone_book_character.is_some() {
-                            self.selected_phone_book_character = None;
-                        } else {
-                            if self.calling_active_page > 0 {
-                                self.calling_active_page -= 1;
-                            }
-                        }
-                    }
-                    if self.in_app.as_deref() == Some("messages") {
-                        self.phone_messages_state.entered_messages_by_sender = None;
-                        self.phone_messages_state.entered_messages_by_sender_name = None;
-                        self.phone_messages_state.messages_y_offset = 0.0;
-                    }
-                    if self.in_app.as_deref() == Some("progress") {
-                        self.phone_messages_state.messages_y_offset = 0.0;
-
-                        if self.progress_single_quest_selected.is_some() {
-                            self.progress_single_quest_selected = None;
-                            self.progress_quests_selected_hover = None;
-                        } else if self.progress_quest_selected.is_some() {
-                            self.progress_quest_selected = None;
-                            self.progress_quest_hover = None;
-                        }
-                    }
-                }
-            }
-            if let Some(forward_button_click) = ui_change.forward_button_click {
-                if self.in_phone && self.in_app.is_some() && forward_button_click {
-                    if self.in_app.as_deref() == Some("calling") {
-                        self.calling_active_page += 1;
-                    }
-                    self.phone_messages_state.messages_y_offset = 0.0;
+                    self.background_music.background_music = audio::Source::new(ctx, self.background_music.music_types.get(new_music).unwrap().clone()).unwrap();
+                    self.background_music.background_music.play(ctx);
+                    self.background_music.active_music_type = new_music.clone();
+                    self.background_music.background_music.set_volume(self.game_settings.volume);
 
                 }
             }
@@ -2521,7 +3189,7 @@ impl EventHandler for MainState {
                     println!("transitioning to world");
                     println!("player day of the week: {:?}", self.player.day_of_the_week);
                     println!("player time: {:?}", self.player.time);
-                    self.transition_state(ctx, GameStateType::World, false)?;
+                    self.transition_state(ctx, GameStateType::World)?;
                 }
             }
 
@@ -2616,14 +3284,28 @@ impl EventHandler for MainState {
 
 
 
-            if let Some(updated_time) = ui_change.updated_time {
-                self.player.time = updated_time;
-                self.time = updated_time;
-            }
+            // if let Some(updated_time) = ui_change.updated_time {
+            //     self.player.time = updated_time;
+            //     self.time = updated_time;
+            // }
 
         }
 
 
+
+        if let Some((_, fade_duration, _, time_before_fade)) = &mut self.phone_state_config.message {
+
+            if *time_before_fade > 0.0 {
+                *time_before_fade -= ctx.time.delta().as_millis() as f32;
+                println!("⏳ Phone message time before fade: {} ms", *time_before_fade);               
+            } else {
+                if *fade_duration <= 0.0 {
+                    self.phone_state_config.message = None;
+                } else {
+                    self.dirty = true;
+                }
+            }
+        }
 
 
 
@@ -2641,7 +3323,7 @@ impl EventHandler for MainState {
 
 
         if self.movie_playing_state.playing_movie {
-            self.current_state.update(ctx)?;
+            self.current_state.update(ctx, &mut self.player)?;
             
             if let Some(current_movie) = &mut self.movie_playing_state.current_movie {
 
@@ -2734,9 +3416,6 @@ impl EventHandler for MainState {
             return Ok(());
         }
 
-
-
-
         // Update cooldown timer
         if self.time_click_cooldown > 0.0 {
             self.time_click_cooldown -= ctx.time.delta().as_secs_f32();
@@ -2744,7 +3423,7 @@ impl EventHandler for MainState {
 
 
 
-        if !self.in_phone || self.in_app.is_none() {
+        if !self.phone_state_config.in_phone || self.phone_state_config.in_app.is_none() {
             self.phone_messages_state.entered_messages_by_sender = None;
             self.phone_messages_state.entered_messages_by_sender_name = None;
             self.calling_active_page = 0;
@@ -2756,7 +3435,7 @@ impl EventHandler for MainState {
 
 
 
-        if !self.in_phone && !self.in_dialogue {
+        if !self.phone_state_config.in_phone && !self.in_dialogue {
             // Check for new messages and add them to pending notifications
             if !self.player.phone_state.messages.messages.is_empty() {
                 let mut senders_to_notify = Vec::new();
@@ -2803,13 +3482,9 @@ impl EventHandler for MainState {
 
         // set in_phone to true if phone_dev_mode is true
         if self.player.phone_dev_mode {
-            self.in_phone = true;
+            self.phone_state_config.in_phone = true;
         }
-        if self.player.app_dev_mode.is_some() {
-            self.in_phone = true;
-            self.in_app = self.player.app_dev_mode.clone();
-        }
-        
+
         if self.image_caching_queue.len() > 0 {
             process_image_caching_queue(&mut self.image_caching_queue, &mut self.image_cache, ctx)?;
         }
@@ -2839,17 +3514,18 @@ impl EventHandler for MainState {
         }
 
 
-        if self.in_phone && &self.saving_player_alpha > &0.0 {
+        if self.phone_state_config.in_phone && &self.saving_player_alpha > &0.0 {
             self.saving_player_alpha -= ctx.time.delta().as_secs_f32();
             self.dirty = true;
         }
 
-        if self.in_app.is_some() && self.in_app.as_deref() == Some("save") {
+        if self.phone_state_config.in_app.is_some() && self.phone_state_config.in_app == Some(PhoneApp::Save) {
             save_player(&self.player);
             self.saving_player_alpha = 1.0;
+            self.phone_state_config.in_app = None;
         }
 
-        self.current_state.update(ctx)
+        self.current_state.update(ctx, &mut self.player)
     }
 
     fn draw(&mut self, ctx: &mut Context) -> GameResult {
@@ -2859,8 +3535,9 @@ impl EventHandler for MainState {
          //   println!("Redrawing screen...");
             let mut canvas = graphics::Canvas::from_frame(ctx, None);
             
+            self.dirty = false;
 
-
+            canvas.set_default_shader();
 
             // If we have an active movie, only draw the movie frames
             // if self.play_movie_dialogue.is_some() && !self.movie_frames.is_empty() {
@@ -2873,9 +3550,11 @@ impl EventHandler for MainState {
             // ... existing draw code ...
 
             // Draw shared elements first (background layer)
-          //  if !self.current_state.as_any().is::<HomePageState>() {
+
+
+            if !self.current_state.as_any().is::<TileMapState>() {
                 self.draw_shared_elements(ctx, &mut canvas)?;
-          //  }
+            }
             
             if self.movie_playing_state.playing_movie {
                 self.draw_movie(ctx, &mut canvas)?;
@@ -2883,20 +3562,27 @@ impl EventHandler for MainState {
 
 
             // Draw state-specific elements on top
-            self.current_state.draw(ctx, &mut canvas, &mut self.image_cache)?;
+            self.current_state.draw(ctx, &mut canvas, &mut self.image_cache, &mut self.player)?;
 
-            if !self.current_state.as_any().is::<HomePageState>() {
+            if !self.current_state.as_any().is::<HomePageState>() && !self.current_state.as_any().is::<DialogueState>() {
                 self.draw_ui(ctx, &mut canvas)?;
             }
-
+            
+            if self.current_state.as_any().is::<WorldState>() || self.current_state.as_any().is::<TileMapState>() {
+                self.draw_display_message(ctx, &mut canvas)?;
+            }
 
             canvas.finish(ctx)?;
 
-            self.dirty = false;
 
         }     
         
         Ok(())
+    }
+
+    fn key_up_event(&mut self, ctx: &mut Context, input: KeyInput) -> GameResult {
+
+        self.current_state.key_up_event(ctx, input)
     }
 
     fn key_down_event(&mut self, ctx: &mut Context, input: KeyInput, repeated: bool) -> GameResult {
@@ -2910,10 +3596,9 @@ impl EventHandler for MainState {
             if input.keycode == Some(KeyCode::Right) {
                 self.movie_playing_state.movie_playback_speed += 0.1;
             }
-            return Ok(());
         }
         
-        self.current_state.key_down_event(ctx, input, repeated)
+        self.current_state.key_down_event(ctx, input, repeated, &mut self.player)
     }
 
     fn mouse_button_down_event(
@@ -2936,9 +3621,18 @@ impl EventHandler for MainState {
         //     }
         //     return Ok(());
         // }
+        let window_size = ctx.gfx.window().inner_size();
+        let window_width = window_size.width as f32;
+        let window_height = window_size.height as f32;
+        let (viewport_width, viewport_height, offset_x, offset_y) =
         
+        self.current_state.get_scaled_dimensions(window_width, window_height);
 
-        if self.in_app.is_some() &&self.in_app == Some("progress".to_string()) {
+        if self.current_state.as_any().is::<TileMapState>() || self.current_state.as_any().is::<WorldState>() {
+            self.phone_mouse_button_down(ctx, button, x, y, viewport_width, viewport_height, offset_x, offset_y)?;
+        }
+
+        if self.phone_state_config.in_app.is_some() &&self.phone_state_config.in_app == Some(PhoneApp::Progress) {
             if button == event::MouseButton::Left {
                 if self.progress_quest_selected.is_some() && self.progress_quests_selected_hover.is_some() {
                     self.progress_single_quest_selected = Some(self.progress_quests_selected_hover.clone().unwrap());
@@ -2951,7 +3645,7 @@ impl EventHandler for MainState {
             }
         }
 
-        if self.in_app.is_some() && self.in_app.as_deref() == Some("calling") {
+        if self.phone_state_config.in_app.is_some() && self.phone_state_config.in_app == Some(PhoneApp::Calling) {
             if button == event::MouseButton::Left {
                 if self.phone_book_hover.is_some() && self.selected_phone_book_character.is_none() {
                     self.selected_phone_book_character = Some(self.phone_book_hover.clone().unwrap());
@@ -2959,8 +3653,40 @@ impl EventHandler for MainState {
             }
         }
 
+        if self.phone_state_config.in_app.is_some() && self.phone_state_config.in_app == Some(PhoneApp::Messages) && self.phone_messages_state.hovering_read_unread_message.is_some() {
+            if button == event::MouseButton::Left {
+                // Avoid holding an immutable borrow while attempting a mutable borrow:
+                // first obtain the sender key as an owned String, then use that to fetch/clone and later mutably borrow.
+                if let Some(sender_ref) = self.player.phone_state.messages.messages.keys().nth(self.phone_messages_state.hovering_read_unread_message.unwrap()) {
+                    let sender = sender_ref.clone();
+                    if let Some(messages_by_sender_ref) = self.player.phone_state.messages.messages.get(&sender) {
+                        self.phone_messages_state.entered_messages_by_sender = Some(messages_by_sender_ref.clone());
+                    }
+                    self.phone_messages_state.entered_messages_by_sender_name = Some(sender.clone());
+                    self.phone_messages_state.messages_y_offset = 0.0;
+                    self.phone_messages_state.optional_responses = None;
+                    // Now perform the mutable borrow safely using the owned sender String
+                    if let Some(messages_by_sender_mut) = self.player.phone_state.messages.messages.get_mut(&sender) {
+                        messages_by_sender_mut.read = true;
+                        if let Some(last_message) = messages_by_sender_mut.messages.last() {
+                            if last_message.optional_mc_responses.is_some() {
+                                self.phone_messages_state.optional_responses = last_message.optional_mc_responses.clone();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+
+
         // ... existing mouse_button code ...
-        self.current_state.mouse_button_down_event(ctx, button, x, y)
+        if !self.phone_state_config.in_phone {
+            self.current_state.mouse_button_down_event(ctx, button, x, y, &mut self.player)
+        } else {
+            Ok(())
+        }
+
     }
 
     fn text_input_event(&mut self, ctx: &mut Context, character: char) -> GameResult {
@@ -2996,43 +3722,57 @@ impl EventHandler for MainState {
         let adjusted_mouse_x = (mouse_pos.x - offset_x) / scale_x;
         let adjusted_mouse_y = (mouse_pos.y - offset_y) / scale_y;
 
-        self.current_state.mouse_motion_event(ctx, x, y, dx, dy)?;
-                        
+        if !self.phone_state_config.in_phone {
+            self.current_state.mouse_motion_event(ctx, x, y, dx, dy)?;
+        }                        
 
-
-        if self.in_app.is_some() && self.in_app.as_deref() == Some("calling") {
-
-
-            let (offset_x, offset_y) = get_phone_book_offsets_from_config();
-            let pos = get_first_phonebook_area_from_config();
-            
-            
-            // Check each phone book image
-            let mut temp_phone_book_hover = None;
-            for phone_book_image in &self.phone_book_images {
-                if phone_book_image.page == self.calling_active_page {
-                    // Calculate position for this specific image
-                    let image_x = pos.x + (phone_book_image.col_x * offset_x);
-                    let image_y = pos.y + (phone_book_image.row_y * offset_y);
-                    
-                    if adjusted_mouse_x >= image_x 
-                        && adjusted_mouse_x <= image_x + pos.width
-                        && adjusted_mouse_y >= image_y 
-                        && adjusted_mouse_y <= image_y + pos.height 
-                    {
-                        temp_phone_book_hover = Some(phone_book_image.name.clone());
-                        break;
-                    }
-                }
-            }
-            if temp_phone_book_hover != self.phone_book_hover {
-                self.phone_book_hover = temp_phone_book_hover;
-                self.dirty = true;
-            }
+        if self.current_state.as_any().is::<TileMapState>() || self.current_state.as_any().is::<WorldState>() {
+            self.check_phone_mouse(ctx, mouse_pos);
         }
 
 
-        if self.in_app.is_some() && self.in_app.as_deref() == Some("messages") {
+        if self.phone_state_config.in_app.is_some() && self.phone_state_config.in_app == Some(PhoneApp::Calling) {
+                        
+            // Check each phone book image
+            let mut temp_phone_book_hover = None;
+            if self.phone_state_config.calling_app_config.phone_book_page_map.len() > 0 {
+                for (x, max_x, y, max_y, name) in &self.phone_state_config.calling_app_config.phone_book_page_map {
+                    if &mouse_pos.x > x && &mouse_pos.x < max_x && &mouse_pos.y > y && &mouse_pos.y < max_y {
+                        temp_phone_book_hover = Some(name)
+
+                    }
+                }
+            }
+
+            // for phone_book_image in &self.phone_book_images {
+            //     if phone_book_image.page == self.calling_active_page {
+            //         // Calculate position for this specific image
+            //         let image_x = pos.x + (phone_book_image.col_x * offset_x);
+            //         let image_y = pos.y + (phone_book_image.row_y * offset_y);
+                    
+            //         if adjusted_mouse_x >= image_x 
+            //             && adjusted_mouse_x <= image_x + pos.width
+            //             && adjusted_mouse_y >= image_y 
+            //             && adjusted_mouse_y <= image_y + pos.height 
+            //         {
+            //             temp_phone_book_hover = Some(phone_book_image.name.clone());
+            //             break;
+            //         }
+            //     }
+            // }
+            if temp_phone_book_hover != self.phone_book_hover.as_ref() {
+                self.phone_book_hover = temp_phone_book_hover.cloned();
+                self.dirty = true;
+            }
+        }
+        if self.phone_book_hover.is_some() {
+            println!("Hovering over phone book contact: {:?}", self.phone_book_hover);
+        } else {
+            println!("Not hovering over any phone book contact");
+        }
+
+
+        if self.phone_state_config.in_app.is_some() && self.phone_state_config.in_app == Some(PhoneApp::Messages) {
 
             // Handle scrolling
             if ctx.mouse.button_pressed(event::MouseButton::Left) {
@@ -3040,62 +3780,21 @@ impl EventHandler for MainState {
                 self.dirty = true;
             }
     
+            
             // Reset hover state
             let mut temp_hovering_read_unread_message = None;
     
             if self.phone_messages_state.entered_messages_by_sender.is_none() {
-                // Get message configuration
-                let pos = get_read_unread_message_config();
-        
-                // Collect and sort messages by time (same logic as in draw)
-                let mut recent_messages: Vec<(u32, &String, &MessagesBySender)> = Vec::new();
 
-                for (sender, messages_by_sender) in &self.player.phone_state.messages.messages {
-                    let last_message: &Message = messages_by_sender.messages.last().unwrap();
-                    recent_messages.push((last_message.timestamp, &sender, &messages_by_sender));
-                }                
-                
-                // Sort by time (most recent first)
-                recent_messages.sort_by(|a, b| b.0.cmp(&a.0));
-        
-                // Check each message area for hover
-                for (i, (_time, sender, messages_by_sender)) in recent_messages.iter().enumerate() {
-                    let y_offset = 250.0 * i as f32 + self.phone_messages_state.messages_y_offset;
-                    
-                    // Calculate message area position with current offset
-                    let message_x = pos.x;
-                    let message_y = pos.y + y_offset;
-                    
-                    // Calculate the visible area boundaries in scaled coordinates
-                    let scaled_message_y = message_y * scale_y + offset_y;
-                    let visible_top = offset_y + 140.0 * scale_y;
-                    let visible_bottom = offset_y + viewport_height - 480.0 * scale_y;
-                    
-                    // Only process click if message is within the visible area
-                    if scaled_message_y >= visible_top && scaled_message_y <= visible_bottom {
-                        // Check if mouse is within message area
-                        if adjusted_mouse_x >= message_x 
-                            && adjusted_mouse_x <= message_x + pos.width
-                            && adjusted_mouse_y >= message_y 
-                            && adjusted_mouse_y <= message_y + pos.height {
-                            temp_hovering_read_unread_message = Some(i as u8);
-                            if ctx.mouse.button_pressed(event::MouseButton::Left) {
-                                self.phone_messages_state.entered_messages_by_sender = Some((*messages_by_sender).clone());
-                                self.phone_messages_state.entered_messages_by_sender_name = Some((*sender).clone());
-                                self.phone_messages_state.messages_y_offset = 0.0;
-                                self.phone_messages_state.optional_responses = None;
-                                // Mark all messages as read for this sender
-                                if let Some(messages_by_sender) = self.player.phone_state.messages.messages.get_mut(&sender.to_string()) {
-                                    messages_by_sender.read = true;
-                                    if(messages_by_sender.messages.len() > 0) {
-                                        if messages_by_sender.messages.last().unwrap().optional_mc_responses.is_some() {
-                                            self.phone_messages_state.optional_responses = Some(messages_by_sender.messages.last().unwrap().optional_mc_responses.clone().unwrap_or_default());
-                                        }
-                                    }
-                                }
-                                
-                            }
-                            break;
+      
+                if self.phone_messages_state.messages_locations.len() > 0 {
+                    for (x, max_x, y, max_y, index) in &self.phone_messages_state.messages_locations {
+                        if mouse_pos.x >= *x 
+                            && mouse_pos.x <= *max_x
+                            && mouse_pos.y >= *y 
+                            && mouse_pos.y <= *max_y {
+                                temp_hovering_read_unread_message = Some(*index);
+                                break;
                         }
                     }
                 }
@@ -3134,7 +3833,7 @@ impl EventHandler for MainState {
 
         let mut temp_progress_quest_hover = None;
 
-        if self.in_app.is_some() && self.in_app.as_deref() == Some("progress") {
+        if self.phone_state_config.in_app.is_some() && self.phone_state_config.in_app == Some(PhoneApp::Progress) {
             // Reset hover state first
             
             
@@ -3230,86 +3929,50 @@ impl EventHandler for MainState {
         
         // Check for ui button hovers
         if !self.in_dialogue {
-            let pos = read_top_right_ui_config();
-            if adjusted_mouse_x >= pos.bag_image.x 
-                && adjusted_mouse_x <= pos.bag_image.x + pos.bag_image.width
-                && adjusted_mouse_y >= pos.bag_image.y 
-                && adjusted_mouse_y <= pos.bag_image.y + pos.bag_image.height {
-                if !self.ui_hovers.bag_hover {
-                    self.dirty = true;
-                }
-                self.ui_hovers.bag_hover = true;
-            } else if self.ui_hovers.bag_hover {
-                self.dirty = true;
-                self.ui_hovers.bag_hover = false;
-            }
-            
 
-            if adjusted_mouse_x >= pos.settings_image.x 
-                && adjusted_mouse_x <= pos.settings_image.x + pos.settings_image.width
-                && adjusted_mouse_y >= pos.settings_image.y 
-                && adjusted_mouse_y <= pos.settings_image.y + pos.settings_image.height {
-                if !self.ui_hovers.settings_hover {
-                    self.dirty = true;
+            let mut new_top_right_ui_hover: Option<usize> = None;
+            for (i, _) in TOP_RIGHT_UI.iter().enumerate() {
+
+                if mouse_pos.x >= offset_x + viewport_width - (TOP_RIGHT_UI.len() - i)  as f32 * viewport_width * 0.05
+                    && mouse_pos.x <= offset_x + viewport_width - (TOP_RIGHT_UI.len() - i -1)  as f32 * viewport_width * 0.05
+                    && mouse_pos.y >= 0.0
+                    && mouse_pos.y <= offset_y + 0.09 * viewport_height{
+
+                        new_top_right_ui_hover = Some(i);
+                        break;
+                } else {
+                    new_top_right_ui_hover = None;
                 }
-                self.ui_hovers.settings_hover = true;
-            } else if self.ui_hovers.settings_hover {
-                self.dirty = true;
-                self.ui_hovers.settings_hover = false;
             }
-                
-            if adjusted_mouse_x >= pos.map_image.x 
-                && adjusted_mouse_x <= pos.map_image.x + pos.map_image.width
-                && adjusted_mouse_y >= pos.map_image.y 
-                && adjusted_mouse_y <= pos.map_image.y + pos.map_image.height {
-                if !self.ui_hovers.map_hover {
-                    self.dirty = true;
-                }
-                self.ui_hovers.map_hover = true;
-            } else if self.ui_hovers.map_hover {
+            if self.top_right_ui_hover != new_top_right_ui_hover {
+                self.top_right_ui_hover = new_top_right_ui_hover;
                 self.dirty = true;
-                self.ui_hovers.map_hover = false;
             }
 
-            if adjusted_mouse_x >= pos.time_image.x 
-                && adjusted_mouse_x <= pos.time_image.x + pos.time_image.width
-                && adjusted_mouse_y >= pos.time_image.y 
-                && adjusted_mouse_y <= pos.time_image.y + pos.time_image.height {
-                if !self.ui_hovers.time_hover {
-                    self.dirty = true;
-                }
-                self.ui_hovers.time_hover = true;
-            } else if self.ui_hovers.time_hover {
-                self.dirty = true;
-                self.ui_hovers.time_hover = false;
-            }
-        } else {
-
-            self.ui_hovers.bag_hover = false;
-            self.ui_hovers.settings_hover = false;
-            self.ui_hovers.map_hover = false;
-            self.ui_hovers.time_hover = false;
         }
 
         if ctx.mouse.button_pressed(event::MouseButton::Left) && !self.in_dialogue  {
-            if self.player.building == "world" && self.ui_hovers.time_hover == true {
-                // Only process click if cooldown has expired
-                if self.time_click_cooldown <= 0.0 && self.player.time < 3 {
-                    self.player.time += 1;
-                    self.time += 1;
-                    if self.time == 3 {
-                        self.transition_state(ctx, GameStateType::World, false)?;
+            if let Some(hover) = self.top_right_ui_hover {
+                
+                if TOP_RIGHT_UI[hover as usize] == "time" && self.player.building == "world" {
+                    // Only process click if cooldown has expired
+                    if self.time_click_cooldown <= 0.0 && self.player.time < 3 {
+                        self.player.time += 1;
+                        self.time += 1;
+                        if self.time == 3 {
+                            self.transition_state(ctx, GameStateType::World)?;
+                        }
+                        self.time_click_cooldown = 0.5; // Set cooldown to 500ms
                     }
-                    self.time_click_cooldown = 0.5; // Set cooldown to 500ms
                 }
-            }
-            if self.player.building != "world" && self.ui_hovers.map_hover == true && self.player.exit_lock == false {
-                // Only process click if cooldown has expired
-                if self.time_click_cooldown <= 0.0 {
-                    self.player.building = "world".to_string();
-                    self.player.location = "city".to_string();
-                    self.transition_state(ctx, GameStateType::World, false)?;
-                    self.time_click_cooldown = 0.5; // Set cooldown to 500ms
+                if TOP_RIGHT_UI[hover as usize] == "map" && self.player.building != "world" && self.player.exit_lock == false {
+                    // Only process click if cooldown has expired
+                    if self.time_click_cooldown <= 0.0 {
+                        self.player.building = "world".to_string();
+                        self.player.location = "city".to_string();
+                        self.transition_state(ctx, GameStateType::TileMapState)?;
+                        self.time_click_cooldown = 0.5; // Set cooldown to 500ms
+                    }
                 }
             }
         }
@@ -3331,7 +3994,8 @@ impl EventHandler for MainState {
         Ok(())
     }
 
-    fn resize_event(&mut self, _ctx: &mut Context, _width: f32, _height: f32) -> GameResult {
+    fn resize_event(&mut self, ctx: &mut Context, w: f32, h: f32) -> GameResult {
+    
     self.dirty = true;
     Ok(())
     }
@@ -3346,10 +4010,10 @@ pub fn main() -> GameResult {
     let args: Vec<String> = std::env::args().collect();
     let dev_mode = args.contains(&"--dev".to_string());
     let phone_dev_mode = args.contains(&"--phone".to_string());
-    let app_dev_mode = args.iter()
-        .position(|arg| arg == "--app")
-        .and_then(|i| args.get(i + 1))
-        .map(|s| s.to_string());
+    // let app_dev_mode = args.iter()
+    //     .position(|arg| arg == "--app")
+    //     .and_then(|i| args.get(i + 1))
+    //     .map(|s| s.to_string());
     let dialogue_dev_mode = args.contains(&"--dialogue".to_string());
     let skip_gateways = args.contains(&"--skip".to_string());
 
@@ -3358,12 +4022,9 @@ pub fn main() -> GameResult {
     player.dialogue_dev_mode = dialogue_dev_mode;
 
     player.dev_mode = dev_mode;  // Set the dev_mode flag
-    player.app_dev_mode = app_dev_mode;
 
     player.phone_dev_mode = phone_dev_mode;
-    if player.app_dev_mode.is_some(){
-        player.phone_dev_mode = true;
-    }
+
     let game = 1;
     if game == 1 {
         play(player, skip_gateways)
@@ -3375,9 +4036,13 @@ pub fn main() -> GameResult {
 
 
 pub fn play(player: Player, skip_gateways: bool) -> GameResult {
-    let cb = ggez::ContextBuilder::new("visual_novel", "you")
+    let cb = ggez::ContextBuilder::new("Slave Harem", "Stunning Kitty")
         .add_resource_path("./resources")
-        .window_setup(ggez::conf::WindowSetup::default().title("Visual Novel"))
+        .window_setup(ggez::conf::WindowSetup::default()
+        .title("Slave Harem")
+        .samples(ggez::conf::NumSamples::Four)
+        .icon("/phone_ui/icons/lust.png")
+    )
         .window_mode(ggez::conf::WindowMode::default()
             .dimensions(1920.0, 1080.0)
             .resizable(true)
@@ -3415,6 +4080,10 @@ fn check_image_cache<'a>(image_cache: &'a mut HashMap<String, Image>, ctx: &Cont
         image_cache.insert(path.to_string(), image);
     }
     Ok(image_cache.get(path).unwrap())
+}
+
+fn remove_from_image_cache(image_cache: &mut HashMap<String, Image>, path: &str) {
+    image_cache.remove(path);
 }
 
 
@@ -3463,54 +4132,221 @@ fn queue_gateway_hover_images(image_caching_queue: &mut VecDeque<String>, buildi
 
 
 
-fn check_phone_book_images(phone_book_images: &mut Vec<PhoneBookImage>, character_stats: &AllCharacterStats, ctx: &mut Context, phone_book_images_cache: &mut HashMap<String, Image>, phone_book_images_cache_hover: &mut HashMap<String, Image>) {
+fn check_phone_book_images(phone_book_images: &mut HashMap<usize, Vec<PhoneBookImage>>, character_stats: &AllCharacterStats, ctx: &mut Context) {
     let mut page = 0;
+
     phone_book_images.clear();
-    for (i, (name, character)) in character_stats.characters.iter()
-    .filter(|(_, character)| character.phone_number)
-    .enumerate() {         
-
-        // Calculate page number
-        page = i / 6;        
         
-        let image_path = format!("/phone_ui/calling/icons/{}.webp", name.to_lowercase());
-        let hover_image_path = format!("/phone_ui/calling/icons/{}_hover.webp", name.to_lowercase());
+    let total_phone_book = PHONEBOOK_IMAGES_PER_ROW * 3; // images per page
 
-        if !&phone_book_images_cache.contains_key(&image_path) {
-            if let Ok(image) = Image::from_path(ctx, &image_path) {
-                phone_book_images_cache.insert(name.clone(), image);
-            } else {
-                println!("Failed to load image: {:?}", image_path);
-            }
-        }
-        if !&phone_book_images_cache_hover.contains_key(&hover_image_path) {
-            if let Ok(hover_image) = Image::from_path(ctx, &hover_image_path) {
-                phone_book_images_cache_hover.insert(name.clone(), hover_image);
-            } else {
-                println!("Failed to load hover image: {:?}", hover_image_path);
-            }
-        }
+    for (i, (name, _character)) in character_stats.characters.iter()
+    .filter(|(_, character)| character.phone_number)
+    .enumerate() {            
+        let image_path = format!("/phone_ui/calling/icons/{}.png", name.to_lowercase());
 
         // Calculate row and column within the current page
-        let row = (i % 6) / 2;
-        let col = (i % 6) % 2;
-        
+        let row = (i % total_phone_book) / PHONEBOOK_IMAGES_PER_ROW;
+        let col = (i % total_phone_book) % PHONEBOOK_IMAGES_PER_ROW;
 
+        // Calculate page number
+        page = i / total_phone_book;
         
         let col_x = col as f32;
         let row_y = row as f32;
                     
-        phone_book_images.push(PhoneBookImage {
-            image: image_path,
-            hover_image: hover_image_path,
-            name: name.clone(),
-            col_x,
-            row_y,
-            page: page as i32,
-        });
+        let page_numbers = phone_book_images.get_mut(&page);
+        if let Some(existing_page) = page_numbers {
+            existing_page.push(PhoneBookImage {
+                image: image_path,
+                name: name.clone(),
+                col_x,
+                row_y,
+                page: page as i32,
+            });
+        } else {
+            phone_book_images.insert(page, vec![PhoneBookImage {
+                image: image_path.clone(),
+                name: name.clone(),
+                col_x,
+                row_y,
+                page: page as i32,
+            }]);
+
+        }
     }
 
     
 }
 
 
+// fn calculate_movie_scale_and_position(
+//     frame_width: f32,
+//     frame_height: f32,
+//     viewport_width: f32,
+//     viewport_height: f32,
+//     offset_x: f32,
+//     offset_y: f32,
+//     display_type: &MovieDisplayType,
+// ) -> (f32, f32, f32) {
+//     let scale: f32;
+//     let dest_x: f32;
+//     let dest_y: f32;
+
+//     match display_type {
+//         MovieDisplayType::Fullscreen => {
+//             scale = viewport_height / frame_height;
+//             dest_x = offset_x + (viewport_width - frame_width * scale) / 2.0;
+//             dest_y = offset_y;
+//         }
+//         MovieDisplayType::Right => {
+//             let scale: f32 = viewport_height / frame_height as f32;
+//             let scaled_video_width = frame_width as f32 * scale;
+
+//             // Position the video on the right side of the viewport
+//             let dest_x = offset_x + viewport_width - scaled_video_width;
+//             let dest_y = (win_height - frame_height) as f32 * scale) / 2.0;
+//         }
+//         MovieDisplayType::Left => {
+//             scale = viewport_height / frame_height;
+//             dest_x = offset_x;
+//             dest_y = offset_y + (viewport_height - frame_height * scale) / 2.0;
+//         }
+//         MovieDisplayType::Phone => {
+//             scale = (viewport_height * 0.8) / frame_height;
+//             dest_x = offset_x + (viewport_width - frame_width * scale) / 2.0;
+//             dest_y = offset_y + (viewport_height - frame_height * scale) / 2.0;
+//         }
+//     }
+
+//     (scale, dest_x, dest_y)
+// }
+
+
+
+fn draw_image_with_optional_hover(
+    canvas: &mut graphics::Canvas,
+    glow_shader: &graphics::Shader,
+    image: &Image,
+    scale_x: f32,
+    scale_y: f32,
+    x_pos: f32,
+    y_pos: f32,
+    hover: bool,
+    outer_glow_size: f32
+) -> GameResult {
+    if hover {
+        canvas.set_shader(glow_shader);
+        // canvas.draw(image, DrawParam::default()
+        //     .scale([scale_x * (1.0 + outer_glow_size), scale_y  * (1.0 + outer_glow_size)])
+        //     .dest([x_pos - (outer_glow_size * 0.5) * image.width() as f32 * scale_x, y_pos - (outer_glow_size * 0.5) * image.height() as f32 * scale_y])
+        //     .color([1.0, 1.0, 1.0, 1.0]));
+
+        
+        canvas.draw(image, DrawParam::default()
+            .scale([scale_x + (outer_glow_size / image.width() as f32), scale_y + (outer_glow_size / image.height() as f32)])
+            .dest([x_pos - outer_glow_size * 0.5, y_pos - outer_glow_size * 0.5])
+            .color([1.0, 1.0, 1.0, 1.0]));
+
+        canvas.set_default_shader();
+    }
+
+    canvas.draw(image, DrawParam::default()
+        .scale([scale_x, scale_y])
+        .dest([x_pos, y_pos]) // fixed: was scale_y
+        .color(if hover { [1.2, 1.2, 1.2, 1.0] } else { [1.0, 1.0, 1.0, 1.0] }));
+
+    Ok(())
+}
+
+
+
+fn draw_image_with_blur(
+    ctx: &mut Context,
+    canvas: &mut graphics::Canvas,
+    blur_shader: &graphics::Shader,
+    params: &ShaderParams<BlurUniforms>,
+    second_pass_params: &ShaderParams<BlurUniforms>,
+    image: &Image,
+    scale_x: f32,
+    scale_y: f32,
+    x_pos: f32,
+    y_pos: f32,
+) -> GameResult {
+    let format = ctx.gfx.surface_format();
+
+    // First pass (horizontal blur)
+    let first_pass_image = graphics::Image::new_canvas_image(ctx, format, image.width(), image.height(), 1);
+    let mut first_pass_canvas = graphics::Canvas::from_image(ctx, first_pass_image.clone(), Some(graphics::Color::new(0.0, 0.0, 0.0, 0.0)));
+
+    first_pass_canvas.set_shader(blur_shader);
+    first_pass_canvas.set_shader_params(params);
+    first_pass_canvas.draw(
+        image,
+        DrawParam::default().dest([0.0, 0.0]),
+    );
+    first_pass_canvas.set_default_shader();
+    first_pass_canvas.finish(ctx)?;
+
+    // Second pass (vertical blur)
+    let second_pass_image = graphics::Image::new_canvas_image(ctx, format, image.width(), image.height(), 1);
+    let mut second_pass_canvas = graphics::Canvas::from_image(ctx, second_pass_image.clone(), Some(graphics::Color::new(0.0, 0.0, 0.0, 0.0)));
+
+    second_pass_canvas.set_shader(blur_shader);
+    second_pass_canvas.set_shader_params(second_pass_params);
+    second_pass_canvas.draw(
+        &first_pass_image,
+        DrawParam::default().dest([0.0, 0.0]),
+    );
+    second_pass_canvas.set_default_shader();
+    second_pass_canvas.finish(ctx)?;
+
+    // Draw the final blurred image to the main canvas
+    canvas.draw(
+        &second_pass_image,
+        DrawParam::default()
+            .scale([scale_x, scale_y])
+            .dest([x_pos, y_pos]),
+    );
+
+    Ok(())
+}
+
+
+
+
+
+
+
+// fn draw_glass(
+//     ctx: &mut Context,
+//     canvas: &mut graphics::Canvas,
+//     glass_shader: &graphics::Shader,
+//     glass_params: &ShaderParams<GlassUniforms>,
+//     mesh: &graphics::Mesh,
+//     x_pos: f32,
+//     y_pos: f32,
+//     width: u32,
+//     height: u32,
+// ) -> GameResult {
+//     let format = ctx.gfx.surface_format();
+
+//     let glass_image = graphics::Image::new_canvas_image(ctx, format, width, height, 1);
+//     let mut glass_canvas = graphics::Canvas::from_image(ctx, glass_image.clone(), Some(graphics::Color::new(0.0, 0.0, 0.0, 0.0)));
+
+//     glass_canvas.set_shader(glass_shader);
+//     glass_canvas.set_shader_params(glass_params);
+//     glass_canvas.draw(
+//         mesh,
+//         DrawParam::default().dest([0.0, 0.0]),
+//     );
+//     glass_canvas.set_default_shader();
+//     glass_canvas.finish(ctx)?;
+
+//     canvas.draw(
+//         &glass_image,
+//         DrawParam::default()
+//             .dest([x_pos, y_pos]),
+//     );
+
+//     Ok(())
+// }

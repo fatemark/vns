@@ -31,6 +31,12 @@ pub struct Location {
     pub gateways: Option<Vec<GateWay>>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct ExitConfig {
+    #[serde(flatten)]
+    locations: std::collections::HashMap<String, Vec<String>>,
+}
+
 impl Default for Location {
     fn default() -> Self {
         Location {
@@ -89,37 +95,51 @@ impl Default for DisabledGateway {
 
 
 pub fn get_location(player: &Player) -> Location {
-    let exit = true;
+
     let gateways = get_gateways(&player.building, &player.location, &player.time);
     let gateways_cloned = gateways.clone();
 
     if player.dev_mode && player.location != "city" {
-        let characters = get_dev_mode_characters(&player, exit, gateways);
+        let characters = get_dev_mode_characters(&player, true, gateways);
         println!("getting dev mode characters");
         return Location { name: player.location.clone(), characters: Some(characters), exit_location: Some("facade".to_string()), exit_building: None, exit: true, gateways: gateways_cloned };
     }
 
-    if player.building == "school" {
-        get_school_location(&player, exit, gateways)
-    } else if player.building == "mina_home" {
-        get_mina_home_location(&player, exit, gateways)
-    } else if player.building == "world" {
-        get_world_location(&player, exit, gateways)
-    } else if player.building == "hospital" {
-        get_hospital_locations(&player, exit, gateways)
-    } else if player.building == "susie_home" {
-        get_susie_home_locations(&player, exit, gateways)
-    } else if player.building == "trucy_home" {
-        get_trucy_home_locations(&player, exit, gateways)
-    } else if player.building == "rose_home" {
-        get_rose_home_locations(&player, exit, gateways)
-    } else if player.building == "mall" {
-        get_mall_locations(&player, exit, gateways)
-    } else if player.building == "nightclub" {
-        get_nightclub_locations(&player, exit, gateways)
+    let mut exit = false;
+    let mut exit_location = None;
+    let mut exit_building = Some(player.building.clone());
+
+    if &player.location == "facade" {
+        exit_building = Some("world".to_string());
+        exit_location = Some("city".to_string());
+        exit = true;
     } else {
-        Location { name: player.location.clone(), characters: None, exit_location: None, exit_building: None, exit: false, gateways: None }
+        let exit_result = get_exit(&player.location, &player.building);
+        if let Ok((has_exit, loc)) = exit_result {
+            exit = has_exit;
+            if has_exit {
+                exit_location = Some(loc);
+            }
+        }
     }
+
+
+    let character_activated = check_character_activation(player);
+    let mut characters = Vec::new();
+    characters = if character_activated.is_some() { 
+        let char_name = character_activated.unwrap();
+        characters.push(Character { 
+            name: char_name.clone(), 
+            position: get_character_position(&player.building, &player.location, &char_name)
+        });
+        characters
+    } else {
+        characters
+    };
+
+    
+    Location { name: player.location.clone(), characters: if characters.is_empty() { None } else { Some(characters) }, exit_location, exit_building, exit, gateways }
+
 }
 
 pub fn get_dev_mode_characters(player: &Player, exit: bool, gateways: Option<Vec<GateWay>>) -> Vec<Character> {
@@ -251,9 +271,47 @@ pub fn write_character_position(building: &str, location: &str, name: &str, posi
     let _ = std::fs::write(&path, json);
 }
 
+pub fn get_exit(location: &str, building: &str) -> Result<(bool, String), std::io::Error> {
+    let path = format!("resources/locations/{}/{}_location_exits.json", building, building);
+    match std::fs::read_to_string(&path) {
+        Ok(content) => {
+            let config: Result<ExitConfig, _> = serde_json::from_str(&content);
+            match config {
+                Ok(exit_config) => {
+                    // Look for the current location in the hashmap
+                    if let Some(exits) = exit_config.locations.get(location) {
+                        if let Some(first_exit) = exits.first() {
+                            println!("Found exit for {}: {}", path, first_exit);
+                            Ok((true, first_exit.clone()))
+                        } else {
+                            println!("No exits found for {} in config", path);
+                            Ok((false, String::new()))
+                        }
+                    } else {
+                        println!("No exit config found for {} in config", path);
+                        Ok((false, String::new()))
+                    }
+                },
+                Err(e) => {
+                    println!("Error parsing exit config for {}: {}", path, e);
+                    Ok((false, String::new()))
+                }
+            }
+        }
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                println!("Exit config file not found for {}: {}", path, e);
+                Ok((false, String::new()))
+            } else {
+                println!("Error reading exit config for {}: {}", path, e);
+                Err(e)
+            }
+        }
+    }
+}
 
 pub fn get_gateways(building: &str, location: &str, time: &u8) -> Option<Vec<GateWay>> {
-    let path = format!("resources/locations/{}/{}/gateways/gateways_config.json", building, location.to_lowercase());
+    let path = if *time < 3 { format!("resources/locations/{}/{}/gateways/gateways_config.json", building, location.to_lowercase()) } else { format!("resources/locations/{}/{}/night_gateways/gateways_config.json", building, location.to_lowercase()) };
     
     // Try to read existing config file first
     let mut existing_gateways = if let Ok(gateways) = std::fs::read_to_string(&path) {
@@ -516,441 +574,441 @@ pub fn initialize_disabled_gateways(player: &mut Player) {
 
     
 
-    let city_gateways = get_gateways("world", "city", &0).unwrap();
-    for gw in city_gateways {
-        if gw.leading_to_location != "mina_home" && gw.leading_to_location != "school" && gw.leading_to_location != "hospital" && gw.leading_to_location != "susie_home" {
-            if gw.leading_to_location == "rose_home" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Mom is still in New York".to_string(),
-                    unlockable_by_item: None,
-                });
-            } else if gw.leading_to_location == "lin_home" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Lin's dad is really scary".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "lin_home" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Lin's dad is really scary".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "factory" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "The factory is way too far".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "warehouse" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "I wonder what they're storing in there".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "forest_lodge" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Wonder who lives in there".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "winter_town" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "What's happening in the mountains?".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "ardulin" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "There is something off about those peaks".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "gate_of_ardulin" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Looks like some kind of train station at the base of the mountain".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "castle" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Why is there a castle in this remote place?".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "island_shed" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "If I had a boat, i could check it out".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "beach_bar" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Mom wouldn't like me going to a bar".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "lisa_home" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Lisa lives here. Not chancing it".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "isabel_home" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "I believe Isabel lives here".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "restaurant" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "A nice place for a date".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "hostel" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "I wonder who runs this place".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "highend_apartments" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Wish I could afford this place".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "brown_apartments" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "This looks like some soviet building".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "light_brown_apartments2" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "What an ugly building".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "blue_apartments" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "I believe some of my classmates live here".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "red_apartments" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "I think this will get demolished soon".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "stadium" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Does Xes city even have a sports team?".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "bakery" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "I should get Mina some cakes sometime".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "office" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Mina works here but I don't think I can go in".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "nightbar" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "I don't think they would let me in".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "french_fries" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "This seems unhealthy".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "convenience_store" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "It's still closed".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "green_apartments" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Doesn't someone I know live here?".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "light_brown_apartments" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "This building seems unstable".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "mall" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Wish I had some money".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "police" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "I don't have any business here".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "hotel" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Not a lot of tourists here".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "bank" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "I'm broke".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "city_hall" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "I shouldn't go in there".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "bobby_home" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Bobby lives here".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "kathy_home" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "This is a nice house".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "mayor_home" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "This is the mayor's residence".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "park" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Who even goes walking in this park?".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "barn" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Who builds a barn in the middle of the city?".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "nightclub" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "I shouldn't go to a nightclub".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "airport" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "I wish mom would return".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else if gw.leading_to_location == "trucy_home" {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "Aunt Trucy lives here".to_string(),
-                    unlockable_by_item: None,
-                });    
-            } else {
-                add_disabled_gateway(player, DisabledGateway {
-                    building: "world".to_string(),
-                    location: "city".to_string(),
-                    time: None, 
-                    gateway: gw.leading_to_location.clone(),
-                    any_time_disabled: true,
-                    message: "I can't go in here yet".to_string(),
-                    unlockable_by_item: None,
-                });
-            }
-        }
-    }
+    // let city_gateways = get_gateways("world", "city", &0).unwrap();
+    // for gw in city_gateways {
+    //     if gw.leading_to_location != "mina_home" && gw.leading_to_location != "school" && gw.leading_to_location != "hospital" && gw.leading_to_location != "susie_home" {
+    //         if gw.leading_to_location == "rose_home" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Mom is still in New York".to_string(),
+    //                 unlockable_by_item: None,
+    //             });
+    //         } else if gw.leading_to_location == "lin_home" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Lin's dad is really scary".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "lin_home" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Lin's dad is really scary".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "factory" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "The factory is way too far".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "warehouse" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "I wonder what they're storing in there".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "forest_lodge" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Wonder who lives in there".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "winter_town" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "What's happening in the mountains?".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "ardulin" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "There is something off about those peaks".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "gate_of_ardulin" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Looks like some kind of train station at the base of the mountain".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "castle" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Why is there a castle in this remote place?".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "island_shed" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "If I had a boat, i could check it out".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "beach_bar" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Mom wouldn't like me going to a bar".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "lisa_home" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Lisa lives here. Not chancing it".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "isabel_home" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "I believe Isabel lives here".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "restaurant" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "A nice place for a date".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "hostel" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "I wonder who runs this place".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "highend_apartments" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Wish I could afford this place".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "brown_apartments" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "This looks like some soviet building".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "light_brown_apartments2" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "What an ugly building".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "blue_apartments" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "I believe some of my classmates live here".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "red_apartments" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "I think this will get demolished soon".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "stadium" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Does Xes city even have a sports team?".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "bakery" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "I should get Mina some cakes sometime".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "office" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Mina works here but I don't think I can go in".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "nightbar" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "I don't think they would let me in".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "french_fries" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "This seems unhealthy".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "convenience_store" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "It's still closed".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "green_apartments" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Doesn't someone I know live here?".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "light_brown_apartments" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "This building seems unstable".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "mall" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Wish I had some money".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "police" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "I don't have any business here".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "hotel" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Not a lot of tourists here".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "bank" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "I'm broke".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "city_hall" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "I shouldn't go in there".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "bobby_home" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Bobby lives here".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "kathy_home" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "This is a nice house".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "mayor_home" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "This is the mayor's residence".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "park" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Who even goes walking in this park?".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "barn" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Who builds a barn in the middle of the city?".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "nightclub" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "I shouldn't go to a nightclub".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "airport" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "I wish mom would return".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else if gw.leading_to_location == "trucy_home" {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "Aunt Trucy lives here".to_string(),
+    //                 unlockable_by_item: None,
+    //             });    
+    //         } else {
+    //             add_disabled_gateway(player, DisabledGateway {
+    //                 building: "world".to_string(),
+    //                 location: "city".to_string(),
+    //                 time: None, 
+    //                 gateway: gw.leading_to_location.clone(),
+    //                 any_time_disabled: true,
+    //                 message: "I can't go in here yet".to_string(),
+    //                 unlockable_by_item: None,
+    //             });
+    //         }
+    //     }
+    // }
   
 }

@@ -11,26 +11,14 @@ use std::thread;
 use std::any::Any;
 
 
-use crate::{GameState, MainState, ScaledDrawing, DialogueState, GameStateType, UIChange};
+use crate::{GameState, MainState, ScaledDrawing, DialogueState, GameStateType, UIChange, draw_image_with_optional_hover};
 use crate::constants::{BACKGROUND_HEIGHT, BACKGROUND_WIDTH};
 
 use crate::player::{Player, PlayerStats};
 use crate::locations::{Location, get_location, write_gateways, write_character_position, get_default_location, DisabledGateway};
 use crate::helper::{format_number, format_bank_balance};
 use crate::quests::{Quest, QuestItem, check_active_quest, QuestItemInitiator};
-use crate::phone::{
-    Phone,
-     write_phone,
-     get_phone, 
-     get_phone_physical_buttons, 
-     write_phone_physical_buttons, 
-     PhonePhysicalButtons, 
-     get_first_phonebook_area_from_config,
-     get_small_phone_icon_debug_config,
-     get_read_unread_message_config,
-     write_read_unread_message_config,
-     PhoneLocation};
-use crate::phone_apps::messages::{Messages, MessagesBySender, Message, get_unix_time};
+
 
 const STATS_FONT: &str = "MeowScript";
 const DEFAULT_STAT_TEXT_COLOR: graphics::Color = graphics::Color::new(0.0, 0.0, 0.0, 1.0);
@@ -58,7 +46,6 @@ pub struct Position {
 
 // Add these fields to WorldState
 pub struct WorldState {
-    player: Player,
     current_location: Location,
     pub is_hovering: Option<String>,
     dev_mode: bool,
@@ -70,51 +57,22 @@ pub struct WorldState {
     is_hovering_gateway: bool,
     hover_gateway_index: Option<usize>,
     exit_hover: bool,
-    small_phone_hover: bool,
-    in_phone: bool,
-    phone: Phone,
-    phone_hover: bool,
-    phone_button_hover: Option<String>,
-    phone_dev_mode_options: DevMode,
-    in_app: Option<String>,
-    phone_physical_buttons_state: PhonePhysicalButtonsState,
     offsets: (f32, f32),
-    message: Option<(String, f32)>,
     sleep: bool,
     background_width: f32,
     background_height: f32,
     active_quest_initiator: Option<QuestItemInitiator>,
     dirty: bool,
+    displayed_message: Option<String>,
+    glow_shader: graphics::Shader,
+
 }
 
-pub struct PhonePhysicalButtonsState {
-    phone_physical_buttons: PhonePhysicalButtons,
-    phone_physical_home_button_hover: bool,
-    phone_physical_back_button_hover: bool,
-    phone_physical_back_button_clicked: bool,
-    phone_physical_forward_button_hover: bool,
-    phone_physical_forward_button_clicked: bool,
-}
-
-pub struct DevMode {
-    phone_dev_mode: bool,
-    home_button_select:bool,
-    back_button_select: bool,
-    forward_button_select: bool,
-    dev_phone_selected: bool,
-    dev_phone_button_selected: bool,
-    dev_phone_button_hover_name: Option<String>,
-    dev_small_phone_selected: bool,
-    dev_big_phone_selected: bool,
-    big_phone_button_hover_name: Option<String>,
-    dev_read_unread_message_selected: bool,
-    dev_read_unread_message_hover_postion: PhoneLocation,
-}
 
 
 // Update the new function
 impl WorldState {
-    pub fn new(ctx: &mut Context, player: Player, gateway_hover_images: Vec<(Image, bool)>, offsets: (f32, f32), background_width: f32, background_height: f32) -> GameResult<WorldState> {
+    pub fn new(ctx: &mut Context, player: &Player, gateway_hover_images: Vec<(Image, bool)>, offsets: (f32, f32), background_width: f32, background_height: f32) -> GameResult<WorldState> {
 
         let mut dev_mode = player.dev_mode;
         if player.dialogue_dev_mode {
@@ -134,34 +92,11 @@ impl WorldState {
         println!("quests: {:?}", player.all_quests);
 
 
-        let phone = get_phone();
-    
-        let phone_dev_mode_options = DevMode {
-            phone_dev_mode: player.phone_dev_mode,
-            home_button_select: false,
-            back_button_select: false,
-            forward_button_select: false,
-            dev_phone_selected: false,
-            dev_phone_button_selected: false,
-            dev_phone_button_hover_name: None,
-            dev_small_phone_selected: false,
-            dev_big_phone_selected: false,
-            big_phone_button_hover_name: None,
-            dev_read_unread_message_selected: false,
-            dev_read_unread_message_hover_postion: get_read_unread_message_config(),
-        };
-
-        let phone_physical_buttons_state = PhonePhysicalButtonsState {
-            phone_physical_buttons: get_phone_physical_buttons(),
-            phone_physical_home_button_hover: false,
-            phone_physical_back_button_hover: false,
-            phone_physical_back_button_clicked: false,
-            phone_physical_forward_button_hover: false,
-            phone_physical_forward_button_clicked: false,
-        };
+        let glow_shader = graphics::ShaderBuilder::new()
+            .fragment_code(include_str!("shaders/outer_glow.wgsl"))
+            .build(ctx)?;
 
         Ok(WorldState {
-            player,
             current_location: location,
             is_hovering: None,
             dev_mode,
@@ -173,21 +108,14 @@ impl WorldState {
             is_hovering_gateway: false,
             hover_gateway_index: None,
             exit_hover: false,
-            small_phone_hover: false,
-            in_phone: false,
-            phone,
-            phone_hover: false,
-            phone_button_hover: None,
-            phone_dev_mode_options,
-            in_app: None,
-            phone_physical_buttons_state,
             offsets,
-            message: None,
             sleep: false,
             background_width,
             background_height,
             active_quest_initiator,
             dirty: true,
+            displayed_message: None,
+            glow_shader,
         })
     }
 
@@ -214,96 +142,24 @@ impl WorldState {
                 }
             }
             
-            if self.phone_dev_mode_options.phone_dev_mode {
-            
-                if self.phone_dev_mode_options.dev_small_phone_selected {
-                    self.phone.small_phone_position.x += dx;
-                    self.phone.small_phone_position.y += dy;
-                    self.phone.small_phone_position.width += width;
-                    self.phone.small_phone_position.height += height;
-                } else if let Some(button_name) = self.phone_dev_mode_options.dev_phone_button_hover_name.as_ref() {
-                    let button = self.phone.phone_buttons.get_mut(button_name).unwrap();
-                    button.position.x += dx;
-                    button.position.y += dy;
-                    button.position.width += width;
-                    button.position.height += height;
-                } else if self.phone_dev_mode_options.dev_big_phone_selected {
-                    self.phone.position.x += dx;
-                    self.phone.position.y += dy;
-                    self.phone.position.width += width;
-                    self.phone.position.height += height;
-                } else if let Some(button_name) = self.phone_dev_mode_options.big_phone_button_hover_name.as_ref() {
-                    let button = self.phone.big_phone_buttons.get_mut(button_name).unwrap();
-                    button.position.x += dx;
-                    button.position.y += dy;
-                    button.position.width += width;
-                    button.position.height += height;
-                } else if self.phone_dev_mode_options.home_button_select {
-                    self.phone_physical_buttons_state.phone_physical_buttons.home_button.x += dx;
-                    self.phone_physical_buttons_state.phone_physical_buttons.home_button.y += dy;
-                    self.phone_physical_buttons_state.phone_physical_buttons.home_button.width += width;
-                    self.phone_physical_buttons_state.phone_physical_buttons.home_button.height += height;
-                } else if self.phone_dev_mode_options.back_button_select {
-                    self.phone_physical_buttons_state.phone_physical_buttons.back_button.x += dx;
-                    self.phone_physical_buttons_state.phone_physical_buttons.back_button.y += dy;
-                    self.phone_physical_buttons_state.phone_physical_buttons.back_button.width += width;
-                    self.phone_physical_buttons_state.phone_physical_buttons.back_button.height += height;
-                } else if self.phone_dev_mode_options.forward_button_select {
-                    self.phone_physical_buttons_state.phone_physical_buttons.forward_button.x += dx;
-                    self.phone_physical_buttons_state.phone_physical_buttons.forward_button.y += dy;
-                    self.phone_physical_buttons_state.phone_physical_buttons.forward_button.width += width;
-                    self.phone_physical_buttons_state.phone_physical_buttons.forward_button.height += height;
-                } else if self.phone_dev_mode_options.dev_read_unread_message_selected {
-                    self.phone_dev_mode_options.dev_read_unread_message_hover_postion.x += dx;
-                    self.phone_dev_mode_options.dev_read_unread_message_hover_postion.y += dy;
-                    self.phone_dev_mode_options.dev_read_unread_message_hover_postion.width += width;
-                    self.phone_dev_mode_options.dev_read_unread_message_hover_postion.height += height;
-                }
-            }
 
         }
     }
 
-        fn save_positions(&self) {
+        fn save_positions(&self, player: &mut Player) {
             if self.dev_mode {
                 if let Some(gateways) = &self.current_location.gateways {
 
-                    write_gateways(&self.player.building, &self.current_location.name, &gateways);
+                    write_gateways(&player.building, &self.current_location.name, &gateways);
                 }
                 if let Some(characters) = &self.current_location.characters {
                     for character in characters {
                         write_character_position(
-                            &self.player.building,
+                            &player.building,
                             &self.current_location.name,
                             &character.name,
                             &character.position
                         );
-                    }
-
-                    if self.phone_dev_mode_options.phone_dev_mode {
-                        if self.phone_dev_mode_options.dev_small_phone_selected {
-                            write_phone(&self.phone);
-                        }
-                        if let Some(button_name) = self.phone_dev_mode_options.dev_phone_button_hover_name.as_ref() {
-                            write_phone(&self.phone);
-                        }
-                        if let Some(button_name) = self.phone_dev_mode_options.big_phone_button_hover_name.as_ref() {
-                            write_phone(&self.phone);
-                        }
-                        if self.phone_dev_mode_options.dev_big_phone_selected {
-                            write_phone(&self.phone);
-                        }
-                        if self.phone_dev_mode_options.back_button_select {
-                            write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
-                        }
-                        if self.phone_dev_mode_options.home_button_select {
-                            write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
-                        } if self.phone_dev_mode_options.forward_button_select {
-                            write_phone_physical_buttons(&self.phone_physical_buttons_state.phone_physical_buttons);
-                        }
-                        if self.phone_dev_mode_options.dev_read_unread_message_selected {
-                            write_read_unread_message_config(&self.phone_dev_mode_options.dev_read_unread_message_hover_postion);
-                        }
                     }
                 }
             }
@@ -313,19 +169,11 @@ impl WorldState {
     }
 
 impl GameState for WorldState {
-    fn update(&mut self, ctx: &mut Context) -> GameResult {
+    fn update(&mut self, ctx: &mut Context, player: &mut Player) -> GameResult {
 
         self.sleep = false;
-        
-
-        if self.in_app.is_some() && self.in_app.as_deref() == Some("save") {
-            self.in_app = None;
-        }
 
         self.should_reload_world = false;
-
-        self.phone_physical_buttons_state.phone_physical_back_button_clicked = false;
-        self.phone_physical_buttons_state.phone_physical_forward_button_clicked = false;
 
 
         let window_size = ctx.gfx.window().inner_size();
@@ -348,7 +196,7 @@ impl GameState for WorldState {
 
         use ggez::input::keyboard::KeyCode;
 
-        if self.player.building == "world" {
+        if player.building == "world" {
 
             if ctx.keyboard.is_key_pressed(KeyCode::W) && !self.dev_mode || ctx.keyboard.is_key_pressed(KeyCode::W) && self.dev_mode && ctx.keyboard.is_key_pressed(KeyCode::LControl) {
                 if self.offsets.1 <= -20.0 {
@@ -416,7 +264,7 @@ impl GameState for WorldState {
                 ctx.keyboard.is_key_pressed(KeyCode::LControl) || 
                 ctx.keyboard.is_key_pressed(KeyCode::RControl)
             ) {
-                self.save_positions();
+                self.save_positions(player);
             }
         }
 
@@ -428,168 +276,8 @@ impl GameState for WorldState {
             self.dev_mode = false;
         }
 
-        // Check for phone button selection
-            if self.in_phone {
-                let mut hovered_button: Option<String> = None;
-                for (button_type, button) in &self.phone.big_phone_buttons {
-                    let pos = &button.position;
-                    if constant_adjusted_mouse_x >= pos.x 
-                        && constant_adjusted_mouse_x <= pos.x + pos.width
-                        && constant_adjusted_mouse_y >= pos.y 
-                        && constant_adjusted_mouse_y <= pos.y + pos.height {
-                        hovered_button = Some(button_type.clone());
-                        break;
-                    }
-                }
-                if self.phone_button_hover != hovered_button {
-                    self.phone_button_hover = hovered_button;
-                    self.dirty = true;
-                }
-
-            let big_phone_pos = &self.phone.position;
-            if constant_adjusted_mouse_x >= big_phone_pos.x 
-            && constant_adjusted_mouse_x <= big_phone_pos.x + big_phone_pos.width
-            && constant_adjusted_mouse_y >= big_phone_pos.y 
-            && constant_adjusted_mouse_y <= big_phone_pos.y + big_phone_pos.height {
-                if !self.phone_hover {
-                    self.dirty = true;
-                    self.phone_hover = true;
-                }
-            } else {
-                if self.phone_hover {
-                    self.dirty = true;
-                    self.phone_hover = false;
-                }
-            }
-        }
 
 
-        
-        if !self.in_phone {
-
-            if self.phone_button_hover.is_some() {
-                self.phone_button_hover = None;
-                self.dirty = true;
-            }
-
-            let pos = &self.phone.small_phone_position;
-            let small_phone_rect = graphics::Rect::new(
-                        offset_x + pos.x * constant_scale_x,
-                        offset_y + pos.y * constant_scale_y,
-                        pos.width * constant_scale_x,
-                        pos.height * constant_scale_y
-            );
-
-            if small_phone_rect.contains([mouse_pos.x, mouse_pos.y]) {
-                if !self.small_phone_hover {
-                    self.dirty = true;
-                    self.small_phone_hover = true;
-                }
-            } else {
-                if self.small_phone_hover {
-                    self.dirty = true;
-                    self.small_phone_hover = false;
-                }
-            }
-        } else {
-            if self.small_phone_hover {
-                self.dirty = true;
-                self.small_phone_hover = false;
-            }
-        }
-
-
-
-        // Check if mouse is hovering over character position with scaling
-        let mut hover_character: Option<String> =  None;
-        if let Some(characters) = &self.current_location.characters {
-            for character in characters {
-                let pos = &character.position;
-                if adjusted_mouse_x >= pos.x 
-                    && adjusted_mouse_x <= pos.x + pos.width
-                    && adjusted_mouse_y >= pos.y 
-                    && adjusted_mouse_y <= pos.y + pos.height {
-                    hover_character = Some(character.name.clone());
-                    break;
-                }
-            }
-        }
-
-        if hover_character != self.is_hovering {
-            self.is_hovering = hover_character;
-            self.dirty = true;
-        }
-
-
-
-        // Check gateway hovers
-        if !self.in_phone {
-            if let Some(gateways) = &self.current_location.gateways {
-                let mouse_pos = &ctx.mouse.position();
-                
-
-
-                let adjusted_mouse_x = (mouse_pos.x - offset_x - (self.offsets.0 * scale_x)) / (scale_x * &self.player.zoom);
-                let adjusted_mouse_y = (mouse_pos.y - offset_y - (self.offsets.1 * scale_y)) / (scale_y * &self.player.zoom);
-
-
-                // Temp hover states
-                let mut self_is_hovering_gateway = false;
-                let mut self_hover_gateway_index = None;
-
-                if !self.small_phone_hover {
-                // Update hover state for each gateway
-                    for (i, gateway) in gateways.iter().enumerate() {
-                        let pos = &gateway.position;
-                        let is_hovering = adjusted_mouse_x >= pos.x 
-                            && adjusted_mouse_x <= pos.x + pos.width
-                            && adjusted_mouse_y >= pos.y 
-                            && adjusted_mouse_y <= pos.y + pos.height;
-                        
-                        self.gateway_hover_images[i].1 = is_hovering;
-                        
-                        if is_hovering {
-                            self_is_hovering_gateway = true;
-                            self_hover_gateway_index = Some(i);
-                        }
-                    }
-                }
-
-                if self_is_hovering_gateway != self.is_hovering_gateway {
-                    self.is_hovering_gateway = self_is_hovering_gateway;
-                    self.dirty = true;
-                }
-                if self_hover_gateway_index != self.hover_gateway_index {
-                    self.hover_gateway_index = self_hover_gateway_index;
-                    self.dirty = true;
-                }
-            }
-        }
-
-
-        let mouse_pos = ctx.mouse.position();
-
-        // handle exit button hover
-        if self.current_location.exit {
-            let exit_button_rect = graphics::Rect::new(
-                offset_x + (viewport_width - EXIT_BUTTON_WIDTH) / 2.0,
-                offset_y + viewport_height - MENU_HEIGHT + 20.0,
-                EXIT_BUTTON_WIDTH,
-                EXIT_BUTTON_HEIGHT
-            );
-
-            if exit_button_rect.contains([mouse_pos.x, mouse_pos.y]) {
-                if !self.exit_hover {
-                    self.dirty = true;
-                    self.exit_hover = true;
-                }
-            } else {
-              if self.exit_hover {
-                    self.dirty = true;
-                    self.exit_hover = false;
-                }
-            }
-        }
 
 
 
@@ -598,7 +286,7 @@ impl GameState for WorldState {
         Ok(())
     }
 
-    fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, image_cache: &mut HashMap<String, Image>) -> GameResult {
+    fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, image_cache: &mut HashMap<String, Image>, player: &mut Player) -> GameResult {
         
         self.dirty = false;
         
@@ -625,12 +313,18 @@ impl GameState for WorldState {
         // Draw gateway hover images
         if let Some(gateways) = &self.current_location.gateways {
             for (i, (hover_image, is_hovering)) in self.gateway_hover_images.iter().enumerate() {
-                canvas.draw(hover_image, DrawParam::default()
-                    .scale([scale_x * &self.player.zoom, scale_y * &self.player.zoom])
-                    .dest([offset_x + self.offsets.0 * scale_x, offset_y + self.offsets.1 * scale_y])
-                    .color([1.0, 1.0, 1.0, if *is_hovering { 1.0 } else { 0.0 }]));
+                if *is_hovering {
+                    // canvas.draw(hover_image, DrawParam::default()
+                    //     .scale([scale_x, scale_y])
+                    //     .dest([offset_x + self.offsets.0 * scale_x, offset_y + self.offsets.1 * scale_y])
+                    //     .color([1.1, 1.2, 1.4, 1.0]));
+
+                    draw_image_with_outer_glow(canvas, &self.glow_shader, hover_image, scale_x, scale_y, offset_x + self.offsets.0 * scale_x, offset_y + self.offsets.1 * scale_y, true)?;
+
+
+                }
             // Draw gateway names for city location in world building
-            if !self.dev_mode && self.player.building == "world" && self.player.location == "city" {
+            if !self.dev_mode && player.building == "world" && player.location == "city" {
                 for (i, gateway) in gateways.iter().enumerate() {
                     if self.gateway_hover_images[i].1 { // If hovering over this gateway
                         // Create text with gateway name
@@ -673,36 +367,6 @@ impl GameState for WorldState {
         // Add debug visualization 
         if self.dev_mode {
 
-            let pos = &self.phone_dev_mode_options.dev_read_unread_message_hover_postion; 
-            let rect = graphics::Mesh::new_rectangle(
-                ctx,
-                graphics::DrawMode::fill(),
-                graphics::Rect::new(
-                    offset_x + pos.x * scale_x,
-                    offset_y + pos.y * scale_y,
-                    pos.width * scale_x,
-                    pos.height * scale_y
-                ),
-                graphics::Color::new(1.0, 0.0, 0.0, 1.0), 
-            )?;
-            canvas.draw(&rect, DrawParam::default());
-
-
-            // debug visualization for phone book
-            let pos = &get_first_phonebook_area_from_config(); 
-            let rect = graphics::Mesh::new_rectangle(
-                ctx,
-                graphics::DrawMode::fill(),
-                graphics::Rect::new(
-                    offset_x + pos.x * scale_x,
-                    offset_y + pos.y * scale_y,
-                    pos.width * scale_x,
-                    pos.height * scale_y
-                ),
-                graphics::Color::new(0.4, 0.4, 0.4, 1.0), 
-            )?;
-            canvas.draw(&rect, DrawParam::default());
-
 
             if let Some(characters) = &self.current_location.characters {
                 for character in characters {
@@ -731,7 +395,7 @@ impl GameState for WorldState {
             if let Some(gateways) = &self.current_location.gateways {
                 for (i, (hover_image, is_hovering)) in self.gateway_hover_images.iter().enumerate() {
                     canvas.draw(hover_image, DrawParam::default()
-                        .scale([scale_x * &self.player.zoom, scale_y * &self.player.zoom])
+                        .scale([scale_x, scale_y])
                         .dest([offset_x + self.offsets.0 * scale_x, offset_y + self.offsets.1 * scale_y])
                         .color([1.0, 1.0, 1.0, if *is_hovering { 1.0 } else { 0.0 }]));
                     
@@ -742,10 +406,10 @@ impl GameState for WorldState {
                             ctx,
                             graphics::DrawMode::fill(),
                             graphics::Rect::new(
-                                offset_x + (pos.x * &self.player.zoom + self.offsets.0) * scale_x,
-                                offset_y + (pos.y * &self.player.zoom + self.offsets.1) * scale_y,
-                                pos.width * scale_x * &self.player.zoom,
-                                pos.height * scale_y * &self.player.zoom
+                                offset_x + (pos.x + self.offsets.0) * scale_x,
+                                offset_y + (pos.y + self.offsets.1) * scale_y,
+                                pos.width * scale_x,
+                                pos.height * scale_y
                             ),
                             graphics::Color::new(0.0, 1.0, 0.0, 0.5),
                         )?;
@@ -754,26 +418,26 @@ impl GameState for WorldState {
                 }
             }
 
-        // Display gateway name if one is selected
-        if let Some(gateway_idx) = self.selected_gateway_index {
-            if let Some(gateways) = &self.current_location.gateways {
-                if let Some(gateway) = gateways.get(gateway_idx) {
-                    let gateway_text = graphics::Text::new(
-                        graphics::TextFragment::new(&gateway.leading_to_location).scale(40.0)
-                    );
-                    let text_dims = gateway_text.measure(ctx)?;
-                    canvas.draw(
-                        &gateway_text,
-                        DrawParam::default()
-                            .color(graphics::Color::WHITE)
-                            .dest([
-                                offset_x + viewport_width - text_dims.x - 40.0,
-                                offset_y + viewport_height - text_dims.y - 40.0
-                            ])
-                    );
+            // Display gateway name if one is selected
+            if let Some(gateway_idx) = self.selected_gateway_index {
+                if let Some(gateways) = &self.current_location.gateways {
+                    if let Some(gateway) = gateways.get(gateway_idx) {
+                        let gateway_text = graphics::Text::new(
+                            graphics::TextFragment::new(&gateway.leading_to_location).scale(40.0)
+                        );
+                        let text_dims = gateway_text.measure(ctx)?;
+                        canvas.draw(
+                            &gateway_text,
+                            DrawParam::default()
+                                .color(graphics::Color::WHITE)
+                                .dest([
+                                    offset_x + viewport_width - text_dims.x - 40.0,
+                                    offset_y + viewport_height - text_dims.y - 40.0
+                                ])
+                        );
+                    }
                 }
             }
-        }
         }
 
 
@@ -816,7 +480,7 @@ impl GameState for WorldState {
             )?;
             canvas.draw(&exit_button, DrawParam::default());
 
-            let exit_text = if self.in_app.is_none() { graphics::Text::new(graphics::TextFragment::new("Exit").scale(30.0)) } else { graphics::Text::new(graphics::TextFragment::new("Back").scale(30.0)) }; // Increased font size
+            let exit_text = graphics::Text::new(graphics::TextFragment::new("Exit").scale(30.0)); // Increased font size
             let text_dims = exit_text.measure(ctx)?;
             canvas.draw(
                 &exit_text,
@@ -830,211 +494,6 @@ impl GameState for WorldState {
         }
 
 
-        // stats menu
-
-        // draw player stats with padding from top-left corner
-        let padding_x = 250.0 + 325.0 + 320.0 + 280.0 + 250.0 + 325.0 + 320.0 + 280.0; // pixels of padding from edges
-        let padding_y = 95.0 + 200.0; // pixels of padding from edges
-
-        let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-        let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
- 
-
-
-
-
-
-        // Add debug visualization for phone
-        if self.dev_mode && self.phone_dev_mode_options.phone_dev_mode {
-
-
-
-
-
-
-            let pos = &self.phone.small_phone_position; // small phone icon
-            let rect = graphics::Mesh::new_rectangle(
-                ctx,
-                graphics::DrawMode::fill(),
-                graphics::Rect::new(
-                    offset_x + pos.x * scale_x,
-                    offset_y + pos.y * scale_y,
-                    pos.width * scale_x,
-                    pos.height * scale_y
-                ),
-                graphics::Color::new(1.0, 1.0, 0.0, 0.5), // Green tint for small phone
-            )?;
-            canvas.draw(&rect, DrawParam::default());
-
-            let pos = &self.phone.position; // big phone icon
-            let rect = graphics::Mesh::new_rectangle(
-                ctx,
-                graphics::DrawMode::fill(),
-                graphics::Rect::new(
-                    offset_x + pos.x * scale_x,
-                    offset_y + pos.y * scale_y,
-                    pos.width * scale_x,
-                    pos.height * scale_y
-                ),
-                graphics::Color::new(1.0, 1.0, 0.0, 0.5), // Green tint for small phone
-            )?;
-            canvas.draw(&rect, DrawParam::default());
-
-            // small phone buttons
-            for (i, button) in self.phone.phone_buttons.iter() {
-                let pos = &button.position;
-                let rect = graphics::Mesh::new_rectangle(
-                    ctx,
-                    graphics::DrawMode::fill(),
-                    graphics::Rect::new(
-                        offset_x + pos.x * scale_x,
-                        offset_y + pos.y * scale_y,
-                        pos.width * scale_x,
-                        pos.height * scale_y
-                    ),
-                    graphics::Color::new(1.0, 1.0, 1.0, 1.0), // tint for buttons
-                )?;
-                canvas.draw(&rect, DrawParam::default());
-            }
-
-
-            // big phone buttons
-            for (i, button) in self.phone.big_phone_buttons.iter() {
-                let pos = &button.position;
-                let rect = graphics::Mesh::new_rectangle(
-                    ctx,
-                    graphics::DrawMode::fill(),
-                    graphics::Rect::new(
-                        offset_x + pos.x * scale_x,
-                        offset_y + pos.y * scale_y,
-                        pos.width * scale_x,
-                        pos.height * scale_y
-                    ),
-                    graphics::Color::new(1.0, 1.0, 1.0, 1.0), // tint for buttons
-                )?;
-                canvas.draw(&rect, DrawParam::default());
-            }
-
-            // Draw button name text if a button is selected
-            if let Some(button_name) = &self.phone_dev_mode_options.dev_phone_button_hover_name {
-                let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-                let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-                let stats_text = graphics::Text::new(graphics::TextFragment::new(button_name).scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
-                canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
-         
-            }
-
-            // Draw button name text if a big button is selected
-            if let Some(button_name) = &self.phone_dev_mode_options.big_phone_button_hover_name {
-                let scaled_padding_x = &padding_x * &scale_x; // scale padding with window size
-                let scaled_padding_y = &padding_y * &scale_y; // scale padding with window size
-                let stats_text = graphics::Text::new(graphics::TextFragment::new(button_name).scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
-                canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
-            
-            }
-
-            if self.phone_dev_mode_options.forward_button_select {
-                let stats_text = graphics::Text::new(graphics::TextFragment::new("Forward button").scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
-                canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
-            } else if self.phone_dev_mode_options.back_button_select {
-                let stats_text = graphics::Text::new(graphics::TextFragment::new("Back button").scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
-                canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
-            } else if self.phone_dev_mode_options.home_button_select {
-                let stats_text = graphics::Text::new(graphics::TextFragment::new("Home button").scale(574.0 * &scale_x).font(STATS_FONT)); // scale text size
-                canvas.draw(&stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([&offset_x + &scaled_padding_x, &offset_y + &scaled_padding_y]));
-            }
-
-
-
-            // debug visualization for phone physical buttons
-            let pos = &self.phone_physical_buttons_state.phone_physical_buttons.home_button; // big phone icon
-            let rect = graphics::Mesh::new_rectangle(
-                ctx,
-                graphics::DrawMode::fill(),
-                graphics::Rect::new(
-                    offset_x + pos.x * scale_x,
-                    offset_y + pos.y * scale_y,
-                    pos.width * scale_x,
-                    pos.height * scale_y
-                ),
-                graphics::Color::new(1.0, 0.7, 0.0, 0.5), // Green tint for small phone
-            )?;
-            canvas.draw(&rect, DrawParam::default());
-
-
-            let pos = &self.phone_physical_buttons_state.phone_physical_buttons.back_button;// big phone icon
-            let rect = graphics::Mesh::new_rectangle(
-                ctx,
-                graphics::DrawMode::fill(),
-                graphics::Rect::new(
-                    offset_x + pos.x * scale_x,
-                    offset_y + pos.y * scale_y,
-                    pos.width * scale_x,
-                    pos.height * scale_y
-                ),
-                graphics::Color::new(1.0, 0.7, 0.3, 0.8), // Green tint for small phone
-            )?;
-            canvas.draw(&rect, DrawParam::default());
-
-            let pos = &self.phone_physical_buttons_state.phone_physical_buttons.forward_button;// big phone icon
-            let rect = graphics::Mesh::new_rectangle(
-                ctx,
-                graphics::DrawMode::fill(),
-                graphics::Rect::new(
-                    offset_x + pos.x * scale_x,
-                    offset_y + pos.y * scale_y,
-                    pos.width * scale_x,
-                    pos.height * scale_y
-                ),
-                graphics::Color::new(1.0, 0.7, 0.3, 0.8), // Green tint for small phone
-            )?;
-            canvas.draw(&rect, DrawParam::default());
-
-        }
-
-
-
-        if let Some((message, duration)) = &self.message {
-            let alpha = duration / 2000.0;
-
-            // Scale box height based on viewport
-            let box_height = viewport_height * 0.2; // 20% of viewport height
-
-            let dialogue_box = graphics::Mesh::new_rectangle(
-                ctx,
-                graphics::DrawMode::fill(),
-                graphics::Rect::new(
-                    offset_x,
-                    offset_y + viewport_height - box_height,
-                    viewport_width,
-                    box_height
-                ),
-                graphics::Color::from_rgba(0, 0, 0, 200 * alpha as u8),
-            )?;
-            canvas.draw(&dialogue_box, DrawParam::default());
-
-            // Scale text size based on viewport height
-            let text_scale = viewport_height * 0.03; // 3% of viewport height
-            let text = graphics::Text::new(graphics::TextFragment::new(message).scale(text_scale));
-            
-            // Center text in dialogue box
-            let text_dims = text.dimensions(ctx);
-            let text_x = offset_x + (viewport_width - text_dims.unwrap().w) / 2.0;
-            let text_y = offset_y + viewport_height - (box_height + text_dims.unwrap().h) / 2.0;
-
-            canvas.draw(&text, DrawParam::default()
-                .dest([text_x, text_y])
-                .color([1.0, 1.0, 1.0, alpha]));
-        }
-
-        // if self.message.is_some() {
-        //     self.message.as_mut().unwrap().1 -= 1.0;
-        //     if self.message.as_mut().unwrap().1 <= 0.0 {
-        //         self.message = None;
-        //     }
-        // }
-
-
         Ok(())
     }
 
@@ -1043,12 +502,9 @@ impl GameState for WorldState {
         ctx: &mut Context,
         button: MouseButton,
         x: f32,
-        y: f32
+        y: f32,
+        player: &mut Player
     ) -> GameResult {
-        // Clear any displayed message when clicking anywhere
-        if button == MouseButton::Left {
-            self.message = None;
-        }
 
         let window_size = ctx.gfx.window().inner_size();
         let (viewport_width, viewport_height, offset_x, offset_y) = 
@@ -1089,10 +545,10 @@ impl GameState for WorldState {
             if let Some(characters) = &self.current_location.characters {
                 for character in characters {
                     let pos = &character.position;
-                    let adjusted_pos_x = pos.x * &self.player.zoom + self.offsets.0;
-                    let adjusted_pos_y = pos.y * &self.player.zoom + self.offsets.1;
-                    let adjusted_width = pos.width * &self.player.zoom;
-                    let adjusted_height = pos.height * &self.player.zoom;
+                    let adjusted_pos_x = pos.x + self.offsets.0;
+                    let adjusted_pos_y = pos.y + self.offsets.1;
+                    let adjusted_width = pos.width;
+                    let adjusted_height = pos.height;
                     
                     if adjusted_mouse_x >= adjusted_pos_x 
                         && adjusted_mouse_x <= adjusted_pos_x + adjusted_width
@@ -1109,10 +565,10 @@ impl GameState for WorldState {
             if let Some(gateways) = &self.current_location.gateways {
                 for (i, gateway) in gateways.iter().enumerate() {
                     let pos = &gateway.position;
-                    let adjusted_pos_x = pos.x * &self.player.zoom + self.offsets.0;
-                    let adjusted_pos_y = pos.y * &self.player.zoom + self.offsets.1;
-                    let adjusted_width = pos.width * &self.player.zoom;
-                    let adjusted_height = pos.height * &self.player.zoom;
+                    let adjusted_pos_x = pos.x + self.offsets.0;
+                    let adjusted_pos_y = pos.y + self.offsets.1;
+                    let adjusted_width = pos.width;
+                    let adjusted_height = pos.height;
                     
                     if adjusted_mouse_x >= adjusted_pos_x 
                         && adjusted_mouse_x <= adjusted_pos_x + adjusted_width
@@ -1126,143 +582,26 @@ impl GameState for WorldState {
                 }
             }
 
-
-
-            // phone buttons dev selection
-            if self.phone_dev_mode_options.phone_dev_mode {
-                // Check for read unread message selection
-                let pos = &self.phone_dev_mode_options.dev_read_unread_message_hover_postion;
-                if adjusted_mouse_x >= pos.x 
-                    && adjusted_mouse_x <= pos.x + pos.width
-                    && adjusted_mouse_y >= pos.y 
-                    && adjusted_mouse_y <= pos.y + pos.height {
-                    self.phone_dev_mode_options.dev_read_unread_message_selected = true;
-                    return Ok(());
-                }
-
-
-                    // Check for phone button selection
-                for (button_type, button) in &self.phone.big_phone_buttons {
-                    let pos = &button.position;
-                    if adjusted_mouse_x >= pos.x 
-                        && adjusted_mouse_x <= pos.x + pos.width
-                        && adjusted_mouse_y >= pos.y 
-                        && adjusted_mouse_y <= pos.y + pos.height {
-                        self.phone_dev_mode_options.big_phone_button_hover_name = Some(button_type.clone());
-                        return Ok(());
-                    }
-                }
-
-                // Check for phone button selection
-                for (button_type, button) in &self.phone.phone_buttons {
-                    let pos = &button.position;
-                    if adjusted_mouse_x >= pos.x 
-                        && adjusted_mouse_x <= pos.x + pos.width
-                        && adjusted_mouse_y >= pos.y 
-                        && adjusted_mouse_y <= pos.y + pos.height {
-                        self.phone_dev_mode_options.dev_phone_button_hover_name = Some(button_type.clone());
-                        return Ok(());
-                    }
-                }
-
-
-                // check for phone physical buttons selection
-                let pos = &self.phone_physical_buttons_state.phone_physical_buttons.home_button;
-                if adjusted_mouse_x >= pos.x 
-                    && adjusted_mouse_x <= pos.x + pos.width
-                    && adjusted_mouse_y >= pos.y 
-                    && adjusted_mouse_y <= pos.y + pos.height {
-                    self.phone_dev_mode_options.home_button_select = true;
-                    return Ok(());
-                }
-
-                let pos = &self.phone_physical_buttons_state.phone_physical_buttons.back_button;
-                if adjusted_mouse_x >= pos.x 
-                    && adjusted_mouse_x <= pos.x + pos.width
-                    && adjusted_mouse_y >= pos.y 
-                    && adjusted_mouse_y <= pos.y + pos.height {
-                    self.phone_dev_mode_options.back_button_select = true;
-                    return Ok(());
-                }
-
-                let pos = &self.phone_physical_buttons_state.phone_physical_buttons.forward_button;
-                if adjusted_mouse_x >= pos.x 
-                    && adjusted_mouse_x <= pos.x + pos.width
-                    && adjusted_mouse_y >= pos.y 
-                    && adjusted_mouse_y <= pos.y + pos.height {
-                    self.phone_dev_mode_options.forward_button_select = true;
-                    return Ok(());
-                }
-
-
-                // Check for phone selection
-                let pos = &self.phone.small_phone_position;
-                if adjusted_mouse_x >= pos.x 
-                    && adjusted_mouse_x <= pos.x + pos.width
-                    && adjusted_mouse_y >= pos.y 
-                    && adjusted_mouse_y <= pos.y + pos.height {
-                    self.phone_dev_mode_options.dev_small_phone_selected = true;
-                    return Ok(());
-                    }
-
-                // Check for phone selection
-                let pos = &self.phone.position;
-                if adjusted_mouse_x >= pos.x 
-                    && adjusted_mouse_x <= pos.x + pos.width
-                    && adjusted_mouse_y >= pos.y 
-                    && adjusted_mouse_y <= pos.y + pos.height {
-                    self.phone_dev_mode_options.dev_big_phone_selected = true;
-                    return Ok(());
-                    }
-            }
-            // end of phone dev mode selection
-
-
-            self.phone_dev_mode_options.forward_button_select = false;
-            self.phone_dev_mode_options.back_button_select = false;
-            self.phone_dev_mode_options.home_button_select = false;
-            // Clicking outside any hitbox deselects everything
-            self.phone_dev_mode_options.dev_big_phone_selected = false;
             self.selected_character_name = None;
             self.selected_gateway_index = None;
-            self.phone_dev_mode_options.dev_small_phone_selected = false;
-            self.phone_dev_mode_options.dev_phone_button_hover_name = None;
+
+
+
+
         }
 
 
-
-        // handle small phone click
-        if button == MouseButton::Left && self.small_phone_hover {
-            self.in_phone = true;
-
-            return Ok(());
-        }
-
-        if button == MouseButton::Left && !self.phone_hover && self.in_phone{
-            self.in_phone = false;
-            self.in_app = None;
-        }
 
         // Handle exit button click
         if button == MouseButton::Left && self.current_location.exit && self.exit_hover {
-            if self.in_phone {
-                if self.in_app.is_none(){
-                    self.in_phone = false;
-                } else {
-                    self.in_app = None;
-                }
-            } else if self.player.exit_lock && self.current_location.exit_location.as_deref() == Some("city") {
-                self.message = Some(("You can't leave yet".to_string(), 2000.0));
-                return Ok(());
-            } else {
-                if let Some(exit_location) = &self.current_location.exit_location {
-                    self.player.location = exit_location.clone();
-                }
-                if let Some(exit_building) = &self.current_location.exit_building {
-                    self.player.building = exit_building.clone();
-                }
-                self.should_reload_world = true;
+            if let Some(exit_location) = &self.current_location.exit_location {
+                player.location = exit_location.clone();
             }
+            if let Some(exit_building) = &self.current_location.exit_building {
+                player.building = exit_building.clone();
+            }
+            self.should_reload_world = true;
+            
             return Ok(());
         }
 
@@ -1276,52 +615,53 @@ impl GameState for WorldState {
                     
 
                     // Check if gateway is disabled
-                    if let Some(disabled_gateway) = self.player.disabled_gateways.iter().find(|dg| {
-                        dg.building == self.player.building && 
-                        dg.location == self.player.location && 
+                    if let Some(disabled_gateway) = player.disabled_gateways.iter().find(|dg| {
+                        dg.building == player.building && 
+                        dg.location == player.location && 
                         dg.gateway == gateway.leading_to_location
                     }) {
                         // Check if gateway can be unlocked with item
                         if let Some((item_name, required_amount)) = &disabled_gateway.unlockable_by_item {
-                            if let Some(item) = self.player.inventory.iter().find(|i| &i.item == item_name) {
+                            if let Some(item) = player.inventory.iter().find(|i| &i.item == item_name) {
                                 if item.amount >= *required_amount as i32 {
                                     // Remove the disabled gateway if player has required items
-                                    self.player.disabled_gateways.retain(|dg| 
-                                        !(dg.building == self.player.building && 
-                                        dg.location == self.player.location && 
+                                    player.disabled_gateways.retain(|dg| 
+                                        !(dg.building == player.building && 
+                                        dg.location == player.location && 
                                         dg.gateway == gateway.leading_to_location)
                                     );
                                 } else {
-                                    self.message = Some((disabled_gateway.message.clone(), 2000.0));
+                                   self.displayed_message = Some(disabled_gateway.message.clone());
                                     return Ok(());
                                 }
                             } else {
-                                self.message = Some((disabled_gateway.message.clone(), 2000.0));
+                                   self.displayed_message = Some(disabled_gateway.message.clone());
                                 return Ok(());
                             }
                         } else if disabled_gateway.any_time_disabled {
-                            self.message = Some((disabled_gateway.message.clone(), 2000.0));
+                                   self.displayed_message = Some(disabled_gateway.message.clone());
                             return Ok(());
                         } else if let Some(time) = disabled_gateway.time {
-                            if time == self.player.time {
-                                self.message = Some((disabled_gateway.message.clone(), 2000.0));
+                            if time == player.time {
+                                   self.displayed_message = Some(disabled_gateway.message.clone());
                                 return Ok(());
                             }
                         }
                     }
 
-                    // Original gateway handling logic
-                    if self.player.building == "world" {
-                        let (location, message) = get_default_location(&gateway.leading_to_location, &self.player.time);
+
+
+                    if player.building == "world" {
+                        let (location, message) = get_default_location(&gateway.leading_to_location, &player.time);
                         if message.is_some() {
-                            self.message = Some((message.unwrap(), 2000.0));
+                                   self.displayed_message = Some(message.unwrap());
                             return Ok(());
-                        } else if self.player.exit_lock {
-                            self.message = Some(("You can't leave yet".to_string(), 2000.0));
+                        } else if player.exit_lock {
+                           self.displayed_message = Some("You can't leave yet".to_string());
                             return Ok(());
                         } else {
-                            self.player.building = gateway.leading_to_location.clone();
-                            self.player.location = location;
+                            player.building = gateway.leading_to_location.clone();
+                            player.location = location;
                             self.should_reload_world = true;
                             return Ok(());
                         }
@@ -1337,17 +677,17 @@ impl GameState for WorldState {
 
 
                         if new_location == "sleep" {
-                            if self.player.time == 3 {
+                            if player.time == 3 {
                                 self.sleep = true;
-                                self.player.day_of_the_week += 1;
+                                player.day_of_the_week += 1;
                                 return Ok(());
 
                             } else {
-                                self.message = Some(("It's too early to go to bed".to_string(), 2000.0));
+                               self.displayed_message = Some("It's too early to go to bed".to_string());
                                 return Ok(());
                             }
                         } else {
-                            self.player.location = new_location;
+                            player.location = new_location;
                             self.should_reload_world = true;
                             return Ok(());
                         }
@@ -1358,8 +698,8 @@ impl GameState for WorldState {
         }
         
         // Handle existing character hover click
-        if button == MouseButton::Left && self.is_hovering.is_some() && !self.in_phone {
-            self.player.active_dialogue = self.is_hovering.as_ref().unwrap().clone();
+        if button == MouseButton::Left && self.is_hovering.is_some() {
+            player.active_dialogue = self.is_hovering.as_ref().unwrap().clone();
             self.should_transition_to_dialogue = true;
             return Ok(());
          }
@@ -1369,65 +709,10 @@ impl GameState for WorldState {
 
 
 
-
-
-        if button == MouseButton::Left && self.in_phone {
-        // Check for phone button selection
-            if self.in_app.is_none() {
-                for (button_type, button) in &self.phone.big_phone_buttons {
-                    let pos = &button.position;
-                    if constant_adjusted_mouse_x >= pos.x 
-                        && constant_adjusted_mouse_x <= pos.x + pos.width
-                        && constant_adjusted_mouse_y >= pos.y 
-                        && constant_adjusted_mouse_y <= pos.y + pos.height {
-                        self.in_app = Some(button_type.clone());
-                    }
-                }
-
-                let back_pos = &self.phone_physical_buttons_state.phone_physical_buttons.back_button;
-                if constant_adjusted_mouse_x >= back_pos.x 
-                    && constant_adjusted_mouse_x <= back_pos.x + back_pos.width
-                    && constant_adjusted_mouse_y >= back_pos.y 
-                    && constant_adjusted_mouse_y <= back_pos.y + back_pos.height {
-                    self.phone_physical_buttons_state.phone_physical_back_button_clicked = true;
-                    self.in_phone = false;
-                }
-                let home_pos = &self.phone_physical_buttons_state.phone_physical_buttons.home_button;
-                if constant_adjusted_mouse_x >= home_pos.x 
-                    && constant_adjusted_mouse_x <= home_pos.x + home_pos.width
-                    && constant_adjusted_mouse_y >= home_pos.y 
-                    && constant_adjusted_mouse_y <= home_pos.y + home_pos.height {
-                    self.in_phone = false;
-                }
-            } else {
-                let back_pos = &self.phone_physical_buttons_state.phone_physical_buttons.back_button;
-                if constant_adjusted_mouse_x >= back_pos.x 
-                    && constant_adjusted_mouse_x <= back_pos.x + back_pos.width
-                    && constant_adjusted_mouse_y >= back_pos.y 
-                    && constant_adjusted_mouse_y <= back_pos.y + back_pos.height {
-                    self.phone_physical_buttons_state.phone_physical_back_button_clicked = true;
-                }
-                let forward_pos = &self.phone_physical_buttons_state.phone_physical_buttons.forward_button;
-                if constant_adjusted_mouse_x >= forward_pos.x 
-                    && constant_adjusted_mouse_x <= forward_pos.x + forward_pos.width
-                    && constant_adjusted_mouse_y >= forward_pos.y 
-                    && constant_adjusted_mouse_y <= forward_pos.y + forward_pos.height {
-                    self.phone_physical_buttons_state.phone_physical_forward_button_clicked = true;
-                }
-                let home_pos = &self.phone_physical_buttons_state.phone_physical_buttons.home_button;
-                if constant_adjusted_mouse_x >= home_pos.x 
-                    && constant_adjusted_mouse_x <= home_pos.x + home_pos.width
-                    && constant_adjusted_mouse_y >= home_pos.y 
-                    && constant_adjusted_mouse_y <= home_pos.y + home_pos.height {
-                    self.in_app = None;
-                }
-            }
-        }
-
         
 
         // check clicks inside big phone
-        // self.in_phone = false;
+        // self.phone_state_config.in_phone = false;
 
 
         Ok(())
@@ -1443,7 +728,14 @@ impl GameState for WorldState {
         }
     }
 
-    fn key_down_event(&mut self, _ctx: &mut Context, _input: KeyInput, _repeated: bool) -> GameResult {
+    fn key_up_event(&mut self, ctx: &mut Context, input: KeyInput) -> GameResult {
+        Ok(())
+    }
+
+    fn key_down_event(&mut self, _ctx: &mut Context, _input: KeyInput, _repeated: bool, player: &mut Player) -> GameResult {
+
+        
+
         Ok(())
     }
 
@@ -1451,9 +743,118 @@ impl GameState for WorldState {
         Ok(())
     }
 
-    fn get_player(&self) -> Player {
-        self.player.clone()
+    fn mouse_motion_event(
+        &mut self,
+        ctx: &mut Context,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    ) -> GameResult {
+
+        let window_size = ctx.gfx.window().inner_size();
+        let (viewport_width, viewport_height, offset_x, offset_y) = 
+            self.get_scaled_dimensions(window_size.width as f32, window_size.height as f32);
+        
+        // TODO: fix this
+        let scale_x = viewport_width / self.background_width as f32;
+        let scale_y = viewport_height / self.background_height as f32;
+
+        let adjusted_mouse_x = (x - offset_x) / scale_x;
+        let adjusted_mouse_y = (y - offset_y) / scale_y;
+
+        // Check if mouse is hovering over character position with scaling
+        let mut hover_character: Option<String> =  None;
+        if let Some(characters) = &self.current_location.characters {
+            for character in characters {
+                let pos = &character.position;
+                if adjusted_mouse_x >= pos.x 
+                    && adjusted_mouse_x <= pos.x + pos.width
+                    && adjusted_mouse_y >= pos.y 
+                    && adjusted_mouse_y <= pos.y + pos.height {
+                    hover_character = Some(character.name.clone());
+                    break;
+                }
+            }
+        }
+
+        if hover_character != self.is_hovering {
+            self.is_hovering = hover_character;
+            self.dirty = true;
+        }
+
+
+            if let Some(gateways) = &self.current_location.gateways {
+                let mouse_pos = &ctx.mouse.position();
+                
+
+
+                let adjusted_mouse_x = (mouse_pos.x - offset_x - (self.offsets.0 * scale_x)) / (scale_x);
+                let adjusted_mouse_y = (mouse_pos.y - offset_y - (self.offsets.1 * scale_y)) / (scale_y);
+
+
+                // Temp hover states
+                let mut self_is_hovering_gateway = false;
+                let mut self_hover_gateway_index = None;
+
+                // Update hover state for each gateway
+                    for (i, gateway) in gateways.iter().enumerate() {
+                        let pos = &gateway.position;
+                        let is_hovering = adjusted_mouse_x >= pos.x 
+                            && adjusted_mouse_x <= pos.x + pos.width
+                            && adjusted_mouse_y >= pos.y 
+                            && adjusted_mouse_y <= pos.y + pos.height;
+                        
+                        self.gateway_hover_images[i].1 = is_hovering;
+                        
+                        if is_hovering {
+                            self_is_hovering_gateway = true;
+                            self_hover_gateway_index = Some(i);
+                        }
+                    }
+                
+
+                if self_is_hovering_gateway != self.is_hovering_gateway {
+                    self.is_hovering_gateway = self_is_hovering_gateway;
+                    self.dirty = true;
+                }
+                if self_hover_gateway_index != self.hover_gateway_index {
+                    self.hover_gateway_index = self_hover_gateway_index;
+                    self.dirty = true;
+                }
+            
+        }
+
+
+        let mouse_pos = ctx.mouse.position();
+
+        // handle exit button hover
+        if self.current_location.exit {
+            let exit_button_rect = graphics::Rect::new(
+                offset_x + (viewport_width - EXIT_BUTTON_WIDTH) / 2.0,
+                offset_y + viewport_height - MENU_HEIGHT + 20.0,
+                EXIT_BUTTON_WIDTH,
+                EXIT_BUTTON_HEIGHT
+            );
+
+            if exit_button_rect.contains([mouse_pos.x, mouse_pos.y]) {
+                if !self.exit_hover {
+                    self.dirty = true;
+                    self.exit_hover = true;
+                }
+            } else {
+              if self.exit_hover {
+                    self.dirty = true;
+                    self.exit_hover = false;
+                }
+            }
+        }
+
+
+        Ok(())
     }
+
+    
 
     fn as_any(&self) -> &dyn Any {
         self
@@ -1462,21 +863,53 @@ impl GameState for WorldState {
 
     fn request_ui_change(&mut self) -> Option<UIChange> {
         Some(UIChange {
-            in_phone: Some(self.in_phone),
-            small_phone_hover: Some(self.small_phone_hover),
-            phone_button_hover: self.phone_button_hover.clone(),
-            in_app: self.in_app.clone(),
-            back_button_click: Some(self.phone_physical_buttons_state.phone_physical_back_button_clicked),
-            forward_button_click: Some(self.phone_physical_buttons_state.phone_physical_forward_button_clicked),
+            display_message: self.displayed_message.take(),
             offsets: Some(self.offsets),
             sleep_time: Some(self.sleep),
             updated_location_building: None,
             movie_scenes_to_cache: None,
             play_movie_from_cache: None,
             stop_playing_movie: false,
-            updated_time: None,
             dirty: self.dirty,
+            music_change: None,
         })
     }
 
+}
+
+
+
+fn draw_image_with_outer_glow(
+    canvas: &mut graphics::Canvas,
+    glow_shader: &graphics::Shader,
+    image: &Image,
+    scale_x: f32,
+    scale_y: f32,
+    x_pos: f32,
+    y_pos: f32,
+    hover: bool,
+) -> GameResult {
+    if hover {
+        canvas.set_shader(glow_shader);
+        // canvas.draw(image, DrawParam::default()
+        //     .scale([scale_x * (1.0 + outer_glow_size), scale_y  * (1.0 + outer_glow_size)])
+        //     .dest([x_pos - (outer_glow_size * 0.5) * image.width() as f32 * scale_x, y_pos - (outer_glow_size * 0.5) * image.height() as f32 * scale_y])
+        //     .color([1.0, 1.0, 1.0, 1.0]));
+
+
+        canvas.draw(image, DrawParam::default()
+            .scale([scale_x, scale_y])
+            .dest([x_pos, y_pos]) // fixed: was scale_y
+            .color([1.3, 1.3, 1.3, 1.0]));
+
+        canvas.set_default_shader();
+    } else {
+
+        canvas.draw(image, DrawParam::default()
+            .scale([scale_x, scale_y])
+            .dest([x_pos, y_pos]) // fixed: was scale_y
+            .color([1.0, 1.0, 1.0, 1.0]));
+    }
+
+    Ok(())
 }

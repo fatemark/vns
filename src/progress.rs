@@ -240,174 +240,174 @@ pub fn make_default_progress() -> AllCharacterStats {
     // set default configuration
 
 
-    set_color("Isabel", [86.0, 154.0, 245.0, 0.8], &mut progress);
-    set_color("Melissa", [245.0, 86.0, 86.0, 0.8], &mut progress); // Red
-    set_color("Esther", [186.0, 85.0, 211.0, 0.8], &mut progress); // Purple
-    set_color("Leah", [147.0, 112.0, 219.0, 0.8], &mut progress); // Medium Purple
-    set_color("Kathy", [255.0, 165.0, 0.0, 0.8], &mut progress); // Orange
-    set_color("Margaret", [255.0, 140.0, 0.0, 0.8], &mut progress); // Dark Orange
-    set_color("Thomas", [30.0, 144.0, 255.0, 0.8], &mut progress); // Dodger Blue
-    set_color("Sophia", [50.0, 205.0, 50.0, 0.8], &mut progress); // Lime Green
-    set_color("Gwen", [238.0, 130.0, 238.0, 0.8], &mut progress); // Violet
-    set_color("Jada", [255.0, 215.0, 0.0, 0.8], &mut progress); // Gold
-    set_color("Kira", [64.0, 224.0, 208.0, 0.8], &mut progress); // Turquoise
-    set_color("Susan", [219.0, 112.0, 147.0, 0.8], &mut progress); // Pale Violet Red
-    set_color("Lola", [255.0, 182.0, 193.0, 0.8], &mut progress); // Light Pink
-    set_color("Claire", [135.0, 206.0, 235.0, 0.8], &mut progress); // Sky Blue
+    set_color("Isabel", [86.0, 154.0, 245.0, 255.0], &mut progress);
+    set_color("Melissa", [245.0, 86.0, 86.0, 255.0], &mut progress); // Red
+    set_color("Esther", [186.0, 85.0, 211.0, 255.0], &mut progress); // Purple
+    set_color("Leah", [147.0, 112.0, 219.0, 255.0], &mut progress); // Medium Purple
+    set_color("Kathy", [255.0, 165.0, 0.0, 255.0], &mut progress); // Orange
+    set_color("Margaret", [255.0, 140.0, 0.0, 255.0], &mut progress); // Dark Orange
+    set_color("Thomas", [30.0, 144.0, 255.0, 255.0], &mut progress); // Dodger Blue
+    set_color("Sophia", [50.0, 205.0, 50.0, 255.0], &mut progress); // Lime Green
+    set_color("Gwen", [238.0, 130.0, 238.0, 255.0], &mut progress); // Violet
+    set_color("Jada", [255.0, 215.0, 0.0, 255.0], &mut progress); // Gold
+    set_color("Kira", [64.0, 224.0, 208.0, 255.0], &mut progress); // Turquoise
+    set_color("Susan", [219.0, 112.0, 147.0, 255.0], &mut progress); // Pale Violet Red
+    set_color("Lola", [255.0, 182.0, 193.0, 255.0], &mut progress); // Light Pink
+    set_color("Claire", [135.0, 206.0, 235.0, 255.0], &mut progress); // Sky Blue
     
     // MC Family
-    set_color("Stella", [255.0, 192.0, 203.0, 0.8], &mut progress); // Pink
-    set_color("Amy", [255.0, 127.0, 80.0, 0.8], &mut progress); // Coral
-    set_color("Rose", [255.0, 105.0, 180.0, 0.8], &mut progress); // Hot Pink
-    set_color("Sarah", [176.0, 196.0, 222.0, 0.8], &mut progress); // Light Steel Blue
-    set_color("Trudy", [221.0, 160.0, 221.0, 0.8], &mut progress); // Plum
-    set_color("Grandma", [244.0, 164.0, 96.0, 0.8], &mut progress); // Sandy Brown
+    set_color("Stella", [255.0, 192.0, 203.0, 255.0], &mut progress); // Pink
+    set_color("Amy", [255.0, 127.0, 80.0, 255.0], &mut progress); // Coral
+    set_color("Rose", [255.0, 105.0, 180.0, 255.0], &mut progress); // Hot Pink
+    set_color("Sarah", [176.0, 196.0, 222.0, 255.0], &mut progress); // Light Steel Blue
+    set_color("Trudy", [221.0, 160.0, 221.0, 255.0], &mut progress); // Plum
+    set_color("Grandma", [244.0, 164.0, 96.0, 255.0], &mut progress); // Sandy Brown
 
     // Amy's friends
-    set_color("Ashley", [255.0, 127.0, 80.0, 0.8], &mut progress); // Coral
-    set_color("Tyffany", [255.0, 105.0, 180.0, 0.8], &mut progress); // Hot Pink
+    set_color("Ashley", [255.0, 127.0, 80.0, 255.0], &mut progress); // Coral
+    set_color("Tyffany", [255.0, 105.0, 180.0, 255.0], &mut progress); // Hot Pink
 
     // Step Family
-    set_color("Mina", [123.0, 104.0, 238.0, 0.8], &mut progress); // Medium Slate Blue
-    set_color("Puck", [175.0, 238.0, 238.0, 0.8], &mut progress); // Pale Turquoise
-    set_color("Trucy", [218.0, 112.0, 214.0, 0.8], &mut progress); // Orchid
-    set_color("Bryan", [100.0, 149.0, 237.0, 0.8], &mut progress); // Cornflower Blue
+    set_color("Mina", [123.0, 104.0, 238.0, 255.0], &mut progress); // Medium Slate Blue
+    set_color("Puck", [175.0, 238.0, 238.0, 255.0], &mut progress); // Pale Turquoise
+    set_color("Trucy", [218.0, 112.0, 214.0, 255.0], &mut progress); // Orchid
+    set_color("Bryan", [100.0, 149.0, 237.0, 255.0], &mut progress); // Cornflower Blue
 
     // Susie Family
-    set_color("Susie", [255.0, 20.0, 147.0, 0.8], &mut progress); // Deep Pink
-    set_color("Livia", [240.0, 128.0, 128.0, 0.8], &mut progress); // Light Coral
-    set_color("Kasmi", [70.0, 130.0, 180.0, 0.8], &mut progress); // Steel Blue
+    set_color("Susie", [255.0, 20.0, 147.0, 255.0], &mut progress); // Deep Pink
+    set_color("Livia", [240.0, 128.0, 128.0, 255.0], &mut progress); // Light Coral
+    set_color("Kasmi", [70.0, 130.0, 180.0, 255.0], &mut progress); // Steel Blue
 
     // Lin Family
-    set_color("Lin", [216.0, 191.0, 216.0, 0.8], &mut progress); // Thistle
-    set_color("Hana", [255.0, 160.0, 122.0, 0.8], &mut progress); // Light Salmon
-    set_color("Soo", [173.0, 216.0, 230.0, 0.8], &mut progress); // Light Blue
-    set_color("Kun", [144.0, 238.0, 144.0, 0.8], &mut progress); // Light Green
+    set_color("Lin", [216.0, 191.0, 216.0, 255.0], &mut progress); // Thistle
+    set_color("Hana", [255.0, 160.0, 122.0, 255.0], &mut progress); // Light Salmon
+    set_color("Soo", [173.0, 216.0, 230.0, 255.0], &mut progress); // Light Blue
+    set_color("Kun", [144.0, 238.0, 144.0, 255.0], &mut progress); // Light Green
 
     // Lisa Family
-    set_color("Lisa", [255.0, 110.0, 180.0, 0.8], &mut progress); // Hot Pink
-    set_color("Casey", [135.0, 206.0, 250.0, 0.8], &mut progress); // Light Sky Blue
-    set_color("Ella", [221.0, 160.0, 221.0, 0.8], &mut progress); // Plum
+    set_color("Lisa", [255.0, 110.0, 180.0, 255.0], &mut progress); // Hot Pink
+    set_color("Casey", [135.0, 206.0, 250.0, 255.0], &mut progress); // Light Sky Blue
+    set_color("Ella", [221.0, 160.0, 221.0, 255.0], &mut progress); // Plum
 
     // Isabel Family
-    set_color("Lila", [240.0, 230.0, 140.0, 0.8], &mut progress); // Khaki
-    set_color("Liselot", [176.0, 224.0, 230.0, 0.8], &mut progress); // Powder Blue
-    set_color("Charlotte", [255.0, 218.0, 185.0, 0.8], &mut progress); // Peach Puff
+    set_color("Lila", [240.0, 230.0, 140.0, 255.0], &mut progress); // Khaki
+    set_color("Liselot", [176.0, 224.0, 230.0, 255.0], &mut progress); // Powder Blue
+    set_color("Charlotte", [255.0, 218.0, 185.0, 255.0], &mut progress); // Peach Puff
 
     // Esther Family
-    set_color("Ruth", [221.0, 160.0, 221.0, 0.8], &mut progress); // Plum
+    set_color("Ruth", [221.0, 160.0, 221.0, 255.0], &mut progress); // Plum
 
     // Melissa Family
-    set_color("Alondra", [255.0, 99.0, 71.0, 0.8], &mut progress); // Tomato
-    set_color("Carmen", [199.0, 21.0, 133.0, 0.8], &mut progress); // Medium Violet Red
+    set_color("Alondra", [255.0, 99.0, 71.0, 255.0], &mut progress); // Tomato
+    set_color("Carmen", [199.0, 21.0, 133.0, 255.0], &mut progress); // Medium Violet Red
 
     // Tom Family
-    set_color("Tom", [100.0, 149.0, 237.0, 0.8], &mut progress); // Cornflower Blue
+    set_color("Tom", [100.0, 149.0, 237.0, 255.0], &mut progress); // Cornflower Blue
 
     // Everly Family
-    set_color("Elly", [199.0, 21.0, 133.0, 0.8], &mut progress); // Medium Violet Red
-    set_color("Evelyn", [106.0, 90.0, 205.0, 0.8], &mut progress); // Slate Blue
-    set_color("Everly", [148.0, 0.0, 211.0, 0.8], &mut progress); // Dark Violet
-    set_color("Stace", [148.0, 0.0, 211.0, 0.8], &mut progress); // Dark Violet
+    set_color("Elly", [199.0, 21.0, 133.0, 255.0], &mut progress); // Medium Violet Red
+    set_color("Evelyn", [106.0, 90.0, 205.0, 255.0], &mut progress); // Slate Blue
+    set_color("Everly", [148.0, 0.0, 211.0, 255.0], &mut progress); // Dark Violet
+    set_color("Stace", [148.0, 0.0, 211.0, 255.0], &mut progress); // Dark Violet
 
     // Luke Family
-    set_color("Luke", [72.0, 209.0, 204.0, 0.8], &mut progress); // Medium Turquoise
-    set_color("Frank", [106.0, 90.0, 205.0, 0.8], &mut progress); // Slate Blue
-    set_color("Naomi", [218.0, 112.0, 214.0, 0.8], &mut progress); // Orchid
+    set_color("Luke", [72.0, 209.0, 204.0, 255.0], &mut progress); // Medium Turquoise
+    set_color("Frank", [106.0, 90.0, 205.0, 255.0], &mut progress); // Slate Blue
+    set_color("Naomi", [218.0, 112.0, 214.0, 255.0], &mut progress); // Orchid
 
     // Teachers
-    set_color("Ada", [95.0, 158.0, 160.0, 0.8], &mut progress); // Cadet Blue
-    set_color("Stephany", [216.0, 191.0, 216.0, 0.8], &mut progress); // Thistle
-    set_color("Janitor", [169.0, 169.0, 169.0, 0.8], &mut progress); // Dark Gray
+    set_color("Ada", [95.0, 158.0, 160.0, 255.0], &mut progress); // Cadet Blue
+    set_color("Stephany", [216.0, 191.0, 216.0, 255.0], &mut progress); // Thistle
+    set_color("Janitor", [169.0, 169.0, 169.0, 255.0], &mut progress); // Dark Gray
 
     // Hospital
-    set_color("Molly", [255.0, 192.0, 203.0, 0.8], &mut progress); // Pink
+    set_color("Molly", [255.0, 192.0, 203.0, 255.0], &mut progress); // Pink
 
     // City Hall
-    set_color("Ava", [218.0, 112.0, 214.0, 0.8], &mut progress); // Orchid
-    set_color("Debby", [70.0, 130.0, 180.0, 0.8], &mut progress); // Steel Blue
-    set_color("Maddy", [221.0, 160.0, 221.0, 0.8], &mut progress); // Plum
+    set_color("Ava", [218.0, 112.0, 214.0, 255.0], &mut progress); // Orchid
+    set_color("Debby", [70.0, 130.0, 180.0, 255.0], &mut progress); // Steel Blue
+    set_color("Maddy", [221.0, 160.0, 221.0, 255.0], &mut progress); // Plum
 
     // Ardulin - Draconis (Warm colors: reds, oranges, golds)
     // Junior
-    set_color("Abigail", [255.0, 69.0, 0.0, 0.8], &mut progress); // Red-Orange
-    set_color("Alia", [255.0, 140.0, 0.0, 0.8], &mut progress); // Dark Orange
-    set_color("Bella", [255.0, 99.0, 71.0, 0.8], &mut progress); // Tomato
-    set_color("Dorian", [233.0, 150.0, 122.0, 0.8], &mut progress); // Dark Salmon
-    set_color("Elanor", [255.0, 127.0, 80.0, 0.8], &mut progress); // Coral
-    set_color("Elena", [250.0, 128.0, 114.0, 0.8], &mut progress); // Salmon
-    set_color("Elizabeth", [255.0, 160.0, 122.0, 0.8], &mut progress); // Light Salmon
-    set_color("Emi", [255.0, 218.0, 185.0, 0.8], &mut progress); // Peach Puff
-    set_color("Sophie", [255.0, 228.0, 181.0, 0.8], &mut progress); // Moccasin
+    set_color("Abigail", [255.0, 69.0, 0.0, 255.0], &mut progress); // Red-Orange
+    set_color("Alia", [255.0, 140.0, 0.0, 255.0], &mut progress); // Dark Orange
+    set_color("Bella", [255.0, 99.0, 71.0, 255.0], &mut progress); // Tomato
+    set_color("Dorian", [233.0, 150.0, 122.0, 255.0], &mut progress); // Dark Salmon
+    set_color("Elanor", [255.0, 127.0, 80.0, 255.0], &mut progress); // Coral
+    set_color("Elena", [250.0, 128.0, 114.0, 255.0], &mut progress); // Salmon
+    set_color("Elizabeth", [255.0, 160.0, 122.0, 255.0], &mut progress); // Light Salmon
+    set_color("Emi", [255.0, 218.0, 185.0, 255.0], &mut progress); // Peach Puff
+    set_color("Sophie", [255.0, 228.0, 181.0, 255.0], &mut progress); // Moccasin
     // Senior
-    set_color("Ardo", [178.0, 34.0, 34.0, 0.8], &mut progress); // Firebrick
-    set_color("Bellatrix", [220.0, 20.0, 60.0, 0.8], &mut progress); // Crimson
-    set_color("Circe", [255.0, 215.0, 0.0, 0.8], &mut progress); // Gold
-    set_color("Efreia", [184.0, 134.0, 11.0, 0.8], &mut progress); // Dark Goldenrod
-    set_color("Elayne", [205.0, 92.0, 92.0, 0.8], &mut progress); // Indian Red
-    set_color("Karina", [240.0, 128.0, 128.0, 0.8], &mut progress); // Light Coral
-    set_color("Layla", [255.0, 160.0, 122.0, 0.8], &mut progress); // Light Salmon
-    set_color("Lileia", [255.0, 165.0, 0.0, 0.8], &mut progress); // Orange
+    set_color("Ardo", [178.0, 34.0, 34.0, 255.0], &mut progress); // Firebrick
+    set_color("Bellatrix", [220.0, 20.0, 60.0, 255.0], &mut progress); // Crimson
+    set_color("Circe", [255.0, 215.0, 0.0, 255.0], &mut progress); // Gold
+    set_color("Efreia", [184.0, 134.0, 11.0, 255.0], &mut progress); // Dark Goldenrod
+    set_color("Elayne", [205.0, 92.0, 92.0, 255.0], &mut progress); // Indian Red
+    set_color("Karina", [240.0, 128.0, 128.0, 255.0], &mut progress); // Light Coral
+    set_color("Layla", [255.0, 160.0, 122.0, 255.0], &mut progress); // Light Salmon
+    set_color("Lileia", [255.0, 165.0, 0.0, 255.0], &mut progress); // Orange
 
     // Ardulin - Leonis (Earth tones: browns, greens)
     // Junior
-    set_color("Joy", [107.0, 142.0, 35.0, 0.8], &mut progress); // Olive Drab
+    set_color("Joy", [107.0, 142.0, 35.0, 255.0], &mut progress); // Olive Drab
     // Senior
-    set_color("Arham", [85.0, 107.0, 47.0, 0.8], &mut progress); // Dark Olive Green
-    set_color("Elda", [154.0, 205.0, 50.0, 0.8], &mut progress); // Yellow Green
-    set_color("Kutsia", [128.0, 128.0, 0.0, 0.8], &mut progress); // Olive
+    set_color("Arham", [85.0, 107.0, 47.0, 255.0], &mut progress); // Dark Olive Green
+    set_color("Elda", [154.0, 205.0, 50.0, 255.0], &mut progress); // Yellow Green
+    set_color("Kutsia", [128.0, 128.0, 0.0, 255.0], &mut progress); // Olive
 
     // Ardulin - Serpentis (Cool colors: blues, teals)
     // Junior
-    set_color("Anika", [0.0, 191.0, 255.0, 0.8], &mut progress); // Deep Sky Blue
-    set_color("Aria", [30.0, 144.0, 255.0, 0.8], &mut progress); // Dodger Blue
-    set_color("Avery", [135.0, 206.0, 250.0, 0.8], &mut progress); // Light Sky Blue
-    set_color("Claire", [176.0, 224.0, 230.0, 0.8], &mut progress); // Powder Blue
-    set_color("Elfi", [173.0, 216.0, 230.0, 0.8], &mut progress); // Light Blue
-    set_color("Elise", [0.0, 206.0, 209.0, 0.8], &mut progress); // Dark Turquoise
-    set_color("Emera", [72.0, 209.0, 204.0, 0.8], &mut progress); // Medium Turquoise
+    set_color("Anika", [0.0, 191.0, 255.0, 255.0], &mut progress); // Deep Sky Blue
+    set_color("Aria", [30.0, 144.0, 255.0, 255.0], &mut progress); // Dodger Blue
+    set_color("Avery", [135.0, 206.0, 250.0, 255.0], &mut progress); // Light Sky Blue
+    set_color("Claire", [176.0, 224.0, 230.0, 255.0], &mut progress); // Powder Blue
+    set_color("Elfi", [173.0, 216.0, 230.0, 255.0], &mut progress); // Light Blue
+    set_color("Elise", [0.0, 206.0, 209.0, 255.0], &mut progress); // Dark Turquoise
+    set_color("Emera", [72.0, 209.0, 204.0, 255.0], &mut progress); // Medium Turquoise
     // Senior
-    set_color("Alida", [0.0, 139.0, 139.0, 0.8], &mut progress); // Dark Cyan
-    set_color("Beau", [95.0, 158.0, 160.0, 0.8], &mut progress); // Cadet Blue
-    set_color("Elika", [70.0, 130.0, 180.0, 0.8], &mut progress); // Steel Blue
-    set_color("Eloise", [100.0, 149.0, 237.0, 0.8], &mut progress); // Cornflower Blue
-    set_color("Maron", [25.0, 25.0, 112.0, 0.8], &mut progress); // Midnight Blue
-    set_color("Olga", [65.0, 105.0, 225.0, 0.8], &mut progress); // Royal Blue
+    set_color("Alida", [0.0, 139.0, 139.0, 255.0], &mut progress); // Dark Cyan
+    set_color("Beau", [95.0, 158.0, 160.0, 255.0], &mut progress); // Cadet Blue
+    set_color("Elika", [70.0, 130.0, 180.0, 255.0], &mut progress); // Steel Blue
+    set_color("Eloise", [100.0, 149.0, 237.0, 255.0], &mut progress); // Cornflower Blue
+    set_color("Maron", [25.0, 25.0, 112.0, 255.0], &mut progress); // Midnight Blue
+    set_color("Olga", [65.0, 105.0, 225.0, 255.0], &mut progress); // Royal Blue
 
     // Ardulin - Ursus (Purple and pink hues)
     // Junior
-    set_color("Bell", [218.0, 112.0, 214.0, 0.8], &mut progress); // Orchid
-    set_color("Daphne", [221.0, 160.0, 221.0, 0.8], &mut progress); // Plum
-    set_color("Delphine", [238.0, 130.0, 238.0, 0.8], &mut progress); // Violet
-    set_color("Eldi", [255.0, 0.0, 255.0, 0.8], &mut progress); // Magenta
-    set_color("Elphin", [255.0, 20.0, 147.0, 0.8], &mut progress); // Deep Pink
-    set_color("Enna", [199.0, 21.0, 133.0, 0.8], &mut progress); // Medium Violet Red
-    set_color("Erika", [219.0, 112.0, 147.0, 0.8], &mut progress); // Pale Violet Red
-    set_color("Eva", [255.0, 182.0, 193.0, 0.8], &mut progress); // Light Pink
-    set_color("Francine", [255.0, 192.0, 203.0, 0.8], &mut progress); // Pink
-    set_color("Frieda", [255.0, 105.0, 180.0, 0.8], &mut progress); // Hot Pink
-    set_color("Georgia", [186.0, 85.0, 211.0, 0.8], &mut progress); // Medium Orchid
-    set_color("Jackie", [147.0, 112.0, 219.0, 0.8], &mut progress); // Medium Purple
-    set_color("Josephine", [153.0, 50.0, 204.0, 0.8], &mut progress); // Dark Orchid
-    set_color("Lilith", [139.0, 0.0, 139.0, 0.8], &mut progress); // Dark Magenta
-    set_color("Maud", [148.0, 0.0, 211.0, 0.8], &mut progress); // Dark Violet
-    set_color("Peggy", [216.0, 191.0, 216.0, 0.8], &mut progress); // Thistle
-    set_color("Penelope", [221.0, 160.0, 221.0, 0.8], &mut progress); // Plum
-    set_color("Phoebe", [238.0, 130.0, 238.0, 0.8], &mut progress); // Violet
-    set_color("Tecla", [218.0, 112.0, 214.0, 0.8], &mut progress); // Orchid
+    set_color("Bell", [218.0, 112.0, 214.0, 255.0], &mut progress); // Orchid
+    set_color("Daphne", [221.0, 160.0, 221.0, 255.0], &mut progress); // Plum
+    set_color("Delphine", [238.0, 130.0, 238.0, 255.0], &mut progress); // Violet
+    set_color("Eldi", [255.0, 0.0, 255.0, 255.0], &mut progress); // Magenta
+    set_color("Elphin", [255.0, 20.0, 147.0, 255.0], &mut progress); // Deep Pink
+    set_color("Enna", [199.0, 21.0, 133.0, 255.0], &mut progress); // Medium Violet Red
+    set_color("Erika", [219.0, 112.0, 147.0, 255.0], &mut progress); // Pale Violet Red
+    set_color("Eva", [255.0, 182.0, 193.0, 255.0], &mut progress); // Light Pink
+    set_color("Francine", [255.0, 192.0, 203.0, 255.0], &mut progress); // Pink
+    set_color("Frieda", [255.0, 105.0, 180.0, 255.0], &mut progress); // Hot Pink
+    set_color("Georgia", [186.0, 85.0, 211.0, 255.0], &mut progress); // Medium Orchid
+    set_color("Jackie", [147.0, 112.0, 219.0, 255.0], &mut progress); // Medium Purple
+    set_color("Josephine", [153.0, 50.0, 204.0, 255.0], &mut progress); // Dark Orchid
+    set_color("Lilith", [139.0, 0.0, 139.0, 255.0], &mut progress); // Dark Magenta
+    set_color("Maud", [148.0, 0.0, 211.0, 255.0], &mut progress); // Dark Violet
+    set_color("Peggy", [216.0, 191.0, 216.0, 255.0], &mut progress); // Thistle
+    set_color("Penelope", [221.0, 160.0, 221.0, 255.0], &mut progress); // Plum
+    set_color("Phoebe", [238.0, 130.0, 238.0, 255.0], &mut progress); // Violet
+    set_color("Tecla", [218.0, 112.0, 214.0, 255.0], &mut progress); // Orchid
     // Senior
-    set_color("Celine", [128.0, 0.0, 128.0, 0.8], &mut progress); // Purple
-    set_color("Greta", [75.0, 0.0, 130.0, 0.8], &mut progress); // Indigo
-    set_color("Mary", [106.0, 90.0, 205.0, 0.8], &mut progress); // Slate Blue
-    set_color("Petra", [123.0, 104.0, 238.0, 0.8], &mut progress); // Medium Slate Blue
-    set_color("Ron", [72.0, 61.0, 139.0, 0.8], &mut progress); // Dark Slate Blue
-    set_color("Simone", [138.0, 43.0, 226.0, 0.8], &mut progress); // Blue Violet
-    set_color("Soriya", [148.0, 0.0, 211.0, 0.8], &mut progress); // Dark Violet
-    set_color("Tracy", [153.0, 50.0, 204.0, 0.8], &mut progress); // Dark Orchid
-    set_color("Ninei", [148.0, 0.0, 211.0, 0.8], &mut progress); // Dark Violet
+    set_color("Celine", [128.0, 0.0, 128.0, 255.0], &mut progress); // Purple
+    set_color("Greta", [75.0, 0.0, 130.0, 255.0], &mut progress); // Indigo
+    set_color("Mary", [106.0, 90.0, 205.0, 255.0], &mut progress); // Slate Blue
+    set_color("Petra", [123.0, 104.0, 238.0, 255.0], &mut progress); // Medium Slate Blue
+    set_color("Ron", [72.0, 61.0, 139.0, 255.0], &mut progress); // Dark Slate Blue
+    set_color("Simone", [138.0, 43.0, 226.0, 255.0], &mut progress); // Blue Violet
+    set_color("Soriya", [148.0, 0.0, 211.0, 255.0], &mut progress); // Dark Violet
+    set_color("Tracy", [153.0, 50.0, 204.0, 255.0], &mut progress); // Dark Orchid
+    set_color("Ninei", [148.0, 0.0, 211.0, 255.0], &mut progress); // Dark Violet
 
     // mall
-    set_color("Leslie", [255.0, 127.0, 80.0, 0.8], &mut progress); // Coral
+    set_color("Leslie", [255.0, 127.0, 80.0, 255.0], &mut progress); // Coral
 
     set_number_true("Stella", &mut progress);
     set_number_true("Mina", &mut progress);
@@ -476,7 +476,7 @@ pub fn apply_consequences(all_character_stats: &mut AllCharacterStats, consequen
             
             let new_character_stats = CharacterStats {
                 character: character.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string() + &character[1..]),
-                color: [r, g, b, 0.8], // Random color with 0.8 alpha
+                color: [r, g, b, 0.8], // Random color with 255.0 alpha
                 ..Default::default()
             };
             

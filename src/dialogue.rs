@@ -12,7 +12,7 @@ use std::any::Any;
 use rand::Rng;
 
 use crate::constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
-use crate::{movie, GameState, GameStateType, MainState, MoviePlaying, ScaledDrawing, UIChange};
+use crate::{movie, GameState, GameStateType, MainState, MoviePlaying, ScaledDrawing, UIChange, MusicType};
 use crate::player::{Player, PlayerStats, add_player_stats, add_player_items, alter_player_names};
 use crate::quests::{check_active_quest, increase_progress, add_quest_item_to_quest, QuestItem, Quest, Item, add_quest_to_quests};
 use crate::locations::{DisabledGateway, add_disabled_gateway, remove_disabled_gateway};
@@ -23,7 +23,6 @@ const MAX_CACHED_IMAGES: usize = 30;
 
 pub struct DialogueState {
     dialogue: Option<String>,
-    dialogue_box: Image,
     current_scene: usize,
     current_dialogue_sequence: Option<DialogueSequence>,
     current_dialogue_index: usize,
@@ -32,7 +31,6 @@ pub struct DialogueState {
     current_character_images: Option<HashMap<String, Image>>,
     preloaded_images: HashMap<String, Image>,
     image_load_queue: Vec<String>,
-    player: Player,
     should_transition_to_world: bool,
     dev_mode: bool,
     draw_scene_image: bool,
@@ -64,7 +62,7 @@ pub struct DialogueState {
     display_input_cursor: bool,
     stop_playing_movie: bool,
     dirty: bool,
-
+    music_change: Option<MusicType>,
 }
 
 #[derive(Clone)]
@@ -95,6 +93,7 @@ pub struct Dialogue {
     pub movie_scene: Option<usize>,
     background: Option<String>,
     name_change: Option<String>,
+    music_change: Option<MusicType>,
 }
 
 
@@ -140,6 +139,7 @@ pub struct Button {
     pub text: String,
     pub rect: graphics::Rect,
     pub action: ButtonAction,
+    pub hovered: bool,
 }
 
 pub struct GatewayToDisable {
@@ -195,6 +195,7 @@ impl DialogueSequence {
         let mut number_rewards: Option<Vec<String>> = None;
         let mut message_rewards: Option<Vec<Message>> = None;
         let mut final_location: Option<(String, String)> = None;
+        let mut music_change : Option<MusicType> = None;
         while let Some(line_result) = lines.next() {
             let line = line_result.map_err(|e| ggez::GameError::ResourceLoadError(e.to_string()))?;
             // Skip empty lines and comments
@@ -215,6 +216,20 @@ impl DialogueSequence {
                 if parts[0] == "$background_clear" {
                     background = None;
                 }
+                continue;
+            }
+
+            if line.starts_with("$music") {
+                match parts[1].to_lowercase().as_str() {
+                    "dark" => music_change = Some(MusicType::Dark),
+                    "energetic" => music_change = Some(MusicType::Energetic),
+                    "excited" => music_change = Some(MusicType::Excited),
+                    "happy" => music_change = Some(MusicType::Happy),
+                    "none" => music_change = Some(MusicType::None),
+                    "sad" => music_change = Some(MusicType::Sad),
+                    _ => (),
+                }
+                println!("music_change set to: {:?}", music_change);
                 continue;
             }
 
@@ -408,6 +423,7 @@ impl DialogueSequence {
                         movie_scene: None,
                         background: background.clone(),
                         name_change: None,
+                        music_change: None,
                     });
             } else if line.starts_with("$scene") {
                 let dialogue = parse_scene_dialogue(&parts, &file_path, &player, &new_location, &new_building, time, background.clone());
@@ -426,8 +442,23 @@ impl DialogueSequence {
                 let dialogue = parse_dialogue(&parts, &player, &file_path, &mut displayed_characters, &alt_outfits, &new_location, &new_building, time, background.clone(), movie_scenes);
                 dialogues.push(dialogue);
             }
-            
+
+
+
+            if music_change.is_some() && dialogues.len() > 0 {
+                let last_index = dialogues.len() - 1;
+                
+                println!("Setting music_change of last dialogue to: {:?} for index: {}", music_change.clone(), last_index);
+
+                dialogues[last_index].music_change = music_change;
+                music_change = None;
+            }
+
+
         }
+
+
+
 
 
         if let Some(player_rewards) = &player_rewards {
@@ -450,6 +481,7 @@ impl DialogueSequence {
                     movie_scene: None,
                     background: None,
                     name_change: None,
+                    music_change: None,
                 };
                 dialogues.push(no_money_dialogue);
                 new_quest_items = vec![];
@@ -479,7 +511,7 @@ impl DialogueSequence {
 
 impl DialogueState {
 
-    pub fn new(ctx: &mut Context, mut player: Player, dialogue_box: Image) -> GameResult<DialogueState> {
+    pub fn new(ctx: &mut Context, player: &mut Player) -> GameResult<DialogueState> {
         // Get command line arguments
 
         let dev_mode = player.dev_mode;
@@ -536,16 +568,43 @@ impl DialogueState {
                 text: "Back".to_string(),
                 rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
                 action: ButtonAction::Back,
+                hovered: false,
             },
             Button {
                 text: "Save".to_string(),
                 rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
                 action: ButtonAction::Save,
+                hovered: false,
+            },
+            Button {
+                text: "Quick Save".to_string(),
+                rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
+                action: ButtonAction::Save,
+                hovered: false,
+            },
+            Button {
+                text: "Load".to_string(),
+                rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
+                action: ButtonAction::Save,
+                hovered: false,
+            },
+            Button {
+                text: "Quick Load".to_string(),
+                rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
+                action: ButtonAction::Save,
+                hovered: false,
+            },
+            Button {
+                text: "Menu".to_string(),
+                rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
+                action: ButtonAction::Skip,
+                hovered: false,
             },
             Button {
                 text: "Skip".to_string(),
                 rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
                 action: ButtonAction::Skip,
+                hovered: false,
             },
         ];
 
@@ -582,6 +641,7 @@ impl DialogueState {
             None
         };
 
+
         let background_image_cache = if initial_background.is_some() {
             let mut background_image_cache = HashMap::new();
             let background_path = format!("/backgrounds/{}.webp", initial_background.clone().unwrap());
@@ -591,9 +651,10 @@ impl DialogueState {
             None
         };
 
+        let music_change = initial_dialogue.dialogues[0].music_change.clone();
+
         let mut state = DialogueState {
             dialogue: Some(initial_dialogue.dialogues[0].text.clone()),
-            dialogue_box,
             current_scene: 0,
             current_dialogue_sequence: Some(initial_dialogue),
             current_dialogue_index: 0,
@@ -602,7 +663,6 @@ impl DialogueState {
             current_character_images: initial_character_images,
             preloaded_images,
             image_load_queue: Vec::new(),
-            player,
             should_transition_to_world: false,
             dev_mode,
             draw_scene_image: false,
@@ -634,6 +694,7 @@ impl DialogueState {
             display_input_cursor: false,
             stop_playing_movie: false,
             dirty: false,
+            music_change,
         };
         // Preload initial images
         
@@ -797,13 +858,20 @@ impl DialogueState {
     }
 
     // Update go_back_dialogue method similarly
-    fn go_back_dialogue(&mut self, ctx: &mut Context) -> GameResult {
+    fn go_back_dialogue(&mut self, ctx: &mut Context, player: &mut Player) -> GameResult {
         self.play_movie_scene = None;
         if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
             if self.current_dialogue_index > 0 {
                 self.current_dialogue_index -= 1;
 
                 let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
+
+
+                if current_dialogue.music_change.is_some() {
+                    self.music_change = current_dialogue.music_change.clone();
+                } else {
+                    self.music_change = None;
+                }
 
                 if current_dialogue.name_change.is_some() {
                     self.changing_name = true;
@@ -834,7 +902,7 @@ impl DialogueState {
                     self.updated_building = Some(new_building.clone());
                 }
                 self.updated_time = Some(current_dialogue.time);
-                self.player.time = current_dialogue.time;
+                player.time = current_dialogue.time;
 
             // Play audio if present
             if let Some(audio_path) = &current_dialogue.audio {
@@ -875,7 +943,7 @@ impl DialogueState {
 
     
 
-    pub fn advance_dialogue(&mut self, ctx: &mut Context) -> GameResult {
+    pub fn advance_dialogue(&mut self, ctx: &mut Context, player: &mut Player) -> GameResult {
         self.play_movie_scene = None;
         if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
             self.last_displayed_characters = self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].displayed_characters.clone();
@@ -883,7 +951,7 @@ impl DialogueState {
 
             if let Some(new_name) = &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].name_change {
                 println!("changing name to: {:?}", new_name);
-                alter_player_names(&mut self.player, new_name, &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].name);
+                alter_player_names(player, new_name, &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index].name);
             }
 
             let number_rewards = dialogue_sequence.number_rewards.clone();
@@ -891,7 +959,7 @@ impl DialogueState {
             if self.current_dialogue_index >= dialogue_sequence.dialogues.len() {
 
                 if let Some(exit_lock) = dialogue_sequence.exit_lock {
-                    self.player.exit_lock = exit_lock;
+                    player.exit_lock = exit_lock;
                 }
 
                 let new_quest_items = dialogue_sequence.new_quest_items.clone();
@@ -906,81 +974,90 @@ impl DialogueState {
 
 
                 if self.play_quest_dialogue {
-                    let quest_id = if &self.player.active_dialogue == "main" {
-                        self.player.main_story_progress
+                    let quest_id = if &player.active_dialogue == "main" {
+                        player.main_story_progress
                     } else {
-                        self.player.active_quest_id.unwrap()
+                        player.active_quest_id.unwrap()
                     };
 
-                    self.player = increase_progress(self.player.clone(), self.quest_character.clone(), quest_id, self.quest_item_id);
-                    self.player.active_quest_id = None;
-                    self.player.in_quest_story_progress = None;
+                    increase_progress(player, self.quest_character.clone(), quest_id, self.quest_item_id);
+                    player.active_quest_id = None;
+                    player.in_quest_story_progress = None;
 
                     if new_quest_items.len() > 0 {
                         for quest_item in new_quest_items.iter() {
-                            self.player.all_quests = add_quest_item_to_quest(&self.player.all_quests, quest_item.clone(), &self.quest_character, &quest_id);
+                            player.all_quests = add_quest_item_to_quest(&player.all_quests, quest_item.clone(), &self.quest_character, &quest_id);
                             println!("new quest item: {:?}", quest_item);
                         }
                     }
 
                     if let Some(new_quests) = &new_quests {
                         for quest in new_quests {
-                            add_quest_to_quests(&mut self.player.all_quests, quest.clone());
+                            add_quest_to_quests(&mut player.all_quests, quest.clone());
                         }
                     }
                 }
 
                 self.should_transition_to_world = true;
-                self.player.in_dialogue = false;
+                player.in_dialogue = false;
 
 
                 if let Some(rewards) = &self.player_rewards {
-                    add_player_stats(&mut self.player.player_stats, &rewards);
+                    add_player_stats(&mut player.player_stats, &rewards);
                 }
 
                 if let Some(disabled_gateways) = &self.disabled_gateways {
                     for disabled_gateway in disabled_gateways {
-                        add_disabled_gateway(&mut self.player, disabled_gateway.clone());
+                        add_disabled_gateway(player, disabled_gateway.clone());
                     }
                 }
 
                 if let Some(gateways_to_disable) = &self.gateways_to_disable {
                     for gateway_to_disable in gateways_to_disable {
-                        remove_disabled_gateway(&mut self.player, &gateway_to_disable.building, &gateway_to_disable.location, &gateway_to_disable.gateway);
+                        remove_disabled_gateway(player, &gateway_to_disable.building, &gateway_to_disable.location, &gateway_to_disable.gateway);
                     }
                 }
 
                 if let Some(player_item_rewards) = &self.player_item_rewards {
-                    add_player_items(&mut self.player.inventory, &player_item_rewards);
+                    add_player_items(&mut player.inventory, &player_item_rewards);
                 }
 
                 if let Some(message_rewards) = &self.message_rewards {
                     for message in message_rewards {
-                        receive_message(&mut self.player.phone_state.messages, message.sender.clone(), message.message.clone(), message.image.clone(), None, None, None, None);
+                        receive_message(&mut player.phone_state.messages, message.sender.clone(), message.message.clone(), message.image.clone(), None, None, None, None);
                     }
                 }
 
                 if let Some(consequences_rewards) = &self.consequences_rewards {
-                    apply_consequences(&mut self.player.character_stats, consequences_rewards.clone());
+                    apply_consequences(&mut player.character_stats, consequences_rewards.clone());
                 }
             
                 if number_rewards.is_some() {
                     for number in number_rewards.unwrap() {
-                        set_number_true(&number, &mut self.player.character_stats);
+                        set_number_true(&number, &mut player.character_stats);
                     }
                 }
 
                 if let Some(final_location) = &self.final_location {
-                    self.player.building = final_location.0.clone();
-                    self.player.location = final_location.1.clone();
+                    player.building = final_location.0.clone();
+                    player.location = final_location.1.clone();
                 }
+
+                if self.final_time.is_some() {
+                    player.time = self.final_time.unwrap();
+                }
+  
 
 
 
             } else {
                 let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
 
-
+                if current_dialogue.music_change.is_some() {
+                    self.music_change = current_dialogue.music_change.clone();
+                } else {
+                    self.music_change = None;
+                }
 
                 if current_dialogue.background.is_some() {
                     self.background = Some(current_dialogue.background.clone().unwrap());
@@ -1006,7 +1083,7 @@ impl DialogueState {
                     self.updated_building = Some(new_building.clone());
                 }
                 self.updated_time = Some(current_dialogue.time);
-                self.player.time = current_dialogue.time;
+                player.time = current_dialogue.time;
 
                 
                 if current_dialogue.name_change.is_some() {
@@ -1066,7 +1143,7 @@ impl DialogueState {
     }
 
 
-    pub fn skip_to_last_dialogue(&mut self) {
+    pub fn skip_to_last_dialogue(&mut self, player: &mut Player) {
         while self.current_dialogue_index < self.current_dialogue_sequence.as_ref().unwrap().dialogues.len() - 1 {
             let current_dialogue = &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index];
 
@@ -1077,7 +1154,7 @@ impl DialogueState {
                 self.updated_building = Some(new_building.clone());
             }
             self.updated_time = Some(current_dialogue.time);
-            self.player.time = current_dialogue.time;
+            player.time = current_dialogue.time;
 
             if let Some(choice_dialogue) = &current_dialogue.choice_menu {
                 let choice = choice_dialogue.choices[rand::thread_rng().gen_range(0..choice_dialogue.choices.len())].clone();
@@ -1109,7 +1186,7 @@ impl DialogueState {
 
 
 impl GameState for DialogueState {
-    fn update(&mut self, ctx: &mut Context) -> GameResult {
+    fn update(&mut self, ctx: &mut Context, player: &mut Player) -> GameResult {
         self.dirty = false;
         
         if self.changing_name {
@@ -1370,7 +1447,7 @@ impl GameState for DialogueState {
         Ok(())
     }
 
-    fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, image_cache: &mut HashMap<String, Image>) -> GameResult {
+    fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, image_cache: &mut HashMap<String, Image>, player: &mut Player) -> GameResult {
         
 
 
@@ -1413,7 +1490,7 @@ impl GameState for DialogueState {
         self.draw_scene_image = false;
         // Draw scene image if present
         if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
-            let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
+            let current_dialogue: &Dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
             if let Some(scene_image_path) = &current_dialogue.scene_image {
                 // Try to get from preloaded images first
               //  println!("scene_image_path drawing: {:?}", scene_image_path);
@@ -1503,6 +1580,15 @@ impl GameState for DialogueState {
         if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
             let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
 
+            // Get character color
+            let color = check_color(&current_dialogue.name, &player.character_stats);
+            let character_color = graphics::Color::from_rgba(
+                color[0] as u8,
+                color[1] as u8,
+                color[2] as u8,
+                100.0 as u8
+            );
+
             // Check if we have a choice menu
             if let Some(choice_menu) = &current_dialogue.choice_menu {
                 // Draw choice options instead of normal dialogue
@@ -1536,22 +1622,43 @@ impl GameState for DialogueState {
             } else if current_dialogue.text != "" {
                 
                 // Calculate dialogue box dimensions
-                let dialogue_height = viewport_height * 0.23; // 25% of viewport height
+                let dialogue_height = viewport_height * 0.2; // 25% of viewport height
                 let dialogue_y = offset_y + viewport_height - dialogue_height;
 
-                let dialogue_x = offset_x;
+                let dialogue_x = -30.0 * scale_x + offset_x; //offset_x;
 
                 // Padding as a percentage of dialogue box height
                 let padding_left = viewport_width * 0.04; // 4% of width
-                let padding_top_name = dialogue_height * 0.13; // 13% of box height for name
-                let padding_top_text = dialogue_height * 0.38; // 38% of box height for text
+                let padding_top_name = 0.0; // 13% of box height for name
+                let padding_top_text = dialogue_height * 0.26; // 38% of box height for text
 
+                let rect_box = graphics::Mesh::new_rectangle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    graphics::Rect::new(
+                        0.0,
+                        dialogue_y,
+                        window_width,
+                        window_height * 0.2
+                    ),
+                    graphics::Color::from_rgba(0, 0, 0, 50),
+                )?;
 
-                // Draw dialogue box
-                canvas.draw(&self.dialogue_box, DrawParam::default()
-                .scale([scale_x, scale_y])
-                .dest([offset_x, offset_y])
-                .color([1.0, 1.0, 1.0, 1.0 ]));
+                let top_rect_box = graphics::Mesh::new_rectangle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    graphics::Rect::new(
+                        0.0,
+                        dialogue_y,
+                        window_width,
+                        window_height * 0.005
+                    ),
+                    graphics::Color::from_rgba(255, 255, 255, 200), // character_color,
+                )?;
+
+                canvas.draw(&rect_box, DrawParam::default());
+                
+                canvas.draw(&top_rect_box, DrawParam::default());
 
 
 
@@ -1559,17 +1666,10 @@ impl GameState for DialogueState {
                 let name_font_size = viewport_height * 0.06; // 4% of viewport height
                 let text_font_size = viewport_height * 0.03; // 3% of viewport height
 
-                // Get character color
-                let color = check_color(&current_dialogue.name, &self.player.character_stats);
-                let character_color = graphics::Color::from_rgba(
-                    color[0] as u8,
-                    color[1] as u8,
-                    color[2] as u8,
-                    color[3] as u8
-                );
+
 
                 // Format name
-                let mut displayed_name: String = replace_displayed_name(&current_dialogue.name, &self.player);
+                let mut displayed_name: String = if !self.changing_name { replace_displayed_name(&current_dialogue.name, &player) } else { current_dialogue.name.to_string() };
                 if self.display_input_cursor && self.changing_name {
                     displayed_name.push('|');
                 }
@@ -1608,10 +1708,10 @@ impl GameState for DialogueState {
                         .color(character_color));
 
 
-                    let display_text = replace_text_placeholders(&current_dialogue.text, &self.player);
+                    let display_text = replace_text_placeholders(&current_dialogue.text, &player);
                 
                     // Define the max width for dialogue text (adjust based on your dialogue box size)
-                    let max_text_width = viewport_width - 60.0; // 30px padding on each side
+                    let max_text_width = viewport_width - 120.0 * scale_x; // 30px padding on each side
                     
                     // Create text with appropriate wrapping
                     let mut text = graphics::Text::new(
@@ -1665,25 +1765,35 @@ impl GameState for DialogueState {
         }
 
         // Draw buttons at the bottom of the screen
-        let button_spacing = 10.0;
-        let total_button_width = self.buttons.len() as f32 * (100.0 + button_spacing) - button_spacing;
+        let button_width = 250.0 * scale_x;
+        let button_height = 70.0 * scale_y;
+        let button_spacing = 10.0 * scale_x;
+        let total_button_width = self.buttons.len() as f32 * (button_width + button_spacing) - button_spacing;
         let start_x = offset_x + (viewport_width - total_button_width) / 2.0;
-        let button_y = offset_y + viewport_height - 40.0;
+        let button_y = offset_y + viewport_height - button_height - (20.0 * scale_y);
 
         for (i, button) in self.buttons.iter_mut().enumerate() {
-            let button_x = start_x + i as f32 * (100.0 + button_spacing);
+            let button_x = start_x + i as f32 * (button_width + button_spacing);
             button.rect.x = button_x;
             button.rect.y = button_y;
+            button.rect.w = button_width;
+            button.rect.h = button_height;
+
+            let button_mesh_color = if button.hovered {
+                graphics::Color::from_rgba(70, 70, 70, 255)
+            } else {
+                graphics::Color::from_rgba(50, 50, 50, 200)
+            };
 
             let button_mesh = graphics::Mesh::new_rectangle(
                 ctx,
                 graphics::DrawMode::fill(),
                 button.rect,
-                graphics::Color::from_rgba(50, 50, 50, 200),
+                button_mesh_color,
             )?;
             canvas.draw(&button_mesh, DrawParam::default());
 
-            let text = graphics::Text::new(graphics::TextFragment::new(&button.text).scale(20.0));
+            let text = graphics::Text::new(graphics::TextFragment::new(&button.text).scale(40.0 * scale_y));
             let text_dims = text.dimensions(ctx).unwrap();
             canvas.draw(&text, DrawParam::default()
                 .dest([
@@ -1695,9 +1805,32 @@ impl GameState for DialogueState {
         Ok(())
     }
 
+    fn mouse_motion_event(
+            &mut self,
+            ctx: &mut Context,
+            x: f32,
+            y: f32,
+            dx: f32,
+            dy: f32,
+        ) -> GameResult {
+        
 
+        for btn in &mut self.buttons {
+            if btn.rect.contains([x, y]) {
+                btn.hovered = true;
+            } else {
+                btn.hovered = false;
+            }
+        }
 
-    fn key_down_event(&mut self, ctx: &mut Context, input: KeyInput, _repeated: bool) -> GameResult {
+        Ok(())
+
+    }
+    fn key_up_event(&mut self, ctx: &mut Context, input: KeyInput) -> GameResult {
+        Ok(())
+    }
+
+    fn key_down_event(&mut self, ctx: &mut Context, input: KeyInput, _repeated: bool,  player: &mut Player) -> GameResult {
         match input.keycode {
             Some(KeyCode::Space) => {
                 // Only advance if current dialogue is not a choice menu
@@ -1709,8 +1842,8 @@ impl GameState for DialogueState {
                         if current_dialogue.name_change.is_some() && current_dialogue.name == "" {
                             return Ok(());
                         }
-                        
-                        self.advance_dialogue(ctx)?;
+
+                        self.advance_dialogue(ctx, player)?;
                     }
                 }
             },
@@ -1725,7 +1858,7 @@ impl GameState for DialogueState {
                         }
 
                         println!("advancing dialogue");
-                        self.advance_dialogue(ctx)?;
+                        self.advance_dialogue(ctx, player)?;
                     }
                 }
             },
@@ -1739,7 +1872,8 @@ impl GameState for DialogueState {
         ctx: &mut Context,
         button: event::MouseButton,
         x: f32,
-        y: f32
+        y: f32,
+        player: &mut Player,
     ) -> GameResult {
         let window_size = ctx.gfx.window().inner_size();
         let (viewport_width, viewport_height, offset_x, offset_y) = 
@@ -1749,9 +1883,9 @@ impl GameState for DialogueState {
         for btn in &self.buttons {
             if btn.rect.contains([x, y]) {
                 match btn.action {
-                    ButtonAction::Back => self.go_back_dialogue(ctx)?,
+                    ButtonAction::Back => self.go_back_dialogue(ctx, player)?,
                     ButtonAction::Save => { /* TODO: Implement save functionality */ },
-                    ButtonAction::Skip => self.skip_to_last_dialogue(),
+                    ButtonAction::Skip => self.skip_to_last_dialogue(player),
                 }
                 return Ok(());
             }
@@ -1831,7 +1965,7 @@ impl GameState for DialogueState {
                 if current_dialogue.name_change.is_some() && current_dialogue.name == "" {
                     return Ok(());
                 }
-                self.advance_dialogue(ctx)?;
+                self.advance_dialogue(ctx, player)?;
             }
         }
 
@@ -1876,9 +2010,6 @@ impl GameState for DialogueState {
         }
     }
 
-    fn get_player(&self) -> Player {
-        self.player.clone()
-    }
 
     fn as_any(&self) -> &dyn Any {
         self
@@ -1891,12 +2022,7 @@ impl GameState for DialogueState {
         
 
         Some(UIChange {
-            in_phone: Some(false),
-            small_phone_hover: Some(false),
-            phone_button_hover: None,
-            in_app: None,
-            back_button_click: None,
-            forward_button_click: None,
+            display_message: None,
             offsets: None,
             sleep_time: None,
             updated_location_building: if self.updated_location.is_some() || self.updated_building.is_some() {
@@ -1911,15 +2037,8 @@ impl GameState for DialogueState {
             movie_scenes_to_cache: movie_scenes,
             play_movie_from_cache: self.play_movie_scene.take(),
             stop_playing_movie: self.stop_playing_movie,
-            updated_time: if self.final_time.is_some() {
-                let time = self.final_time.clone()?;
-                self.player.time = time;
-                self.final_time = None;
-                Some(time)
-            } else {
-                None
-            },
-            dirty: self.dirty
+            dirty: self.dirty,
+            music_change: self.music_change.take(),
         })
     }
 }
@@ -2014,7 +2133,8 @@ fn parse_dialogue(parts: &Vec<&str>, player: &Player, dialogue_path: &str, displ
             time,
             movie_scene: None,
             background: background.clone(),
-            name_change: None
+            name_change: None,
+            music_change: None,
         }
     }
 }
@@ -2067,6 +2187,7 @@ fn parse_scene_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player,
             movie_scene: None,
             background: background.clone(),
             name_change: None,
+            music_change: None,
 
         }
     } else {
@@ -2092,6 +2213,7 @@ fn parse_scene_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player,
             movie_scene: None,
             background: background.clone(),
             name_change: None,
+            music_change: None,
         }
     }
 }
@@ -2143,6 +2265,7 @@ fn parse_scene_change_name(parts: &Vec<&str>, dialogue_path: &str, player: &Play
             movie_scene: None,
             background: background.clone(),
             name_change: Some(name.to_string()),
+            music_change: None,
         }
     } else {
         // Update scene image path construction in the else block too
@@ -2167,6 +2290,7 @@ fn parse_scene_change_name(parts: &Vec<&str>, dialogue_path: &str, player: &Play
             movie_scene: None,
             background: background.clone(),
             name_change: None,
+            music_change: None,
         }
     }
 }
@@ -2213,6 +2337,7 @@ fn parse_movie_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player,
                 double_loop_movie: double_loop_movie,
                 fading_into_movie: None,
                 fading_alpha: 0.0,
+                movie_display_type: crate::MovieDisplayType::Fullscreen,
             });
 
         // Get audio file (last part that ends with .wav)
@@ -2237,6 +2362,7 @@ fn parse_movie_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player,
             movie_scene: Some(movie_scenes.len() - 1),
             background: background.clone(),
             name_change: None,
+            music_change: None,
         }
     } else {
         // Update scene image path construction in the else block too
@@ -2250,6 +2376,7 @@ fn parse_movie_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player,
                 double_loop_movie: double_loop_movie,
                 fading_into_movie: None,
                 fading_alpha: 0.0,
+                movie_display_type: crate::MovieDisplayType::Fullscreen,
             });
 
 
@@ -2270,6 +2397,7 @@ fn parse_movie_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player,
             movie_scene: Some(movie_scenes.len() - 1),
             background: background.clone(),
             name_change: None,
+            music_change: None,
         }
     }
 }
@@ -2450,13 +2578,13 @@ fn parse_stats(parts: &Vec<&str>, player_stats: &mut PlayerStats) -> () {
         
         match stat_name.as_str() {
             "money" => player_stats.money = stat_value,
-            "health" => player_stats.health = stat_value,
-            "energy" => player_stats.energy = stat_value,
-            "intelligence" => player_stats.intelligence = stat_value,
-            "strength" => player_stats.strength = stat_value,
-            "fame" => player_stats.fame = stat_value,
-            "loyalty" => player_stats.loyalty = stat_value,
-            "infamy" => player_stats.infamy = stat_value,
+            // "health" => player_stats.health = stat_value,
+            // "energy" => player_stats.energy = stat_value,
+            // "intelligence" => player_stats.intelligence = stat_value,
+            // "strength" => player_stats.strength = stat_value,
+            // "fame" => player_stats.fame = stat_value,
+            // "loyalty" => player_stats.loyalty = stat_value,
+            // "infamy" => player_stats.infamy = stat_value,
             _ => {} // Skip unknown stats
         }
         
