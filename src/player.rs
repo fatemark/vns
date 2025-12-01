@@ -12,6 +12,8 @@ use crate::progress::{AllCharacterStats, make_default_progress, };
 use crate::quests::{Quest, get_first_quest, AllProgress, Item};
 use crate::phone_apps::messages::{Messages, Message, receive_message, send_message, make_message, make_simple_message_one_off_response};
 use crate::locations::{DisabledGateway, initialize_disabled_gateways};
+use crate::tilemapstate::PlayerOwnedTile;
+use crate::dialogue::SavedDialogue;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct PlayerStats {
@@ -44,6 +46,13 @@ impl Default for PlayerStats {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct GameSave {
+    pub player: Player,
+    pub save_name: String,
+    pub cached_dialogue_state: Option<SavedDialogue>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Player {
     pub save: u64,
     pub names: HashMap<String, String>,
@@ -68,6 +77,31 @@ pub struct Player {
     pub disabled_gateways: Vec<DisabledGateway>,
     pub exit_lock: bool,
     pub day_background_overrides: Vec<String>,
+    pub owned_tiles: HashMap<(i32, i32), PlayerOwnedTile>
+}
+
+impl Player {
+    pub fn pay(&mut self, money_cost: i64, elixer_cost: i64) -> bool {
+        if self.player_stats.money >= money_cost && self.player_stats.elixer >= elixer_cost {
+            self.player_stats.elixer -= elixer_cost;
+            self.player_stats.money -= money_cost;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn receive_tile(&mut self, x: i32, y: i32, tile: PlayerOwnedTile) {
+        self.owned_tiles.insert((x, y), tile);
+    }
+
+    pub fn get_tile_level(&self, x: i32, y: i32) -> Option<PlayerOwnedTile> {
+        if let Some(tile) = self.owned_tiles.get(&(x, y)) {
+            Some(tile.clone())
+        } else {
+            None
+        }
+    }
 }
 
 
@@ -108,6 +142,7 @@ pub fn add_player_items(player_items: &mut Vec<Item>, rewards: &Vec<Item>) {
         }
     }
 }
+
 
 
 pub fn get_default_phone_state() -> PhoneState {
@@ -159,7 +194,7 @@ pub fn get_default_phone_state() -> PhoneState {
     receive_message(
         &mut messages, 
         "Stella".to_string(), 
-        "I looked for it everywhere. Did you take it when you moved to California? 😡😇".to_string(),
+        "I looked for it everywhere. Did you take it when you moved to California? 😡".to_string(),
         None,
         None,
         None,
@@ -260,23 +295,29 @@ pub fn get_default_phone_state() -> PhoneState {
 
 
 
-pub fn save_player(player: &Player) {
-    let encoded: Vec<u8> = bincode::serialize(&player).unwrap();
+pub fn save_player(player: &Player, cached_dialogue_state: Option<SavedDialogue>) {
+    let save: GameSave = GameSave {
+        player: player.clone(),
+        save_name: "default".to_string(),
+        cached_dialogue_state,
+    };
+    let encoded: Vec<u8> = bincode::serialize(&save).unwrap();
+
     std::fs::write(format!("saves/{}.save", &player.save), encoded).unwrap();
 }
 
-pub fn read_player(save: Option<&u64>) -> Player {
+pub fn read_player(save: Option<&u64>) -> GameSave {
     // If save is provided, try to read that specific save
     if let Some(save) = save {
         let file_content = match std::fs::read(format!("saves/{}.save", save)) {
             Ok(content) => content,
-            Err(_) => return default_player(),
+            Err(_) => return GameSave { player: default_player(), save_name: "default".to_string(), cached_dialogue_state: None },
         };
 
         // Deserialize the binary content
         match bincode::deserialize(&file_content) {
-            Ok(player) => player,
-            Err(_) => default_player(),
+            Ok(save) => save,
+            Err(_) => return GameSave { player: default_player(), save_name: "default".to_string(), cached_dialogue_state: None },
         }
     } else {
         // If no save provided, check for existing saves
@@ -307,7 +348,7 @@ pub fn read_player(save: Option<&u64>) -> Player {
         }
         
         // If no saves found or couldn't read them, return default
-        default_player()
+        GameSave { player: default_player(), save_name: "default".to_string(), cached_dialogue_state: None }
     }
 }
 
@@ -346,6 +387,7 @@ pub fn alter_player_names(player: &mut Player, character: &str, new_name: &str) 
 }
 
 
+
 fn default_player() -> Player {
     let mut default_player = Player {
         save: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as u64,
@@ -355,7 +397,7 @@ fn default_player() -> Player {
         inventory: Vec::new(),
         player_stats: PlayerStats {
             money: 20000,
-            elixer: 900,
+            elixer: 3000,
             // health: 9,
             // energy: 0,
             // intelligence: 0,
@@ -381,6 +423,7 @@ fn default_player() -> Player {
         disabled_gateways: Vec::new(),
         exit_lock: false,
         day_background_overrides: Vec::new(),
+        owned_tiles: HashMap::new(),
     };
     initialize_disabled_gateways(&mut default_player);
     default_player.day_background_overrides.push("nightclub".to_string());

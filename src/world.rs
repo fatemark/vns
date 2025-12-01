@@ -11,7 +11,7 @@ use std::thread;
 use std::any::Any;
 
 
-use crate::{GameState, MainState, ScaledDrawing, DialogueState, GameStateType, UIChange, draw_image_with_optional_hover};
+use crate::{GameState, MainState, ScaledDrawing, DialogueState, GameStateType, UIChange, draw_image_with_optional_hover, Shaders};
 use crate::constants::{BACKGROUND_HEIGHT, BACKGROUND_WIDTH};
 
 use crate::player::{Player, PlayerStats};
@@ -286,7 +286,7 @@ impl GameState for WorldState {
         Ok(())
     }
 
-    fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, image_cache: &mut HashMap<String, Image>, player: &mut Player) -> GameResult {
+    fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, image_cache: &mut HashMap<String, Image>, player: &mut Player, shaders: &Shaders) -> GameResult {
         
         self.dirty = false;
         
@@ -867,7 +867,7 @@ impl GameState for WorldState {
             offsets: Some(self.offsets),
             sleep_time: Some(self.sleep),
             updated_location_building: None,
-            movie_scenes_to_cache: None,
+          //  movie_scenes_to_cache: None,
             play_movie_from_cache: None,
             stop_playing_movie: false,
             dirty: self.dirty,
