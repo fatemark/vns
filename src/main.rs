@@ -199,6 +199,7 @@ pub struct Shaders {
     pub blur_shader: graphics::Shader,
     pub grayscale_shader: graphics::Shader,
     pub yuv_shader: graphics::Shader,
+    pub erosion_shader: graphics::Shader,
     shader_params: ShaderParams<BlurUniforms>,
     shader_params_second_pass: ShaderParams<BlurUniforms>,
 
@@ -258,7 +259,6 @@ struct MainState {
     background_music: BackgroundMusic,
     phone_message_notifications_alerts: VecDeque<(String, i16)>,
     phone_message_notifications_first_draw: VecDeque<bool>,
-    small_phone_notification_image: Image,
     pending_notifications: Vec<String>,
     phone_messages_state: PhoneMessagesState,
     phone_state_config: PhoneStateConfig,
@@ -450,26 +450,7 @@ impl MainState {
 
                 }
         }
-    
 
-        // load small_phone_notification_image
-        let small_phone_notification_image = Image::from_path(ctx, "/phone_ui/small_phone_notification.png")?;
-
-        // extra small icons
-        // let mut extra_small_icons = HashMap::new();
-        // let extra_small_icons_path = "/phone_ui/small_icons";
-        // // Load all extra small icon images from the directory
-        // let entries = ctx.fs.read_dir(extra_small_icons_path)?;
-        // for entry in entries {
-        //     if let Some(name) = entry.file_stem() {
-        //         if let Some(name_str) = name.to_str() {
-        //             if name_str != ".DS_Store" {
-        //                 let image = Image::from_path(ctx, format!("{}/{}.webp", extra_small_icons_path, name_str))?;
-        //                 extra_small_icons.insert(name_str.to_lowercase(), image);
-        //             }
-        //         }
-        //     }
-        // }
 
 
 
@@ -568,6 +549,9 @@ impl MainState {
             .fragment_code(include_str!("shaders/yuv.wgsl"))
             .build(&ctx.gfx)?;
 
+        let erosion_shader = graphics::ShaderBuilder::new()
+            .fragment_code(include_str!("shaders/erosion.wgsl"))
+            .build(&ctx.gfx)?;
 
         let win = ctx.gfx.window().inner_size();
         let blur_uniforms = BlurUniforms {
@@ -590,7 +574,7 @@ impl MainState {
         let shader_params_second_pass = graphics::ShaderParamsBuilder::new(&blur_uniforms_second).build(ctx);
 
         Ok(MainState {
-            shaders: Shaders {glow_shader, blur_shader, grayscale_shader, yuv_shader, shader_params: params, shader_params_second_pass},
+            shaders: Shaders {glow_shader, blur_shader, grayscale_shader, yuv_shader, erosion_shader, shader_params: params, shader_params_second_pass},
 
             current_state: Box::new(HomePageState::new(ctx, player.dev_mode)?),
             // current_state: if player.in_dialogue {
@@ -609,14 +593,13 @@ impl MainState {
             calling_active_page: 0,
             background_music: BackgroundMusic {
             background_music,
-            background_music_volume: 0.0,
+            background_music_volume: 1.0,
             background_music_playing: true,
             music_types,
             active_music_type: MusicType::Happy,
             },
             phone_message_notifications_alerts: VecDeque::new(),
             phone_message_notifications_first_draw: VecDeque::new(),
-            small_phone_notification_image,
             pending_notifications: Vec::new(),
             phone_messages_state: PhoneMessagesState {
                 hovering_read_unread_message: None,
@@ -2162,7 +2145,18 @@ impl MainState {
                 .dest([phone_x, phone_offset_y])
                 .color([1.0, 1.0, 1.0, 1.0]));
         }
+        let phone_top_y = phone_offset_y + 0.04 * viewport_height;
 
+        if !self.phone_message_notifications_alerts.is_empty() {
+            draw_phone_message_notifications(
+                ctx, 
+                canvas, 
+                &mut self.image_cache, 
+                phone_x,
+                phone_top_y,
+                width,
+                &self.phone_message_notifications_alerts)?;
+            }
 
         let phone_image = check_image_cache(&mut self.image_cache, ctx, "/phone_ui/phone.png");
 
@@ -2170,7 +2164,7 @@ impl MainState {
         draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, *phone_image.as_ref().unwrap(), phone_scale, phone_scale, phone_x, phone_offset_y, hovered, 5.0)?;
 
 
-        if self.phone_state_config.in_app.is_none() {
+        if self.phone_state_config.in_app.is_none() && self.phone_message_notifications_alerts.is_empty() {
             let app_scale = phone_scale;
             let app_width = app_scale * 256.0;
             let mid_padding = app_width * 0.08;
@@ -2259,63 +2253,11 @@ impl MainState {
 
 
 
-        // draw phone message notifications alerts if not in_phone
-        if !self.phone_state_config.in_phone{
-            // Draw message notifications
-            for (i, (sender, remaining_time)) in self.phone_message_notifications_alerts.iter().enumerate() {
-                // Calculate opacity based on remaining time (5000ms total duration)
-                let opacity = if *remaining_time > 3000 { 1.0 } else { *remaining_time as f32 / 3000.0};
-
-                canvas.draw(&self.small_phone_notification_image, DrawParam::default()
-                .dest([offset_x, offset_y])
-                    .scale([scale_x, scale_y])
-                    .color([1.0, 1.0, 1.0, opacity]));     
-        
-        
-                let small_icon_path = format!("/phone_ui/small_icons/{}.webp", sender.to_lowercase());
-                // Load and draw the notification icon
-                let icon = check_image_cache(&mut self.image_cache, ctx, &small_icon_path);
-                
-                canvas.draw(*icon.as_ref().unwrap(), DrawParam::default()
-                .dest([offset_x + 75.0 * scale_x, offset_y + 1665.0 * scale_y])
-                .scale([scale_x * 0.68, scale_y * 0.68])
-                .color([1.0, 1.0, 1.0, opacity]));
-            
-                let sender_as_string = &sender.to_string();
-                let character_length = sender_as_string.len() as f32;
-                let name = graphics::Text::new(graphics::TextFragment::new(sender_as_string).scale(70.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
-
-                
-                canvas.set_premultiplied_text(false);
-        
-                canvas.draw(&name, 
-                    DrawParam::new()
-                        .color(graphics::Color::new(1.0, 1.0, 1.0, opacity))
-                        .dest([offset_x + 215.0 * scale_x, offset_y + 1945.0 * scale_y])
-                        .rotation(0.0)
-                        .offset([0.5, 0.0])
-                        );
-                        
-        
-                let new = graphics::Text::new(graphics::TextFragment::new("New").scale(50.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
-                canvas.draw(&new, 
-                    DrawParam::new()
-                        .color(graphics::Color::new(1.54, 0.0, 0.0, opacity))
-                        .dest([offset_x + 215.0 * scale_x, offset_y + 2045.0 * scale_y])
-                        .rotation(0.0)
-                        .offset([0.5, 0.0])
-                        );
-                let message = graphics::Text::new(graphics::TextFragment::new("Message").scale(50.0 * &scale_x).font("HostGroteskBoldExtra")); // scale text size
-                canvas.draw(&message, 
-                    DrawParam::new()
-                        .color(graphics::Color::new(1.54, 0.0, 0.0, opacity))
-                        .dest([offset_x + 215.0 * scale_x, offset_y + 2075.0 * scale_y])
-                        .rotation(0.0)
-                        .offset([0.5, 0.0])
-                        );
-
-            }
-        }
+        // // draw phone message notifications alerts if not in_phone
+        // if !self.phone_state_config.in_phone{
+        //     // Draw message notifications
+        //     draw_phone_message_notifications(ctx, canvas, &mut self.image_cache, &self.phone_state_config.phone.small_phone_position, &self.player.phone_state.message_notifications)?;
+        // }
 
 
 
@@ -3510,13 +3452,6 @@ impl EventHandler for MainState {
                 }
             }
 
-            // If there's no active notification and we have pending ones, show the next one
-            if self.phone_message_notifications_alerts.is_empty() && !self.pending_notifications.is_empty() {
-                let next_sender = self.pending_notifications.remove(0);
-                self.phone_message_notifications_alerts.push_back((next_sender, 5000));
-                self.phone_message_notifications_first_draw.push_back(true);
-            }
-
             // Update notification timers
             if let Some((_, remaining_time)) = self.phone_message_notifications_alerts.front_mut() {
                 if !self.phone_message_notifications_first_draw[0] {
@@ -3530,6 +3465,14 @@ impl EventHandler for MainState {
                     self.phone_message_notifications_first_draw[0] = false;
                 }
             }
+
+            // If there's no active notification and we have pending ones, show the next one
+            if self.phone_message_notifications_alerts.is_empty() && !self.pending_notifications.is_empty() {
+                let next_sender = self.pending_notifications.remove(0);
+                self.phone_message_notifications_alerts.push_back((next_sender, 5000));
+                self.phone_message_notifications_first_draw.push_back(true);
+            }
+        
         }
 
 
@@ -4478,7 +4421,7 @@ pub fn draw_text_with_stroke(canvas: &mut graphics::Canvas, text: &str, font_nam
 }
 
 
-pub fn draw_centralized_text_with_stroke(ctx: &Context, canvas: &mut graphics::Canvas, text: &str, font_name: &str, font_size: f32, stroke_size: f32, x_pos: f32, y_pos: f32, text_inner_color: graphics::Color, text_stroke_color: graphics::Color) -> GameResult {
+pub fn draw_centralized_text_with_stroke(ctx: &Context, canvas: &mut graphics::Canvas, text: &str, font_name: &str, font_size: f32, x_pos: f32, y_pos: f32, text_inner_color: graphics::Color, text_stroke_color: graphics::Color) -> GameResult {
         let name_text = graphics::Text::new(
         graphics::TextFragment::new(text)
             .scale(font_size)
@@ -4489,7 +4432,7 @@ pub fn draw_centralized_text_with_stroke(ctx: &Context, canvas: &mut graphics::C
 
         // Draw black stroke for name (offset in 4 directions)
         // Scale stroke size with font size
-        // let stroke_size = font_size * 0.05;
+        let stroke_size = font_size * 0.05;
 
         let stroke_offsets = [
             (stroke_size, 0.0),
@@ -4590,3 +4533,68 @@ pub fn draw_vertically_centralized_text_with_stroke(ctx: &Context, canvas: &mut 
 
 //     Ok(())
 // }
+
+fn draw_phone_message_notifications(
+    ctx: &mut Context,
+    canvas: &mut graphics::Canvas,
+    image_cache: &mut HashMap<String, Image>,
+    phone_x: f32,
+    phone_top_y: f32,
+    phone_width: f32,
+    phone_message_notifications_alerts: &VecDeque<(std::string::String, i16)>,
+) -> GameResult {
+        for (i, (sender, remaining_time)) in phone_message_notifications_alerts.iter().enumerate() {
+            // Calculate opacity based on remaining time (5000ms total duration)
+            let opacity = if *remaining_time > 3000 { 1.0 } else { *remaining_time as f32 / 3000.0};
+
+            let padding = 0.05 * phone_width;
+            let icon_width = phone_width - 2.0 * padding;
+
+                    // Load and draw the notification icon
+            let small_icon_path = format!("/phone_ui/small_icons/{}.webp", sender.to_lowercase());
+            let icon = check_image_cache(image_cache, ctx, &small_icon_path);
+
+            let icon_scale = icon_width / icon.as_ref().unwrap().width() as f32;
+
+            canvas.draw(*icon.as_ref().unwrap(), DrawParam::default()
+            .dest([phone_x + padding, phone_top_y + padding])
+            .scale([icon_scale, icon_scale])
+            .color([1.0, 1.0, 1.0, opacity]));
+
+
+            // let message_icon = check_image_cache(image_cache, ctx, &format!("/phone_ui/home_icons/messages.png"));
+            // let message_icon_scale = (phone_width * 0.25) / message_icon.as_ref().unwrap().width() as f32;
+            // canvas.draw(*message_icon.as_ref().unwrap(), DrawParam::default()
+            //     .dest([phone_x + padding, phone_top_y + padding + icon_width])
+            //     .scale([message_icon_scale, message_icon_scale])
+            //     .color([1.0, 1.0, 1.0, opacity]));
+
+            let sender_as_string = &sender.to_string();
+
+            canvas.set_premultiplied_text(false);
+    
+            draw_centralized_text_with_stroke(ctx, 
+                canvas, 
+                "New Message", 
+                "HostGroteskBoldExtra", 
+                75.0 * icon_scale,
+                 phone_x + phone_width * 0.5, 
+                 phone_top_y + padding + icon_width, 
+                 graphics::Color::new(1.0, 1.0, 1.0, opacity),
+                 graphics::Color::new(0.0, 0.0, 0.0, opacity))?;
+
+            draw_centralized_text_with_stroke(ctx, 
+                canvas, 
+                sender_as_string, 
+                "HostGroteskBoldExtra", 
+                100.0 * icon_scale,
+                 phone_x + phone_width * 0.5, 
+                 phone_top_y + padding * 3.8 + icon_width, 
+                 graphics::Color::new(1.0, 1.0, 1.0, opacity),
+                 graphics::Color::new(0.0, 0.0, 0.0, opacity))?;
+
+
+        }
+
+    Ok(())
+}

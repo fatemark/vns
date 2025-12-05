@@ -428,25 +428,7 @@ fn default_player() -> Player {
     initialize_disabled_gateways(&mut default_player);
     default_player.day_background_overrides.push("nightclub".to_string());
 
-    default_player.names.insert("mc".to_string(), "?".to_string());
-    default_player.names.insert("mc_thoughts".to_string(), "~? thinking~".to_string());
-
-    default_player.names.insert("mom".to_string(), "?".to_string());
-
-
-    default_player.names.insert("son".to_string(), "son".to_string());
-
-    default_player.names.insert("mother".to_string(), "mother".to_string());
-
-    default_player.names.insert("half-sister".to_string(), "half-sister".to_string());
-    default_player.names.insert("sister".to_string(), "sister".to_string());
-    default_player.names.insert("sis".to_string(), "sis".to_string());
-
-    default_player.names.insert("father".to_string(), "father".to_string());
-    default_player.names.insert("dad".to_string(), "dad".to_string());
-
-    default_player.names.insert("bro".to_string(), "bro".to_string());
-    default_player.names.insert("brother".to_string(), "brother".to_string());
+    regular_names(&mut default_player);
 
 
 
@@ -457,9 +439,14 @@ fn step_names(player: &mut Player){
     alter_player_names(player, "son", "stepson");
 
     alter_player_names(player, "mother", "stepmother");
+    alter_player_names(player, "mothers", "stepmothers");
 
-    alter_player_names(player, "half-sister", "half-stepsister");
+    alter_player_names(player, "half-sister", "adopted sister");
+    alter_player_names(player, "half-sisters", "adopted sisters");
+
     alter_player_names(player, "sister", "stepsister");
+    alter_player_names(player, "sisters", "stepsisters");
+
     alter_player_names(player, "sis", "stepsis");
 
     alter_player_names(player, "father", "stepfather");
@@ -472,18 +459,34 @@ fn step_names(player: &mut Player){
 
 
 fn regular_names(player: &mut Player){
-    alter_player_names(player, "son", "son");
+    let old_mc = player.names.get("mc").cloned().unwrap_or("?".to_string());
+    let old_mc_thoughts = player.names.get("mc_thoughts").cloned().unwrap_or("~? thinking~".to_string());
+    let old_mom = player.names.get("mom").cloned().unwrap_or("?".to_string());
 
-    alter_player_names(player, "mother", "mother");
+    player.names.clear();
+    player.names.insert("mc".to_string(), old_mc);
+    player.names.insert("mc_thoughts".to_string(), old_mc_thoughts);
+    player.names.insert("mom".to_string(), old_mom);
 
-    alter_player_names(player, "half-sister", "half-sister");
-    alter_player_names(player, "sister", "sister");
-    alter_player_names(player, "sis", "sis");
 
-    alter_player_names(player, "father", "father");
-    alter_player_names(player, "dad", "dad");
 
-    alter_player_names(player, "bro", "bro");
-    alter_player_names(player, "brother", "brother");
+
+    player.names.insert("son".to_string(), "son".to_string());
+
+    player.names.insert("mother".to_string(), "mother".to_string());
+    player.names.insert("mothers".to_string(), "mothers".to_string());
+
+    player.names.insert("half-sister".to_string(), "half-sister".to_string());
+    player.names.insert("half-sisters".to_string(), "half-sisters".to_string());
+
+    player.names.insert("sister".to_string(), "sister".to_string());
+    player.names.insert("sisters".to_string(), "sisters".to_string());
+    player.names.insert("sis".to_string(), "sis".to_string());
+
+    player.names.insert("father".to_string(), "father".to_string());
+    player.names.insert("dad".to_string(), "dad".to_string());
+
+    player.names.insert("bro".to_string(), "bro".to_string());
+    player.names.insert("brother".to_string(), "brother".to_string());
 
 }

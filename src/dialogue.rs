@@ -12,6 +12,7 @@ use ggez::event::{self, EventHandler};
 use std::any::Any;
 use rand::Rng;
 use serde::{Serialize, Deserialize};
+use std::sync::LazyLock;
 
 use crate::constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
 use crate::{GameState, GameStateType, MainState, MoviePlaying, MusicType, ScaledDrawing, Shaders, UIChange, check_image_cache, movie};
@@ -22,6 +23,15 @@ use crate::progress::{set_number_true, check_color, apply_consequences};
 use crate::phone_apps::messages::{Messages, Message, receive_message, send_message};
 
 const MAX_CACHED_IMAGES: usize = 30;
+
+
+const DEFAULT_HEIGHT: f32 = 1.73;
+static CHARACTER_HEIGHTS: LazyLock<HashMap<&'static str, &'static f32>> = LazyLock::new(|| {
+    let mut m = HashMap::new();
+    m.insert("mc", &1.63);
+    m.insert("sophia", &1.85);
+    m
+});
 
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -71,6 +81,7 @@ pub struct DialogueState {
     dirty: bool,
     music_change: Option<MusicType>,
     scene_fade: Option<f32>,
+    dialogue_text_fade: Option<f32>,
 }
 
 #[derive(Clone)]
@@ -683,7 +694,8 @@ impl DialogueState {
             stop_playing_movie: false,
             dirty: false,
             music_change,
-            scene_fade: None,
+            scene_fade: Some(0.8),
+            dialogue_text_fade: None,
         };
         // Preload initial images
         
@@ -953,6 +965,13 @@ impl DialogueState {
 
                 if self.current_dialogue_index + 1 < dialogue_sequence.dialogues.len() {
 
+                    if current_dialogue.name == "nar"  || self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index - 1].name == "nar" {
+                        self.dialogue_text_fade = Some(0.0);
+                    } else {
+                        self.dialogue_text_fade = None;
+                    }
+
+
                     if current_dialogue.scene_image.is_some() || self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index - 1].scene_image.is_some() {
                         
                         if &current_dialogue.scene_image == &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index - 1].scene_image {
@@ -1165,7 +1184,15 @@ impl GameState for DialogueState {
             self.dirty = true;
         }
 
-
+        if let Some(fade) = self.dialogue_text_fade {
+            self.dialogue_text_fade = Some(fade + ctx.time.delta().as_secs_f32());
+            // println!("scene_fade: {:?} with last alpha: {:?}", self.scene_fade, 255.0 * (1.0 - fade.abs().powi(10)));
+            
+            if self.dialogue_text_fade.unwrap() >= 2.0 {
+                self.dialogue_text_fade = None;
+            }
+            self.dirty = true;
+        }
 
 
         
@@ -1208,58 +1235,35 @@ impl GameState for DialogueState {
         let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
 
         self.draw_scene_image = false;
-        // Draw scene image if present
-        if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
-            let current_dialogue: &Dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
-            // if let Some(scene_image_path) = &current_dialogue.scene_image {
-            //     // Try to get from preloaded images first
-            //   //  println!("scene_image_path drawing: {:?}", scene_image_path);
 
-
-            //     let scene_image = if self.scene_fade.is_some() && self.scene_fade.unwrap() < 1.0 {
-            //         if let Some(old_scene) =  &self.current_dialogue_sequence.as_ref().unwrap().dialogues[self.current_dialogue_index - 1].scene_image {
-            //             check_image_cache(image_cache, ctx, old_scene)?
-            //         } else { 
-            //         check_image_cache(image_cache, ctx, scene_image_path)?
-            //         } 
-                
-            //     } else {
-            //             check_image_cache(image_cache, ctx, scene_image_path)?
-            //         };
-
-
-
-            //     let scene_scale_x = viewport_width / scene_image.width() as f32;
-            //     let scene_scale_y = viewport_height / scene_image.height() as f32;
-
-            //     canvas.draw(scene_image, DrawParam::default()
-            //         .scale([scene_scale_x, scene_scale_y])
-            //         .dest([offset_x, offset_y]));
-
-            //     self.draw_scene_image = true;
-            //   //  println!("draw_scene_image in dialogue.rs: {:?}", self.draw_scene_image);
-                
-            // }
+        canvas.set_shader(&shaders.erosion_shader);
+        // draw_displayed_characters(ctx, canvas, self, image_cache, viewport_width, viewport_height, offset_x, offset_y);
+        canvas.set_default_shader();
 
         
-        }
-
-
-        draw_displayed_characters(ctx, canvas, self, image_cache, viewport_width, viewport_height, offset_x, offset_y);
-
-
-
-
         // Draw dialogue box (adjust position based on viewport)
         if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
             let current_dialogue = 
-                    if self.scene_fade.is_some() && self.scene_fade.unwrap() < 1.0 && self.current_dialogue_index > 0 {
+                    if self.scene_fade.is_some() && self.scene_fade.unwrap() < 1.0 && self.current_dialogue_index > 0 || self.dialogue_text_fade.is_some() && self.dialogue_text_fade.unwrap() < 1.0 && self.current_dialogue_index > 0 {
                         &dialogue_sequence.dialogues[self.current_dialogue_index - 1]
 
                     } else {
                         &dialogue_sequence.dialogues[self.current_dialogue_index]
                     };
 
+                draw_displayed_characters(
+                    ctx, 
+                    canvas, 
+                    current_dialogue, 
+                    self.last_displayed_characters_fading,
+                    &self.last_displayed_characters,
+                    &mut self.current_displayed_characters,
+                    image_cache, 
+                    viewport_width, 
+                    viewport_height, 
+                    offset_x, 
+                    offset_y
+                );
 
             if let Some(scene_image_path) = &current_dialogue.scene_image {
                 // Try to get from preloaded images first
@@ -1455,14 +1459,21 @@ impl GameState for DialogueState {
                      } else { 
                         dialogue_x + padding_left 
                     };
+
+                    let text_alpha = if let Some(fade) = self.dialogue_text_fade { (fade - 1.0).abs() } else { 1.0 };
+                    canvas.set_premultiplied_text(false);
                     // Draw dialogue text stroke and text
                     for (dx, dy) in dialogue_stroke_offsets.iter() {
                         canvas.draw(text, DrawParam::default()
                             .dest([text_x + dx, dialogue_y + padding_top_text + dy])
-                            .color(graphics::Color::BLACK));
+                            .color(graphics::Color::new(0.0, 0.0, 0.0, text_alpha)));
                     }
                     canvas.draw(text, DrawParam::default()
-                        .dest([text_x, dialogue_y + padding_top_text]));
+                        .dest([text_x, dialogue_y + padding_top_text])
+                        .color(graphics::Color::new(1.0, 1.0, 1.0, text_alpha)));
+
+                    canvas.set_premultiplied_text(true);
+
 
     
             }
@@ -2026,11 +2037,11 @@ fn parse_scene_change_name(parts: &Vec<&str>, dialogue_path: &str, player: &Play
 }
 
 fn parse_movie_dialogue(parts: &Vec<&str>, dialogue_path: &str, player: &Player, new_location: &Option<String>, new_building: &Option<String>, time: u8, background: Option<String>, movie_scenes: &mut Vec<MoviePlaying>) -> Dialogue {
-    let mut double_loop_movie = false;
+    let mut double_loop_movie = true;
     let mut used_parts = parts.clone();
     for part in parts {
         if part == &"$loop" {
-            double_loop_movie = true;
+            double_loop_movie = false;
             if let Some(idx) = parts.iter().position(|&p| p == *part) {
                 used_parts.remove(idx);
             }
@@ -2550,19 +2561,37 @@ fn adjust_displayed_characters(old_displayed_characters: &Vec<DisplayedCharacter
                 };
             }
         }
+
+
+        let outfit = alt_outfits.get(&part.to_string()).map_or("default", |s| s);
+ 
+        let mut image_path = format!("/characters/{}/{}/{}.webp", 
+            part.to_string(), 
+            outfit, 
+            emotion);
+
+        if emotion != "neutral" {
+            let check_path = format!("resources{}", image_path);
+            if !Path::new(&check_path).exists() {
+                emotion = "neutral".to_string();
+                image_path = format!("/characters/{}/{}/{}.webp", 
+                    part.to_string(), 
+                    outfit, 
+                    emotion);
+            }
+        }
         
         new_displayed_characters.push(DisplayedCharacter {
             name: part.to_string(),
             emotion: emotion.clone(), 
-            image_path: format!("/characters/{}/{}/{}.webp", 
-            part.to_string(), 
-            alt_outfits.get(&part.to_string()).map_or("default", |s| s), 
-            emotion),
+            image_path: image_path, 
             mirrored: mirrored,
         });
     }
     new_displayed_characters
 }
+
+
 
 fn adjust_single_displayed_character(displayed_characters: &mut Vec<DisplayedCharacter>, character: &str, emotion: &str, alt_outfits: &HashMap<String, String>) {
 
@@ -2572,13 +2601,27 @@ fn adjust_single_displayed_character(displayed_characters: &mut Vec<DisplayedCha
         character
     };
 
-    if let Some(char) = displayed_characters.iter_mut().find(|c| c.name.to_lowercase() == temp_char.to_lowercase()) {
-        char.emotion = emotion.to_string();
-        char.image_path = format!("/characters/{}/{}/{}.webp", 
+    let mut image_path = format!("/characters/{}/{}/{}.webp", 
             temp_char,
             alt_outfits.get(temp_char).map_or("default", |s| s),
             emotion
         );
+
+        
+    if emotion != "neutral" {
+        let check_path = format!("resources{}", image_path);
+        if !Path::new(&check_path).exists() {
+            image_path = format!("/characters/{}/{}/{}.webp", 
+                temp_char, 
+                alt_outfits.get(temp_char).map_or("default", |s| s), 
+                "neutral");
+        }
+    }
+
+    
+    if let Some(char) = displayed_characters.iter_mut().find(|c| c.name.to_lowercase() == temp_char.to_lowercase()) {
+        char.emotion = emotion.to_string();
+        char.image_path = image_path;
     }
 }
 
@@ -2676,10 +2719,22 @@ fn parse_audio_path(remaining_parts: &Vec<&str>, dialogue_path: &str) -> (Option
 
 
 
-fn draw_displayed_characters(ctx: &Context,canvas: &mut graphics::Canvas, dialogue_state: &mut DialogueState, image_cache:  &mut HashMap<String, Image>, viewport_width: f32, viewport_height: f32, offset_x: f32, offset_y: f32) -> () {
+fn draw_displayed_characters(
+    ctx: &Context,
+    canvas: &mut graphics::Canvas, 
+    current_dialogue: &Dialogue, 
+    last_displayed_characters_fading: Option<f32>,
+    last_displayed_characters: &Option<Vec<DisplayedCharacter>>,
+    current_displayed_characters_ref: &mut Option<Vec<CurrentDisplayedCharacter>>,
+    image_cache:  &mut HashMap<String, Image>, 
+    viewport_width: f32, 
+    viewport_height: f32, 
+    offset_x: f32, 
+    offset_y: f32
+) -> () {
         let mut current_displayed_characters = Vec::new();
-        if let (Some(dialogue_sequence)) = (&dialogue_state.current_dialogue_sequence) {
-            let current_dialogue = &dialogue_sequence.dialogues[dialogue_state.current_dialogue_index];
+        // if let (Some(dialogue_sequence)) = (&dialogue_state.current_dialogue_sequence) {
+        //     let current_dialogue = &dialogue_sequence.dialogues[dialogue_state.current_dialogue_index];
             
             if let Some(displayed_chars) = &current_dialogue.displayed_characters {
                 // Split characters into left and right side groups
@@ -2690,12 +2745,18 @@ fn draw_displayed_characters(ctx: &Context,canvas: &mut graphics::Canvas, dialog
                 if displayed_chars.len() == 1 {
                     let character = &displayed_chars[0];
                     match check_image_cache(image_cache, ctx, &character.image_path) {
-                        Ok(image) => {                        
+                        Ok(image) => {                      
+                            let character_height_ratio = if let Some(character_height) = CHARACTER_HEIGHTS.get(&character.name.as_str()) {
+                                *character_height / DEFAULT_HEIGHT
+                            } else {
+                                1.0
+                            };
+
                             let image_width = image.width() as f32;
                             let image_height = image.height() as f32;
                             
                             // Calculate target height (85% of viewport height)
-                            let target_height = viewport_height * 0.85;
+                            let target_height = viewport_height * 0.85 * character_height_ratio;
                             let image_scale = target_height / image_height;
                             let scaled_width = image_width * image_scale;
                             let scaled_height = image_height * image_scale;
@@ -2708,10 +2769,10 @@ fn draw_displayed_characters(ctx: &Context,canvas: &mut graphics::Canvas, dialog
 
 
                             
-                            if dialogue_state.last_displayed_characters_fading.is_some() {
-                                if let Some(last_characters) = &dialogue_state.last_displayed_characters {
+                            if last_displayed_characters_fading.is_some() {
+                                if let Some(last_characters) = &last_displayed_characters {
                                     if let Some(old_character) = last_characters.iter().find(|c| c.name == character.name && c.emotion != character.emotion) {
-                                        fading = Some(dialogue_state.last_displayed_characters_fading.unwrap());
+                                        fading = Some(last_displayed_characters_fading.unwrap());
                                         current_displayed_characters.push(CurrentDisplayedCharacter {
                                             character: old_character.clone(),
                                             x_position: x,
@@ -2754,10 +2815,16 @@ fn draw_displayed_characters(ctx: &Context,canvas: &mut graphics::Canvas, dialog
                         let spacing = viewport_width * 0.4 / left_chars.len() as f32; // Use 40% of viewport for left side
                         for (i, character) in left_chars.iter().enumerate() {
                             match check_image_cache(image_cache, ctx, &character.image_path) {
-                                Ok(image) => {           
+                                Ok(image) => {        
+                                    let character_height_ratio = if let Some(character_height) = CHARACTER_HEIGHTS.get(&character.name.as_str()) {
+                                        *character_height / DEFAULT_HEIGHT
+                                    } else {
+                                        1.0
+                                    };
+
                                     let image_width = image.width() as f32;
                                     let image_height = image.height() as f32;
-                                    let target_height = viewport_height * 0.85;
+                                    let target_height = viewport_height * 0.85 * character_height_ratio;
                                     let image_scale = target_height / image_height;
                                     let scaled_width = image_width * image_scale;
                                     let scaled_height = image_height * image_scale;
@@ -2770,10 +2837,10 @@ fn draw_displayed_characters(ctx: &Context,canvas: &mut graphics::Canvas, dialog
 
 
 
-                                    if dialogue_state.last_displayed_characters_fading.is_some() {
-                                        if let Some(last_characters) = &dialogue_state.last_displayed_characters {
+                                    if last_displayed_characters_fading.is_some() {
+                                        if let Some(last_characters) = &last_displayed_characters {
                                             if let Some(old_character) = last_characters.iter().find(|c| c.name == character.name && c.emotion != character.emotion) {
-                                                fading = Some(dialogue_state.last_displayed_characters_fading.unwrap());
+                                                fading = Some(last_displayed_characters_fading.unwrap());
                                                 current_displayed_characters.push(CurrentDisplayedCharacter {
                                                     character: old_character.clone(),
                                                     x_position: x,
@@ -2816,9 +2883,16 @@ fn draw_displayed_characters(ctx: &Context,canvas: &mut graphics::Canvas, dialog
                         for (i, character) in right_chars.iter().enumerate() {
                             match check_image_cache(image_cache, ctx, &character.image_path) {
                                 Ok(image) => {  
+
+                                    let character_height_ratio = if let Some(character_height) = CHARACTER_HEIGHTS.get(&character.name.as_str()) {
+                                        *character_height / DEFAULT_HEIGHT
+                                    } else {
+                                        1.0
+                                    };
+
                                     let image_width = image.width() as f32;
                                     let image_height = image.height() as f32;
-                                    let target_height = viewport_height * 0.85;
+                                    let target_height = viewport_height * 0.85 * character_height_ratio;
                                     let image_scale = target_height / image_height;
                                     let scaled_width = image_width * image_scale;
                                     let scaled_height = image_height * image_scale;
@@ -2835,10 +2909,10 @@ fn draw_displayed_characters(ctx: &Context,canvas: &mut graphics::Canvas, dialog
 
 
 
-                                    if dialogue_state.last_displayed_characters_fading.is_some() {
-                                        if let Some(last_characters) = &dialogue_state.last_displayed_characters {
+                                    if last_displayed_characters_fading.is_some() {
+                                        if let Some(last_characters) = &last_displayed_characters {
                                             if let Some(old_character) = last_characters.iter().find(|c| c.name == character.name && c.emotion != character.emotion) {
-                                                fading = Some(dialogue_state.last_displayed_characters_fading.unwrap());
+                                                fading = Some(last_displayed_characters_fading.unwrap());
                                                 current_displayed_characters.push(CurrentDisplayedCharacter {
                                                     character: old_character.clone(),
                                                     x_position: x + scaled_width,
@@ -2876,7 +2950,7 @@ fn draw_displayed_characters(ctx: &Context,canvas: &mut graphics::Canvas, dialog
                 }
 
             }
-        }
-        dialogue_state.current_displayed_characters = Some(current_displayed_characters);
+        
+        *current_displayed_characters_ref = Some(current_displayed_characters);
 
 }
