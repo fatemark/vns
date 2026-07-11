@@ -139,7 +139,12 @@ impl Slider {
         canvas.draw(&fill, DrawParam::default());
 
         let knob = graphics::Mesh::new_circle(
-            ctx, graphics::DrawMode::fill(), knob_center, knob_radius, 0.5, self.knob_color,
+            ctx,
+            graphics::DrawMode::fill(),
+            knob_center,
+            knob_radius,
+            0.5,
+            self.knob_color,
         )?;
         canvas.draw(&knob, DrawParam::default());
         let knob_ring = graphics::Mesh::new_circle(

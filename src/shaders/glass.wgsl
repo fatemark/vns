@@ -4,18 +4,14 @@
 // it samples that capture at the fragment's SCREEN position (not the quad uv), frost-blurs it,
 // refracts it near the edges, tints it, and masks the result to a rounded rectangle via an SDF.
 
-// All-f32 uniform block, matching crevice's std140 packing 1:1 (same approach as BlurUniforms).
+// Explicit vec4 groups keep the std140 layout identical to GlassUniforms on the Rust side.
 struct GlassUniforms {
-    res_x: f32,
-    res_y: f32,
-    rect_w: f32,
-    rect_h: f32,
-    c1r: f32, c1g: f32, c1b: f32, c1a: f32,
-    c2r: f32, c2g: f32, c2b: f32, c2a: f32,
-    corner_radius: f32,
-    blur: f32,
-    origin_x: f32,
-    origin_y: f32,
+    resolution_rect: vec4<f32>, // resolution.xy, rect size.zw
+    tint_top: vec4<f32>,
+    tint_bottom: vec4<f32>,
+    geometry: vec4<f32>,        // corner radius, blur, origin.xy
+    optics: vec4<f32>,          // refraction, saturation, grain, sheen
+    bevel: vec4<f32>,           // light, dark, compositing opacity, reserved
 };
 
 @group(1) @binding(0) var u_texture: texture_2d<f32>;
@@ -39,8 +35,8 @@ fn sd_round_box(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
 
 // SDF of this panel, in panel-pixel space centered on the panel middle.
 fn sd_panel(p: vec2<f32>) -> f32 {
-    let half_size = vec2<f32>(glass.rect_w, glass.rect_h) * 0.5;
-    return sd_round_box(p, half_size, glass.corner_radius);
+    let half_size = glass.resolution_rect.zw * 0.5;
+    return sd_round_box(p, half_size, glass.geometry.x);
 }
 
 // Cheap hash in [0,1); used to jitter the blur ring and add fine frost grain.
@@ -52,15 +48,15 @@ fn hash21(p: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let resolution = vec2<f32>(glass.res_x, glass.res_y);
-    let rect_size = vec2<f32>(glass.rect_w, glass.rect_h);
-    let color1 = vec4<f32>(glass.c1r, glass.c1g, glass.c1b, glass.c1a);
-    let color2 = vec4<f32>(glass.c2r, glass.c2g, glass.c2b, glass.c2a);
+    let resolution = glass.resolution_rect.xy;
+    let rect_size = glass.resolution_rect.zw;
+    let color1 = glass.tint_top;
+    let color2 = glass.tint_bottom;
 
     let uv = in.uv;                                 // 0..1 across the panel quad
     // The panel renders into its own offscreen target, so in.pos is panel-local; add the panel's
     // window origin to recover the true screen position for sampling the window-sized backdrop.
-    let origin = vec2<f32>(glass.origin_x, glass.origin_y);
+    let origin = glass.geometry.zw;
     let screen_uv = (in.pos.xy + origin) / resolution; // 0..1 across the window
     let texel = vec2<f32>(1.0, 1.0) / resolution;
 
@@ -75,26 +71,29 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Refraction: bend the backdrop sample along the edge normal, strongest at the rim, so the
     // panel reads as a thick lens rather than a flat cutout.
     let rim = 1.0 - smoothstep(0.0, 26.0, -d);
-    let refracted_uv = screen_uv + normal * rim * 16.0 * texel;
+    let refracted_uv = screen_uv + normal * rim * glass.optics.x * texel;
 
-    // Frosted backdrop: 25-tap two-ring rotating disk, jittered per-pixel to avoid banding.
-    let ang0 = hash21(in.pos.xy) * TAU;
-    let radius = glass.blur;
-    var acc = textureSampleLevel(u_texture, u_sampler, refracted_uv, 0.0).rgb;
-    var wsum = 1.0;
-    for (var k = 0; k < 12; k = k + 1) {
-        let a = ang0 + f32(k) * (TAU / 12.0);
-        let o1 = vec2<f32>(cos(a), sin(a)) * (radius * 0.55) * texel;
-        let o2 = vec2<f32>(cos(a + 0.4), sin(a + 0.4)) * radius * texel;
-        acc = acc + textureSampleLevel(u_texture, u_sampler, refracted_uv + o1, 0.0).rgb;
-        acc = acc + textureSampleLevel(u_texture, u_sampler, refracted_uv + o2, 0.0).rgb;
-        wsum = wsum + 2.0;
+    // Clear glass uses a single sample. Frosted glass pays for the rotating 25-tap disk only when
+    // the requested blur is large enough to produce a visible result.
+    var backdrop = textureSampleLevel(u_texture, u_sampler, refracted_uv, 0.0).rgb;
+    if glass.geometry.y > 1.0 {
+        let ang0 = hash21(in.pos.xy) * TAU;
+        let radius = glass.geometry.y;
+        var acc = backdrop;
+        var wsum = 1.0;
+        for (var k = 0; k < 12; k = k + 1) {
+            let a = ang0 + f32(k) * (TAU / 12.0);
+            let o1 = vec2<f32>(cos(a), sin(a)) * (radius * 0.55) * texel;
+            let o2 = vec2<f32>(cos(a + 0.4), sin(a + 0.4)) * radius * texel;
+            acc = acc + textureSampleLevel(u_texture, u_sampler, refracted_uv + o1, 0.0).rgb;
+            acc = acc + textureSampleLevel(u_texture, u_sampler, refracted_uv + o2, 0.0).rgb;
+            wsum = wsum + 2.0;
+        }
+        backdrop = acc / wsum;
     }
-    let frost = acc / wsum;
 
-    // Glass concentrates colour slightly: lift saturation of the frosted backdrop.
-    let lum = dot(frost, vec3<f32>(0.299, 0.587, 0.114));
-    let saturated = mix(vec3<f32>(lum, lum, lum), frost, 1.18);
+    let lum = dot(backdrop, vec3<f32>(0.299, 0.587, 0.114));
+    let saturated = mix(vec3<f32>(lum, lum, lum), backdrop, glass.optics.y);
 
     // Frost tint, brighter at the top.
     let tint = mix(color1, color2, uv.y);
@@ -104,18 +103,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let light = normalize(vec2<f32>(-0.55, -0.83));
     let ndl = dot(normal, light);
     let rim_band = smoothstep(6.0, 0.0, abs(d));
-    col = col + vec3<f32>(max(ndl, 0.0) * rim_band * 0.55);
-    col = col - vec3<f32>(max(-ndl, 0.0) * rim_band * 0.30);
+    col = col + vec3<f32>(max(ndl, 0.0) * rim_band * glass.bevel.x);
+    col = col - vec3<f32>(max(-ndl, 0.0) * rim_band * glass.bevel.y);
 
     // Top sheen + a soft diagonal specular streak + fine grain.
-    let sheen = smoothstep(0.5, 0.0, uv.y) * 0.06;
-    let streak = smoothstep(0.28, 0.0, abs(uv.x + uv.y - 0.42)) * 0.05;
-    let grain = (hash21(in.pos.xy + vec2<f32>(7.0, 3.0)) - 0.5) * 0.02;
+    let sheen = smoothstep(0.5, 0.0, uv.y) * glass.optics.w;
+    let streak = smoothstep(0.28, 0.0, abs(uv.x + uv.y - 0.42)) * glass.optics.w * 0.8333;
+    let grain = (hash21(in.pos.xy + vec2<f32>(7.0, 3.0)) - 0.5) * glass.optics.z;
     col = col + vec3<f32>(sheen + streak + grain);
 
     // Rounded-rect mask with anti-aliased edge.
     let aa = 1.5;
     let mask = 1.0 - smoothstep(-aa, aa, d);
 
-    return vec4<f32>(col, mask * in.color.a);
+    return vec4<f32>(col, mask * in.color.a * glass.bevel.z);
 }

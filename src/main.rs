@@ -12,8 +12,7 @@ use ggez::audio::{self, SoundSource};
 
 // use crevice::std140::{AsStd140};
 
-use ggez::glam::{Vec2, Vec4};
-use crevice::std140::{AsStd140, Vec2 as Std140Vec2, Vec4 as Std140Vec4};
+use crevice::std140::{AsStd140, Vec4 as Std140Vec4};
 
 
 use std::hash::Hash;
@@ -218,19 +217,16 @@ struct BlurUniforms {
     blur_amount: f32,
 }
 
-// All-f32 layout mirrors glass.wgsl exactly (avoids std140 vec-alignment guesswork).
+// Group related controls into vec4s so the Rust and WGSL std140 layouts remain explicit and the
+// derive does not have to evaluate offsets for a long list of individual scalar fields.
 #[derive(AsStd140)]
 struct GlassUniforms {
-    res_x: f32,
-    res_y: f32,
-    rect_w: f32,
-    rect_h: f32,
-    c1r: f32, c1g: f32, c1b: f32, c1a: f32,
-    c2r: f32, c2g: f32, c2b: f32, c2a: f32,
-    corner_radius: f32,
-    blur: f32,
-    origin_x: f32,
-    origin_y: f32,
+    resolution_rect: Std140Vec4,
+    tint_top: Std140Vec4,
+    tint_bottom: Std140Vec4,
+    geometry: Std140Vec4,
+    optics: Std140Vec4,
+    bevel: Std140Vec4,
 }
 
 
@@ -307,6 +303,8 @@ struct MainState {
     // Dialogue snapshot to resume when returning from the save/load menu, and to seed
     // GameStateType::Dialogue transitions that come from a loaded file.
     dialogue_resume: Option<dialogue::SavedDialogue>,
+    // State restored by Back when the save/load browser was opened as an overlay action.
+    save_menu_return_state: GameStateType,
 }
 
 enum CaptureRequest {
@@ -315,7 +313,7 @@ enum CaptureRequest {
     // Write the timestamped autosave slot immediately (phone save app path).
     AutoSave { dialogue: Option<dialogue::SavedDialogue> },
     // Open the save menu with the captured thumbnail attached.
-    OpenSaveMenu { dialogue: dialogue::SavedDialogue },
+    OpenSaveMenu { dialogue: Option<dialogue::SavedDialogue> },
 }
 
 // Shrink a captured frame (raw surface-format bytes) to a 480-wide PNG for save slots.
@@ -351,6 +349,11 @@ fn make_thumbnail_png(
 // (The volume slider is a ui::Slider field, not a row.)
 #[derive(Clone, PartialEq)]
 enum SettingsMenuItem {
+    Save,
+    QuickSave,
+    Load,
+    QuickLoad,
+    Menu,
     ToggleSkipStopsAtChoices,
     ToggleSkipStopsAtMovies,
     ToggleFullscreen,
@@ -723,6 +726,7 @@ impl MainState {
             pending_readback: None,
             captured_thumbnail: None,
             dialogue_resume: None,
+            save_menu_return_state: GameStateType::HomePageState,
             dragging_state: DraggingState {
                 is_dragging: false,
                 y_offset: 0.0,
@@ -760,6 +764,20 @@ impl MainState {
                     state_type = GameStateType::HomePageState;
                 }
             }
+        }
+
+        // Remember which gameplay screen opened the browser so Back can restore it. This must be
+        // captured before current_state is replaced by SaveMenuState.
+        if matches!(state_type, GameStateType::SaveLoadMenu { .. }) {
+            self.save_menu_return_state = if self.current_state.as_any().is::<DialogueState>() {
+                GameStateType::Dialogue
+            } else if self.current_state.as_any().is::<TileMapState>() {
+                GameStateType::TileMapState
+            } else if self.current_state.as_any().is::<WorldState>() {
+                GameStateType::World
+            } else {
+                GameStateType::HomePageState
+            };
         }
 
         // Opening the save/load browser must not trigger the homepage "continue latest save"
@@ -921,13 +939,12 @@ impl MainState {
                 Box::new(HomePageState::new(ctx)?)
             },
             GameStateType::SaveLoadMenu { save_mode } => {
-                let return_to_dialogue = self.dialogue_resume.is_some();
                 Box::new(save_menu::SaveMenuState::new(
                     ctx,
                     save_mode,
                     self.dialogue_resume.clone(),
                     self.captured_thumbnail.take(),
-                    return_to_dialogue,
+                    self.save_menu_return_state.clone(),
                 )?)
             },
             GameStateType::LoadSave(_) => unreachable!("LoadSave is resolved at the top of transition_state"),
@@ -1089,82 +1106,92 @@ impl MainState {
         Ok(())
     }
 
-    fn draw_top_left_stats(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
+    fn draw_top_left_stats(
+        &mut self,
+        ctx: &mut Context,
+        canvas: &mut graphics::Canvas,
+    ) -> GameResult {
     let window_size = ctx.gfx.window().inner_size();
-    let window_width = window_size.width as f32;
     let window_height = window_size.height as f32;
 
     let (viewport_width, viewport_height, offset_x, offset_y) = 
-        self.current_state.get_scaled_dimensions(window_width, window_height);
+        self.current_state.get_scaled_dimensions(window_size.width as f32, window_height);
     
-    // Calculate scaling factors
-    let scale_x = viewport_width / BACKGROUND_WIDTH as f32;
-    let scale_y = viewport_height / BACKGROUND_HEIGHT as f32;
-
-    let dollar_image = check_image_cache(&mut self.image_cache, ctx, XES_MONEY_IMAGE_PATH_SMALL);
-    let dollar_image_x = offset_x + viewport_width * 0.007;
-    let dollar_image_y = offset_y + viewport_height * 0.02;
-    let dollar_image_height = dollar_image.as_ref().unwrap().height() as f32;
-    let dollar_image_width = dollar_image.as_ref().unwrap().width() as f32;
-
-
-    let dollar_text_start_x = dollar_image_x + 1.05 * dollar_image_width * scale_x;
-
-    let rect_x = dollar_image_x  - dollar_image_width * scale_y * 0.1;
+    let dollar_image = check_image_cache(&mut self.image_cache, ctx, XES_GOLD_PATH)?.clone();
+    let rect_x = offset_x + viewport_width * 0.007;
+    let rect_y = offset_y + viewport_height * 0.02;
     let rect_width = viewport_width * 0.12;
-
-
-    let rect_height = dollar_image.as_ref().unwrap().height() as f32 * scale_y * 1.2;
+    // Resource-bar layout is independent of whichever icon asset is used. Icons and text scale
+    // down from this fixed UI height rather than allowing their source dimensions to resize bars.
+    let rect_height = viewport_height * 0.05;
+    let bar_gap: f32 = rect_height * 0.18;
+    let icon_height = rect_height * 0.8;
+    let dollar_scale = icon_height / dollar_image.height() as f32;
+    let dollar_image_x = rect_x + rect_height * 0.05;
+    let dollar_image_y = rect_y + (rect_height - icon_height) * 0.5;
+    let text_size = rect_height * 0.62;
+    let text_start_x = rect_x + rect_height * 0.92;
+    let text_y_offset = rect_height * 0.16;
     
     let dollar_rect = graphics::Rect::new(
         rect_x,
-        dollar_image_y - dollar_image_height * scale_y * 0.1, // Position just below the image
+        rect_y,
         rect_width,
         rect_height,
     );
-    draw_panel(
+    let money_percentage = if self.player.player_stats.max_money > 0 {
+        self.player.player_stats.money as f32 / self.player.player_stats.max_money as f32
+    } else {
+        0.0
+    };
+    draw_resource_bar(
         ctx,
         canvas,
         dollar_rect,
-        15.0,
-        &PanelStyle::glossy(
-            graphics::Color::new(0.82, 0.84, 0.81, 0.85),
-            graphics::Color::new(0.47, 0.61, 0.58, 1.0),
-        ),
+        rect_height * 0.38,
+        graphics::Color::new(0.9, 0.65, 0.0, 1.0),
+        money_percentage,
     )?;
 
 
     let elixer_rect = graphics::Rect::new(
         rect_x,
-        dollar_image_y - dollar_image_height * scale_y * 0.1 + rect_height * 1.1, // Position just below the image
+        rect_y + rect_height + bar_gap,
         rect_width,
         rect_height,
     );
-    draw_panel(
+    let elixer_percentage = if self.player.player_stats.max_elixer > 0 {
+        self.player.player_stats.elixer as f32 / self.player.player_stats.max_elixer as f32
+    } else {
+        0.0
+    };
+    draw_resource_bar(
         ctx,
         canvas,
         elixer_rect,
-        15.0,
-        &PanelStyle::glossy(ELIXER_COLOUR, ELIXER_SECONDARY_COLOUR),
+        rect_height * 0.38,
+        graphics::Color::new(ELIXER_COLOUR.r, ELIXER_COLOUR.g, ELIXER_COLOUR.b, 1.0),
+        elixer_percentage,
     )?;
 
 
 
 
     
-    canvas.draw(*dollar_image.as_ref().unwrap(), DrawParam::default()
-        .scale([scale_x, scale_y])
+    canvas.draw(&dollar_image, DrawParam::default()
+        .scale([dollar_scale, dollar_scale])
         .dest([dollar_image_x, dollar_image_y])
         .color([1.0, 1.0, 1.0, 1.0]));
 
-    let elixer_image = check_image_cache(&mut self.image_cache, ctx, ELIXER_IMAGE_PATH_SMALL);
+    let elixer_image = check_image_cache(&mut self.image_cache, ctx, ELIXER_IMAGE_PATH_SMALL)?.clone();
+    let elixer_scale = icon_height / elixer_image.height() as f32;
+    let elixer_image_x = rect_x + (icon_height - elixer_image.width() as f32 * elixer_scale) * 0.5
+        - rect_height * 0.04;
+    let elixer_image_y = elixer_rect.y + (rect_height - icon_height) * 0.5;
 
-    let elixer_scale = dollar_image_height * scale_y / elixer_image.as_ref().unwrap().height() as f32;
-    let elixer_image_y = dollar_image_y + rect_height * 1.1;
-
-    canvas.draw(*elixer_image.as_ref().unwrap(), DrawParam::default()
+    canvas.draw(&elixer_image, DrawParam::default()
         .scale([elixer_scale, elixer_scale])
-        .dest([dollar_image_x + dollar_image_width * 0.5 * scale_x - elixer_image.as_ref().unwrap().width() as f32 * 0.5 * elixer_scale, elixer_image_y])
+        .dest([elixer_image_x, elixer_image_y])
         .color([1.0, 1.0, 1.0, 1.0]));
     
     
@@ -1179,24 +1206,24 @@ impl MainState {
         canvas,
         &money,
         "HostGroteskBoldLight",
-        90.0 * &scale_x,
+        text_size,
         1.0,
-        dollar_text_start_x,
-        dollar_image_y,
-        DEFAULT_STAT_TEXT_COLOR,
-        graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+        text_start_x,
+        dollar_rect.y + text_y_offset,
+        graphics::Color::WHITE,
+        graphics::Color::BLACK,
     )?;
 
     draw_text_with_stroke(
         canvas,
         &elixer,
         "HostGroteskBoldLight",
-        90.0 * &scale_x,
+        text_size,
         1.0,
-        dollar_text_start_x,
-        elixer_image_y,
-        DEFAULT_STAT_TEXT_COLOR,
-        graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+        text_start_x,
+        elixer_rect.y + text_y_offset,
+        graphics::Color::WHITE,
+        graphics::Color::BLACK,
     )?;
 
     // let elixer_stats_text = graphics::Text::new(graphics::TextFragment::new(&elixer).scale(90.0 * &scale_x).font("HostGroteskBoldLight")); // scale text size
@@ -2154,8 +2181,8 @@ impl MainState {
     }
 
 
-    // Preferences panel: volume slider, skip behavior toggles, fullscreen. Rects for hit-testing
-    // are rebuilt every draw into settings_menu_items.
+    // Preferences and game actions panel. Rects for hit-testing are rebuilt every draw into
+    // settings_menu_items.
     fn draw_settings_menu(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
         let window_size = ctx.gfx.window().inner_size();
         let (viewport_width, viewport_height, offset_x, offset_y) =
@@ -2164,7 +2191,7 @@ impl MainState {
         let panel_w = viewport_width * 0.34;
         let row_h = viewport_height * 0.055;
         let pad = row_h * 0.5;
-        let rows = 5.0; // title + volume + 3 toggles (close is in the title row)
+        let rows = 9.2; // preferences plus three rows of save/load/menu actions
         let panel_h = pad * 2.0 + row_h * (rows + 0.5);
         let panel_x = offset_x + (viewport_width - panel_w) * 0.5;
         let panel_y = offset_y + (viewport_height - panel_h) * 0.5;
@@ -2178,22 +2205,15 @@ impl MainState {
         )?;
         canvas.draw(&dim, DrawParam::default());
 
-        let panel = graphics::Mesh::new_rounded_rectangle(
-            ctx,
-            graphics::DrawMode::fill(),
-            graphics::Rect::new(panel_x, panel_y, panel_w, panel_h),
-            row_h * 0.35,
-            Color::new(0.10, 0.07, 0.13, 0.92),
-        )?;
-        canvas.draw(&panel, DrawParam::default());
-        let panel_stroke = graphics::Mesh::new_rounded_rectangle(
-            ctx,
-            graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(3.0)),
-            graphics::Rect::new(panel_x, panel_y, panel_w, panel_h),
-            row_h * 0.35,
-            Color::new(1.0, 1.0, 1.0, 0.9),
-        )?;
-        canvas.draw(&panel_stroke, DrawParam::default());
+        let panel_rect = graphics::Rect::new(panel_x, panel_y, panel_w, panel_h);
+        let mut panel_style = PanelStyle::glossy(
+            Color::new(0.10, 0.07, 0.13, 0.94),
+            Color::new(0.78, 0.66, 0.88, 0.95),
+        );
+        panel_style.gloss = 0.10;
+        panel_style.shadow_alpha = 0.48;
+        panel_style.shadow_offset = row_h * 0.12;
+        draw_panel(ctx, canvas, panel_rect, row_h * 0.35, &panel_style)?;
 
         self.settings_menu_items.clear();
         let s = settings::settings();
@@ -2208,10 +2228,18 @@ impl MainState {
         )?;
         let close_size = row_h * 0.7;
         let close_rect = graphics::Rect::new(panel_x + panel_w - pad - close_size, y, close_size, close_size);
-        draw_text_with_stroke(
-            canvas, "X", "HostGroteskBoldRegular", text_size * 1.25, 1.0,
-            close_rect.x + close_size * 0.22, close_rect.y,
-            Color::new(1.0, 1.0, 1.0, 1.0), Color::new(0.0, 0.0, 0.0, 1.0),
+        let close_hovered = interaction::is_hovered("settings:close");
+        let mut close_style = PanelStyle::glossy(
+            if close_hovered { Color::new(0.68, 0.12, 0.18, 1.0) } else { Color::new(0.25, 0.16, 0.30, 0.92) },
+            if close_hovered { Color::new(1.0, 0.58, 0.62, 1.0) } else { Color::new(0.72, 0.62, 0.82, 0.9) },
+        );
+        close_style.border_width = if close_hovered { 3.0 } else { 2.0 };
+        close_style.shadow_offset = if close_hovered { 5.0 } else { 3.0 };
+        draw_panel(ctx, canvas, close_rect, close_size * 0.28, &close_style)?;
+        draw_centralized_text_with_stroke(
+            ctx, canvas, "X", "HostGroteskBoldRegular", text_size * 1.05,
+            close_rect.x + close_rect.w / 2.0, close_rect.y + close_size * 0.06,
+            Color::WHITE, Color::BLACK,
         )?;
         self.settings_menu_items.push((close_rect, SettingsMenuItem::Close));
         interaction::register("settings:close", close_rect);
@@ -2240,37 +2268,134 @@ impl MainState {
             ("Fullscreen", s.fullscreen, SettingsMenuItem::ToggleFullscreen, "settings:fullscreen"),
         ];
         for (label, on, item, owner_id) in toggles {
+            let row_rect = graphics::Rect::new(panel_x + pad, y, panel_w - 2.0 * pad, row_h);
             draw_text_with_stroke(
                 canvas, label, "HostGroteskBoldRegular", text_size, 1.0,
                 panel_x + pad, y,
-                Color::new(1.0, 1.0, 1.0, 1.0), Color::new(0.0, 0.0, 0.0, 1.0),
+                Color::WHITE, Color::BLACK,
             )?;
             let box_size = row_h * 0.6;
-            let box_rect = graphics::Rect::new(panel_x + panel_w - pad - box_size, y + row_h * 0.08, box_size, box_size);
-            let box_mesh = graphics::Mesh::new_rounded_rectangle(
-                ctx,
-                if on { graphics::DrawMode::fill() } else { graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(2.5)) },
-                box_rect,
-                box_size * 0.25,
-                if on { Color::new(0.9, 0.75, 0.35, 1.0) } else { Color::new(1.0, 1.0, 1.0, 0.7) },
-            )?;
-            canvas.draw(&box_mesh, DrawParam::default());
-            // Whole row is clickable.
-            let row_rect = graphics::Rect::new(panel_x + pad, y, panel_w - 2.0 * pad, row_h);
+            let base_box_rect = graphics::Rect::new(
+                panel_x + panel_w - pad - box_size,
+                y + row_h * 0.08,
+                box_size,
+                box_size,
+            );
+            let hovered = interaction::is_hovered(owner_id);
+            let grow = if hovered { box_size * 0.08 } else { 0.0 };
+            let box_rect = graphics::Rect::new(
+                base_box_rect.x - grow,
+                base_box_rect.y - grow,
+                base_box_rect.w + grow * 2.0,
+                base_box_rect.h + grow * 2.0,
+            );
+            let mut check_style = PanelStyle::glossy(
+                if on {
+                    if hovered { Color::new(1.0, 0.80, 0.30, 1.0) } else { Color::new(0.9, 0.68, 0.24, 1.0) }
+                } else if hovered {
+                    Color::new(0.32, 0.24, 0.38, 1.0)
+                } else {
+                    Color::new(0.16, 0.11, 0.20, 0.92)
+                },
+                if hovered { Color::WHITE } else { Color::new(0.85, 0.78, 0.92, 0.9) },
+            );
+            check_style.border_width = if hovered { 3.0 } else { 2.0 };
+            check_style.shadow_alpha = if hovered { 0.42 } else { 0.22 };
+            check_style.shadow_offset = if hovered { 5.0 } else { 3.0 };
+            draw_panel(ctx, canvas, box_rect, box_rect.w * 0.24, &check_style)?;
+            if on {
+                let check = graphics::Mesh::new_line(
+                    ctx,
+                    &[
+                        [box_rect.x + box_rect.w * 0.22, box_rect.y + box_rect.h * 0.53],
+                        [box_rect.x + box_rect.w * 0.43, box_rect.y + box_rect.h * 0.74],
+                        [box_rect.x + box_rect.w * 0.80, box_rect.y + box_rect.h * 0.28],
+                    ],
+                    if hovered { 4.5 } else { 3.5 },
+                    Color::new(0.15, 0.08, 0.18, 1.0),
+                )?;
+                canvas.draw(&check, DrawParam::default());
+            }
+            // Keep the whole row clickable, but limit hover ownership to the checkbox itself.
             self.settings_menu_items.push((row_rect, item));
-            interaction::register(owner_id, row_rect);
+            interaction::register(owner_id, base_box_rect);
             y += row_h * 1.15;
         }
+
+        // Game actions are shared here so they are reachable from World, Tilemap, and any other
+        // gameplay state that uses the top-right settings overlay.
+        y += row_h * 0.1;
+        let action_gap = row_h * 0.25;
+        let action_h = row_h * 0.78;
+        let action_w = (panel_w - pad * 2.0 - action_gap) / 2.0;
+        for (left, right) in [
+            (
+                ("Save", SettingsMenuItem::Save, "settings:save"),
+                ("Quick Save", SettingsMenuItem::QuickSave, "settings:quick_save"),
+            ),
+            (
+                ("Load", SettingsMenuItem::Load, "settings:load"),
+                ("Quick Load", SettingsMenuItem::QuickLoad, "settings:quick_load"),
+            ),
+        ] {
+            for (column, (label, item, owner_id)) in [left, right].into_iter().enumerate() {
+                let hovered = interaction::is_hovered(owner_id);
+                let rect = graphics::Rect::new(
+                    panel_x + pad + column as f32 * (action_w + action_gap),
+                    y,
+                    action_w,
+                    action_h,
+                );
+                let mut button_style = PanelStyle::glossy(
+                    if hovered { Color::new(0.46, 0.28, 0.55, 1.0) } else { Color::new(0.27, 0.17, 0.32, 0.96) },
+                    if hovered { Color::new(0.98, 0.82, 1.0, 1.0) } else { Color::new(0.68, 0.53, 0.78, 0.9) },
+                );
+                button_style.border_width = if hovered { 3.0 } else { 2.0 };
+                button_style.gloss = if hovered { 0.24 } else { 0.13 };
+                button_style.shadow_alpha = if hovered { 0.48 } else { 0.28 };
+                button_style.shadow_offset = if hovered { 6.0 } else { 4.0 };
+                draw_panel(ctx, canvas, rect, action_h * 0.25, &button_style)?;
+                draw_centralized_text_with_stroke(
+                    ctx, canvas, label, "HostGroteskBoldRegular", text_size * 0.88,
+                    rect.x + rect.w / 2.0, rect.y + action_h * 0.13,
+                    if hovered { Color::new(1.0, 0.94, 0.68, 1.0) } else { Color::WHITE },
+                    Color::BLACK,
+                )?;
+                self.settings_menu_items.push((rect, item));
+                interaction::register(owner_id, rect);
+            }
+            y += action_h + row_h * 0.18;
+        }
+
+        let menu_rect = graphics::Rect::new(panel_x + pad, y, panel_w - pad * 2.0, action_h);
+        let menu_hovered = interaction::is_hovered("settings:menu");
+        let mut menu_style = PanelStyle::glossy(
+            if menu_hovered { Color::new(0.64, 0.18, 0.24, 1.0) } else { Color::new(0.38, 0.14, 0.18, 0.96) },
+            if menu_hovered { Color::new(1.0, 0.68, 0.72, 1.0) } else { Color::new(0.78, 0.42, 0.48, 0.95) },
+        );
+        menu_style.border_width = if menu_hovered { 3.0 } else { 2.0 };
+        menu_style.gloss = if menu_hovered { 0.22 } else { 0.12 };
+        menu_style.shadow_alpha = if menu_hovered { 0.5 } else { 0.3 };
+        menu_style.shadow_offset = if menu_hovered { 6.0 } else { 4.0 };
+        draw_panel(ctx, canvas, menu_rect, action_h * 0.25, &menu_style)?;
+        draw_centralized_text_with_stroke(
+            ctx, canvas, "Main Menu", "HostGroteskBoldRegular", text_size * 0.88,
+            menu_rect.x + menu_rect.w / 2.0, menu_rect.y + action_h * 0.13,
+            if menu_hovered { Color::new(1.0, 0.92, 0.65, 1.0) } else { Color::WHITE },
+            Color::BLACK,
+        )?;
+        self.settings_menu_items.push((menu_rect, SettingsMenuItem::Menu));
+        interaction::register("settings:menu", menu_rect);
 
         Ok(())
     }
 
-    fn handle_settings_menu_click(&mut self, ctx: &mut Context, x: f32, y: f32) {
+    fn handle_settings_menu_click(&mut self, ctx: &mut Context, x: f32, y: f32) -> GameResult {
         // Slider first: a hit snaps the value to the click point and starts a drag
         // (mouse_motion/mouse_up continue it; the value persists on release).
         if self.volume_slider.mouse_down(x, y) {
             self.background_music.background_music.set_volume(self.volume_slider.value());
-            return;
+            return Ok(());
         }
 
         let mut clicked: Option<(graphics::Rect, SettingsMenuItem)> = None;
@@ -2281,6 +2406,40 @@ impl MainState {
             }
         }
         match clicked {
+            Some((_, SettingsMenuItem::Save)) => {
+                self.settings_menu_open = false;
+                let dialogue = self.current_state.as_any().downcast_ref::<DialogueState>()
+                    .map(|state| state.to_saved_dialogue());
+                self.pending_capture = Some(CaptureRequest::OpenSaveMenu { dialogue });
+            }
+            Some((_, SettingsMenuItem::QuickSave)) => {
+                self.settings_menu_open = false;
+                let dialogue = self.current_state.as_any().downcast_ref::<DialogueState>()
+                    .map(|state| state.to_saved_dialogue());
+                self.pending_capture = Some(CaptureRequest::QuickSave { dialogue });
+            }
+            Some((_, SettingsMenuItem::Load)) => {
+                self.settings_menu_open = false;
+                self.dialogue_resume = self.current_state.as_any().downcast_ref::<DialogueState>()
+                    .map(|state| state.to_saved_dialogue());
+                self.transition_state(ctx, GameStateType::SaveLoadMenu { save_mode: false })?;
+            }
+            Some((_, SettingsMenuItem::QuickLoad)) => {
+                self.settings_menu_open = false;
+                let quicksave_path = std::path::PathBuf::from(format!(
+                    "saves/{}.save", player::QUICKSAVE_STEM
+                ));
+                if quicksave_path.exists() {
+                    self.transition_state(ctx, GameStateType::LoadSave(quicksave_path))?;
+                } else {
+                    println!("no quicksave to load");
+                }
+            }
+            Some((_, SettingsMenuItem::Menu)) => {
+                self.settings_menu_open = false;
+                self.player.in_dialogue = false;
+                self.transition_state(ctx, GameStateType::HomePageState)?;
+            }
             Some((_, SettingsMenuItem::ToggleSkipStopsAtChoices)) => {
                 settings::update_settings(|s| s.skip_stops_at_choices = !s.skip_stops_at_choices);
             }
@@ -2305,6 +2464,8 @@ impl MainState {
                 self.time_click_cooldown = 0.5;
             }
         }
+        self.dirty = true;
+        Ok(())
     }
 
     // Dev overlay: a hint line normally, the full state-specific shortcut list while CTRL is held.
@@ -2363,7 +2524,11 @@ impl MainState {
         Ok(())
     }
 
-    fn draw_ui(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
+    fn draw_ui(
+        &mut self,
+        ctx: &mut Context,
+        canvas: &mut graphics::Canvas,
+    ) -> GameResult {
         let window_size = ctx.gfx.window().inner_size();
         let window_width = window_size.width as f32;
         let window_height = window_size.height as f32;
@@ -3523,7 +3688,7 @@ impl EventHandler for MainState {
                         self.pending_capture = Some(CaptureRequest::QuickSave { dialogue: Some(saved) });
                     }
                     dialogue::DialogueMenuRequest::OpenSaveMenu(saved) => {
-                        self.pending_capture = Some(CaptureRequest::OpenSaveMenu { dialogue: saved });
+                        self.pending_capture = Some(CaptureRequest::OpenSaveMenu { dialogue: Some(saved) });
                     }
                     dialogue::DialogueMenuRequest::OpenLoadMenu(saved) => {
                         // Remember where to come back to when the player backs out of the menu.
@@ -3994,7 +4159,7 @@ impl EventHandler for MainState {
                 }
                 CaptureRequest::OpenSaveMenu { dialogue } => {
                     self.captured_thumbnail = thumbnail;
-                    self.dialogue_resume = Some(dialogue);
+                    self.dialogue_resume = dialogue;
                     self.transition_state(ctx, GameStateType::SaveLoadMenu { save_mode: true })?;
                 }
             }
@@ -4057,20 +4222,23 @@ impl EventHandler for MainState {
             // Rest of draw logic only runs if no movie is playing
             // ... existing draw code ...
 
-            // Draw shared elements first (background layer)
-
-
-            if !self.movie_playing_state.playing_movie && !self.current_state.as_any().is::<TileMapState>()  {
+            if !self.movie_playing_state.playing_movie
+                && !self.current_state.as_any().is::<TileMapState>()
+            {
                 self.draw_shared_elements(ctx, &mut canvas)?;
             }
-            
+
             if self.movie_playing_state.playing_movie {
                 self.draw_movie(ctx, &mut canvas)?;
-            };
+            }
 
-
-            // Draw state-specific elements on top
-            self.current_state.draw(ctx, &mut canvas, &mut self.image_cache, &mut self.player, &self.shaders)?;
+            self.current_state.draw(
+                ctx,
+                &mut canvas,
+                &mut self.image_cache,
+                &mut self.player,
+                &self.shaders,
+            )?;
 
             if !self.current_state.as_any().is::<HomePageState>()
                 && !self.current_state.as_any().is::<DialogueState>()
@@ -4175,7 +4343,7 @@ impl EventHandler for MainState {
         // While the preferences panel is open it swallows all clicks.
         if self.settings_menu_open {
             if button == event::MouseButton::Left {
-                self.handle_settings_menu_click(ctx, x, y);
+                self.handle_settings_menu_click(ctx, x, y)?;
             }
             return Ok(());
         }
@@ -4376,11 +4544,13 @@ impl EventHandler for MainState {
         dy: f32,
     ) -> GameResult {
 
-        // The preferences panel is modal: while it's open, mouse motion only drives the slider.
-        // Nothing below runs, so no background state (world gateways, tilemap tiles, phone,
-        // top-right icons) can hover-activate — and no hover can mark the frame dirty and force
-        // expensive background redraws mid-drag.
+        // The preferences panel is modal: while it is open, mouse motion only updates its own
+        // hover registry and slider. Background gateways, tiles, phone controls, and top-right
+        // icons remain inert.
         if self.settings_menu_open {
+            if interaction::update_hover(x, y) {
+                self.dirty = true;
+            }
             if self.volume_slider.mouse_motion(x, y) {
                 self.background_music.background_music.set_volume(self.volume_slider.value());
                 self.dirty = true;
@@ -4794,6 +4964,55 @@ pub struct PanelStyle {
     pub highlight: bool,
 }
 
+// Optical controls for a backdrop-sampling glass panel. Clear and frosted glass use the same
+// rendering path; the presets only change how strongly the backdrop is blurred and treated.
+pub struct GlassStyle {
+    pub tint_top: Color,
+    pub tint_bottom: Color,
+    pub blur: f32,
+    pub refraction: f32,
+    pub saturation: f32,
+    pub grain: f32,
+    pub bevel_light: f32,
+    pub bevel_dark: f32,
+    pub sheen: f32,
+    // Final compositing opacity. Values below 1.0 make glass an optical overlay on an existing
+    // colored control instead of replacing that control's complete background.
+    pub opacity: f32,
+}
+
+impl GlassStyle {
+    pub fn clear(tint_top: Color, tint_bottom: Color) -> Self {
+        GlassStyle {
+            tint_top,
+            tint_bottom,
+            blur: 0.75,
+            refraction: 3.0,
+            saturation: 1.0,
+            grain: 0.001,
+            bevel_light: 0.16,
+            bevel_dark: 0.08,
+            sheen: 0.025,
+            opacity: 1.0,
+        }
+    }
+
+    pub fn frosted(tint_top: Color, tint_bottom: Color) -> Self {
+        GlassStyle {
+            tint_top,
+            tint_bottom,
+            blur: 12.0,
+            refraction: 16.0,
+            saturation: 1.18,
+            grain: 0.02,
+            bevel_light: 0.55,
+            bevel_dark: 0.30,
+            sheen: 0.06,
+            opacity: 1.0,
+        }
+    }
+}
+
 impl PanelStyle {
     // A glossy raised panel with sensible defaults; tweak fields after if needed.
     pub fn glossy(base_color: Color, border_color: Color) -> Self {
@@ -4807,6 +5026,108 @@ impl PanelStyle {
             highlight: true,
         }
     }
+}
+
+// Compact mobile-game resource bar: a transparent glass-like track, a colored capacity fill, a
+// small upper shine, and a crisp black outline. Icon and value are drawn on top by the caller.
+fn draw_resource_bar(
+    ctx: &mut Context,
+    canvas: &mut graphics::Canvas,
+    rect: graphics::Rect,
+    radius: f32,
+    fill_color: Color,
+    percentage: f32,
+) -> GameResult {
+    let outline_width = 3.0;
+    // Stroke geometry is centered on `rect`, so only half of its width lies inside the bar. Match
+    // that inner edge exactly; using the full width leaves a visible transparent seam.
+    let inset = outline_width * 0.5;
+    let inner_rect = graphics::Rect::new(
+        rect.x + inset,
+        rect.y + inset,
+        (rect.w - inset * 2.0).max(0.0),
+        (rect.h - inset * 2.0).max(0.0),
+    );
+    let inner_radius = (radius - inset)
+        .max(0.0)
+        .min(inner_rect.w * 0.5)
+        .min(inner_rect.h * 0.5);
+
+    let shadow = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::fill(),
+        graphics::Rect::new(rect.x + 3.0, rect.y + 4.0, rect.w, rect.h),
+        radius,
+        Color::new(0.0, 0.0, 0.0, 0.48),
+    )?;
+    canvas.draw(&shadow, DrawParam::default());
+
+    let track = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::fill(),
+        inner_rect,
+        inner_radius,
+        Color::new(0.70, 0.78, 0.88, 0.14),
+    )?;
+    canvas.draw(&track, DrawParam::default());
+
+    let track_shine = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::fill(),
+        graphics::Rect::new(
+            inner_rect.x,
+            inner_rect.y,
+            inner_rect.w,
+            inner_rect.h * 0.38,
+        ),
+        inner_radius.min(inner_rect.h * 0.19),
+        Color::new(1.0, 1.0, 1.0, 0.10),
+    )?;
+    canvas.draw(&track_shine, DrawParam::default());
+
+    let inner_w = inner_rect.w;
+    let inner_h = inner_rect.h;
+    let fill_w = inner_w * percentage.clamp(0.0, 1.0);
+    if fill_w > 0.0 && inner_h > 0.0 {
+        let fill_rect = graphics::Rect::new(inner_rect.x, inner_rect.y, fill_w, inner_h);
+        let fill_radius = (radius - inset).max(0.0).min(fill_w * 0.5).min(inner_h * 0.5);
+        let fill = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::fill(),
+            fill_rect,
+            fill_radius,
+            fill_color,
+        )?;
+        canvas.draw(&fill, DrawParam::default());
+
+        let shine_rect = graphics::Rect::new(
+            fill_rect.x,
+            fill_rect.y,
+            fill_rect.w,
+            fill_rect.h * 0.42,
+        );
+        let shine = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::fill(),
+            shine_rect,
+            fill_radius.min(shine_rect.h * 0.5),
+            Color::new(1.0, 1.0, 1.0, 0.22),
+        )?;
+        canvas.draw(&shine, DrawParam::default());
+    }
+
+    let outline = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::Stroke(
+            graphics::StrokeOptions::default().with_line_width(outline_width),
+        ),
+        rect,
+        radius,
+        Color::BLACK,
+    )?;
+    canvas.draw(&outline, DrawParam::default());
+
+    Ok(())
 }
 
 // Draw a composed, glossy rounded panel. Replaces the flat fill+stroke pairs used across the UI.
@@ -4910,21 +5231,45 @@ pub fn draw_glass_panel(
     resolution: (f32, f32),
     rect: graphics::Rect,
     radius: f32,
-    tint_top: Color,
-    tint_bottom: Color,
-    blur: f32,
+    style: &GlassStyle,
 ) -> GameResult {
     let uniforms = GlassUniforms {
-        res_x: resolution.0,
-        res_y: resolution.1,
-        rect_w: rect.w,
-        rect_h: rect.h,
-        c1r: tint_top.r, c1g: tint_top.g, c1b: tint_top.b, c1a: tint_top.a,
-        c2r: tint_bottom.r, c2g: tint_bottom.g, c2b: tint_bottom.b, c2a: tint_bottom.a,
-        corner_radius: radius,
-        blur,
-        origin_x: rect.x,
-        origin_y: rect.y,
+        resolution_rect: Std140Vec4 {
+            x: resolution.0,
+            y: resolution.1,
+            z: rect.w,
+            w: rect.h,
+        },
+        tint_top: Std140Vec4 {
+            x: style.tint_top.r,
+            y: style.tint_top.g,
+            z: style.tint_top.b,
+            w: style.tint_top.a,
+        },
+        tint_bottom: Std140Vec4 {
+            x: style.tint_bottom.r,
+            y: style.tint_bottom.g,
+            z: style.tint_bottom.b,
+            w: style.tint_bottom.a,
+        },
+        geometry: Std140Vec4 {
+            x: radius,
+            y: style.blur,
+            z: rect.x,
+            w: rect.y,
+        },
+        optics: Std140Vec4 {
+            x: style.refraction,
+            y: style.saturation,
+            z: style.grain,
+            w: style.sheen,
+        },
+        bevel: Std140Vec4 {
+            x: style.bevel_light,
+            y: style.bevel_dark,
+            z: style.opacity,
+            w: 0.0,
+        },
     };
 
     // Render the panel into its own offscreen image, NOT straight onto `canvas`. The glass shader

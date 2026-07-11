@@ -10,7 +10,7 @@ use crate::dialogue::SavedDialogue;
 use crate::image_cache::ImageCache;
 use crate::interaction;
 use crate::player::{
-    list_saves, sanitize_save_stem, save_game, Player, SaveSummary,
+    delete_save, list_saves, sanitize_save_stem, save_game, Player, SaveSummary,
 };
 use crate::{
     draw_centralized_text_with_stroke, draw_panel, draw_text_with_stroke, GameState,
@@ -38,10 +38,11 @@ pub struct SaveMenuState {
     dialogue_to_save: Option<SavedDialogue>,
     new_thumbnail_png: Option<Vec<u8>>,
     new_thumbnail_image: Option<Image>,
-    // Where Back returns to.
-    return_to_dialogue: bool,
+    // Where Back returns to (dialogue, world, tilemap, or the main menu).
+    return_target: GameStateType,
     naming: bool,
     name_input: String,
+    pending_delete: Option<usize>,
     status: Option<String>,
     requested_state: Option<GameStateType>,
     dirty: bool,
@@ -54,7 +55,7 @@ impl SaveMenuState {
         save_mode: bool,
         dialogue_to_save: Option<SavedDialogue>,
         new_thumbnail_png: Option<Vec<u8>>,
-        return_to_dialogue: bool,
+        return_target: GameStateType,
     ) -> GameResult<SaveMenuState> {
         let slots = list_saves()
             .into_iter()
@@ -76,9 +77,10 @@ impl SaveMenuState {
             dialogue_to_save,
             new_thumbnail_png,
             new_thumbnail_image,
-            return_to_dialogue,
+            return_target,
             naming: false,
             name_input: String::new(),
+            pending_delete: None,
             status: None,
             requested_state: None,
             dirty: true,
@@ -97,15 +99,12 @@ impl SaveMenuState {
                 SaveSlot { summary, thumbnail }
             })
             .collect();
+        self.page = self.page.min(self.page_count().saturating_sub(1));
         self.dirty = true;
     }
 
     fn back_target(&self) -> GameStateType {
-        if self.return_to_dialogue {
-            GameStateType::Dialogue
-        } else {
-            GameStateType::HomePageState
-        }
+        self.return_target.clone()
     }
 
     // In save mode the first tile is "New Save", shifting the file slots by one.
@@ -150,6 +149,25 @@ impl SaveMenuState {
                 self.naming = true;
                 self.status = None;
             }
+            "saves:delete_cancel" => self.pending_delete = None,
+            "saves:delete_confirm" => {
+                if let Some(index) = self.pending_delete.take() {
+                    if let Some(slot) = self.slots.get(index) {
+                        let save_name = slot.summary.save_name.clone();
+                        match delete_save(&slot.summary.path) {
+                            Ok(()) => {
+                                self.status = Some(format!("Deleted \"{}\"", save_name));
+                                self.reload_slots(ctx);
+                            }
+                            Err(err) => {
+                                eprintln!("DELETE SAVE FAILED: {}", err);
+                                self.status = Some(format!("Could not delete \"{}\"", save_name));
+                            }
+                        }
+                    }
+                }
+            }
+            "saves:modal_blocker" => {}
             "saves:prev" => self.page = self.page.saturating_sub(1),
             "saves:next" => {
                 if self.page + 1 < self.page_count() {
@@ -157,6 +175,16 @@ impl SaveMenuState {
                 }
             }
             _ => {
+                if let Some(index) = id
+                    .strip_prefix("saves:delete_")
+                    .and_then(|n| n.parse::<usize>().ok())
+                {
+                    if index < self.slots.len() {
+                        self.pending_delete = Some(index);
+                        self.status = None;
+                    }
+                    return Ok(());
+                }
                 if let Some(index) = id
                     .strip_prefix("saves:slot_")
                     .and_then(|n| n.parse::<usize>().ok())
@@ -344,6 +372,35 @@ impl GameState for SaveMenuState {
                         x + 14.0 * scale, y + thumb_h + 44.0 * scale,
                         Color::new(0.75, 0.75, 0.8, 1.0), Color::BLACK,
                     )?;
+
+                    let delete_id = format!("saves:delete_{}", i);
+                    let delete_rect = graphics::Rect::new(
+                        thumb_rect.x + thumb_rect.w - 116.0 * scale,
+                        thumb_rect.y + 10.0 * scale,
+                        106.0 * scale,
+                        42.0 * scale,
+                    );
+                    interaction::register(delete_id.clone(), delete_rect);
+                    let delete_hovered = self.hovered.as_deref() == Some(delete_id.as_str());
+                    draw_panel(
+                        ctx,
+                        canvas,
+                        delete_rect,
+                        9.0 * scale,
+                        &PanelStyle::glossy(
+                            if delete_hovered {
+                                Color::new(0.75, 0.12, 0.16, 0.98)
+                            } else {
+                                Color::new(0.52, 0.08, 0.12, 0.95)
+                            },
+                            Color::new(1.0, 0.55, 0.58, 1.0),
+                        ),
+                    )?;
+                    draw_centralized_text_with_stroke(
+                        ctx, canvas, "Delete", "HostGroteskBold", 23.0 * scale,
+                        delete_rect.x + delete_rect.w / 2.0, delete_rect.y + 5.0 * scale,
+                        Color::WHITE, Color::BLACK,
+                    )?;
                 }
             }
         }
@@ -409,6 +466,86 @@ impl GameState for SaveMenuState {
                 input_rect.x + input_rect.w / 2.0, input_rect.y + 52.0 * scale,
                 Color::WHITE, Color::BLACK,
             )?;
+        }
+
+        // Confirmation is modal: the full-screen blocker is registered after the grid so a
+        // click cannot accidentally load or overwrite a save through the dialog.
+        if let Some(index) = self.pending_delete {
+            let blocker = graphics::Rect::new(
+                0.0,
+                0.0,
+                window_size.width as f32,
+                window_size.height as f32,
+            );
+            interaction::register("saves:modal_blocker", blocker);
+            let shade = graphics::Mesh::new_rectangle(
+                ctx,
+                graphics::DrawMode::fill(),
+                blocker,
+                Color::new(0.0, 0.0, 0.0, 0.7),
+            )?;
+            canvas.draw(&shade, DrawParam::default());
+
+            let dialog_w = 720.0 * scale;
+            let dialog_h = 280.0 * scale;
+            let dialog_rect = graphics::Rect::new(
+                offset_x + (viewport_width - dialog_w) / 2.0,
+                offset_y + (viewport_height - dialog_h) / 2.0,
+                dialog_w,
+                dialog_h,
+            );
+            draw_panel(
+                ctx, canvas, dialog_rect, 20.0 * scale,
+                &PanelStyle::glossy(
+                    Color::new(0.16, 0.09, 0.18, 0.99),
+                    Color::new(0.95, 0.55, 0.65, 1.0),
+                ),
+            )?;
+            let save_name = self.slots.get(index)
+                .map(|slot| slot.summary.save_name.as_str())
+                .unwrap_or("this save");
+            draw_centralized_text_with_stroke(
+                ctx, canvas, "Delete this save?", "HostGroteskBold", 42.0 * scale,
+                dialog_rect.x + dialog_rect.w / 2.0, dialog_rect.y + 36.0 * scale,
+                Color::WHITE, Color::BLACK,
+            )?;
+            draw_centralized_text_with_stroke(
+                ctx, canvas, &format!("\"{}\" cannot be recovered.", save_name),
+                "HostGroteskBoldLight", 28.0 * scale,
+                dialog_rect.x + dialog_rect.w / 2.0, dialog_rect.y + 98.0 * scale,
+                Color::new(0.9, 0.85, 0.9, 1.0), Color::BLACK,
+            )?;
+
+            for (id, label, x, color, hover_color, border) in [
+                (
+                    "saves:delete_cancel", "Cancel", dialog_rect.x + 80.0 * scale,
+                    Color::new(0.25, 0.18, 0.3, 1.0), Color::new(0.35, 0.28, 0.4, 1.0),
+                    Color::new(0.75, 0.65, 0.85, 1.0),
+                ),
+                (
+                    "saves:delete_confirm", "Delete", dialog_rect.x + 390.0 * scale,
+                    Color::new(0.62, 0.08, 0.12, 1.0), Color::new(0.75, 0.16, 0.2, 1.0),
+                    Color::new(1.0, 0.5, 0.55, 1.0),
+                ),
+            ] {
+                let button_rect = graphics::Rect::new(
+                    x, dialog_rect.y + 178.0 * scale, 250.0 * scale, 64.0 * scale,
+                );
+                interaction::register(id, button_rect);
+                let hovered = self.hovered.as_deref() == Some(id);
+                draw_panel(
+                    ctx, canvas, button_rect, 14.0 * scale,
+                    &PanelStyle::glossy(
+                        if hovered { hover_color } else { color },
+                        border,
+                    ),
+                )?;
+                draw_centralized_text_with_stroke(
+                    ctx, canvas, label, "HostGroteskBold", 32.0 * scale,
+                    button_rect.x + button_rect.w / 2.0, button_rect.y + 9.0 * scale,
+                    Color::WHITE, Color::BLACK,
+                )?;
+            }
         }
 
         if let Some(status) = &self.status {
@@ -484,7 +621,9 @@ impl GameState for SaveMenuState {
     ) -> GameResult {
         match input.keycode {
             Some(KeyCode::Escape) => {
-                if self.naming {
+                if self.pending_delete.is_some() {
+                    self.pending_delete = None;
+                } else if self.naming {
                     self.naming = false;
                 } else {
                     self.requested_state = Some(self.back_target());

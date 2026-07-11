@@ -366,6 +366,7 @@ pub fn require_stat(money: i64, health: i64, energy: i64, intelligence: i64, str
     PlayerStats {
         money: money,
         elixer: elixer,
+        ..PlayerStats::default()
         // health: health,
         // energy: energy,
         // intelligence: intelligence,

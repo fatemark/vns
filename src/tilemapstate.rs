@@ -14,7 +14,7 @@ use std::thread;
 use crate::quests::{get_quests_for_map};
 use crate::image_cache::ImageCache;
 use crate::mapdef::{load_map_definition, save_map_definition, DevelopmentSpec, GatewaySpec, GridSpec, MapDefinition};
-use crate::draw_glass_panel;
+use crate::{draw_glass_panel, GlassStyle};
 use crate::player::{Player, PlayerStats, read_player};
 use crate::{DialogueState, GameState, GameStateType, MainState, 
     UIChange, check_image_cache, draw_image_with_optional_hover, 
@@ -378,6 +378,11 @@ impl TileMapState {
                                 menu_width,
                                 if draw_submenu { menu_height * 2.0 + menu_height_padding } else { menu_height }
                             );
+                            let mut glass_style = GlassStyle::frosted(
+                                graphics::Color::new(0.62, 0.16, 0.60, 0.32),
+                                graphics::Color::new(0.30, 0.02, 0.40, 0.44),
+                            );
+                            glass_style.blur = 14.0;
                             draw_glass_panel(
                                 ctx,
                                 canvas,
@@ -387,9 +392,7 @@ impl TileMapState {
                                 resolution,
                                 info_menu_rect,
                                 24.0 * eff_scale,
-                                graphics::Color::new(0.62, 0.16, 0.60, 0.32),
-                                graphics::Color::new(0.30, 0.02, 0.40, 0.44),
-                                14.0,
+                                &glass_style,
                             )?;
 
                             if draw_submenu {
@@ -403,6 +406,11 @@ impl TileMapState {
                                     submenu_width,
                                     menu_height
                                 );
+                                let mut submenu_glass_style = GlassStyle::frosted(
+                                    graphics::Color::new(1.0, 0.82, 1.0, 0.30),
+                                    graphics::Color::new(0.86, 0.52, 0.94, 0.42),
+                                );
+                                submenu_glass_style.blur = 14.0;
                                 draw_glass_panel(
                                     ctx,
                                     canvas,
@@ -412,9 +420,7 @@ impl TileMapState {
                                     resolution,
                                     submenu_rect,
                                     24.0 * eff_scale,
-                                    graphics::Color::new(1.0, 0.82, 1.0, 0.30),
-                                    graphics::Color::new(0.86, 0.52, 0.94, 0.42),
-                                    14.0,
+                                    &submenu_glass_style,
                                 )?;
 
                                 let submenu_title = match self.tile_menu_state.hovered_menu_item.as_ref().unwrap() {

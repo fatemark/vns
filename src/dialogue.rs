@@ -27,12 +27,14 @@ use crate::progress::{set_number_true, check_color, apply_consequences};
 use crate::phone_apps::messages::{Messages, Message, receive_message, send_message};
 
 const FALLBACK_DEFAULT_HEIGHT: f32 = 1.73;
+const FALLBACK_DIALOGUE_BOX: &str = "girl";
 
-// Character heights in meters, loaded from resources/characters.txt. That file stays free-form
-// prose; only lines starting with `$height <name> <meters>` or `$default_height <meters>` are
-// read here, so height changes no longer require a recompile.
+// Character presentation metadata loaded from resources/characters.txt. That file stays
+// free-form prose; only the documented `$height` and dialogue-box directives are read here.
 pub struct CharacterHeights {
     map: HashMap<String, f32>,
+    dialogue_boxes: HashMap<String, String>,
+    default_dialogue_box: String,
     pub default_height: f32,
     pub tallest: f32,
 }
@@ -50,11 +52,20 @@ impl CharacterHeights {
     pub fn contains(&self, name: &str) -> bool {
         self.map.contains_key(&name.to_lowercase())
     }
+
+    pub fn dialogue_box(&self, name: &str) -> &str {
+        self.dialogue_boxes
+            .get(&name.to_lowercase())
+            .map(String::as_str)
+            .unwrap_or(&self.default_dialogue_box)
+    }
 }
 
 pub static CHARACTER_HEIGHTS: LazyLock<CharacterHeights> = LazyLock::new(|| {
     let mut map = HashMap::new();
+    let mut dialogue_boxes = HashMap::new();
     let mut default_height = FALLBACK_DEFAULT_HEIGHT;
+    let mut default_dialogue_box = FALLBACK_DIALOGUE_BOX.to_string();
     match std::fs::read_to_string("resources/characters.txt") {
         Ok(contents) => {
             for line in contents.lines() {
@@ -70,6 +81,20 @@ pub static CHARACTER_HEIGHTS: LazyLock<CharacterHeights> = LazyLock::new(|| {
                         Ok(height) if height > 0.0 => default_height = height,
                         _ => println!("characters.txt: invalid $default_height value '{}'", value),
                     },
+                    ["$dialogue_box", name, box_type] => {
+                        dialogue_boxes.insert(name.to_lowercase(), box_type.to_lowercase());
+                    }
+                    ["$dialogue_box_group", box_type, characters @ ..]
+                        if !characters.is_empty() =>
+                    {
+                        for character in characters {
+                            dialogue_boxes
+                                .insert(character.to_lowercase(), box_type.to_lowercase());
+                        }
+                    }
+                    ["$default_dialogue_box", box_type] => {
+                        default_dialogue_box = box_type.to_lowercase();
+                    }
                     _ => {}
                 }
             }
@@ -79,7 +104,13 @@ pub static CHARACTER_HEIGHTS: LazyLock<CharacterHeights> = LazyLock::new(|| {
     let tallest = map
         .values()
         .fold(default_height, |tallest, &height| tallest.max(height));
-    CharacterHeights { map, default_height, tallest }
+    CharacterHeights {
+        map,
+        dialogue_boxes,
+        default_dialogue_box,
+        default_height,
+        tallest,
+    }
 });
 
 static EMOTIONS_MAP: LazyLock<HashMap<&'static str, Vec<&'static str>>> = LazyLock::new(|| {
@@ -2409,7 +2440,7 @@ impl GameState for DialogueState {
                 color[0] as u8,
                 color[1] as u8,
                 color[2] as u8,
-                100.0 as u8
+                crate::settings::developer_config().dialogue.name_color_alpha,
             );
 
             // A non-choice line advances on a click anywhere; expose that as a full-viewport owner
@@ -2498,50 +2529,98 @@ impl GameState for DialogueState {
                 }
             } else if current_dialogue.text != "" {
                 
+                let developer_config = crate::settings::developer_config();
+                let dialogue_config = &developer_config.dialogue;
+
                 // Calculate dialogue box dimensions
-                let dialogue_height = viewport_height * 0.2; // 25% of viewport height
+                let dialogue_height =
+                    viewport_height * dialogue_config.dialogue_height_ratio;
                 let dialogue_y = offset_y + viewport_height - dialogue_height;
 
-                let dialogue_x = -30.0 * scale_x + offset_x; //offset_x;
+                let dialogue_x =
+                    dialogue_config.logical_x_offset * scale_x + offset_x;
 
                 // Padding as a percentage of dialogue box height
-                let padding_left = viewport_width * 0.04; // 4% of width
-                let padding_top_name = 0.0; // 13% of box height for name
-                let padding_top_text = dialogue_height * 0.26; // 38% of box height for text
+                let name_padding_left =
+                    viewport_width * dialogue_config.name_padding_left_ratio;
+                let text_padding_left =
+                    viewport_width * dialogue_config.text_padding_left_ratio;
+                let use_dialogue_box_images = developer_config.use_dialogue_box_images;
+                // Image boxes include a name plaque above the body of the old rectangle.
+                let padding_top_name = if use_dialogue_box_images {
+                    dialogue_height * dialogue_config.image_name_top_offset_ratio
+                } else {
+                    dialogue_height * dialogue_config.drawn_name_top_offset_ratio
+                };
+                let padding_top_text =
+                    dialogue_height * dialogue_config.text_top_offset_ratio;
 
-                let rect_box = graphics::Mesh::new_rectangle(
-                    ctx,
-                    graphics::DrawMode::fill(),
-                    graphics::Rect::new(
-                        0.0,
+                if use_dialogue_box_images {
+                    let box_type = CHARACTER_HEIGHTS.dialogue_box(&current_dialogue.name);
+                    let normalized_path = format!("/dialogue_boxes/{}.png", box_type);
+                    // The original male asset is currently named " boy.png". Keep that asset
+                    // usable while also preferring the normalized filename when it is available.
+                    let path = if box_type == "boy"
+                        && !Path::new("resources/dialogue_boxes/boy.png").exists()
+                    {
+                        "/dialogue_boxes/ boy.png"
+                    } else {
+                        normalized_path.as_str()
+                    };
+                    let image = image_cache.try_get_or_load(ctx, path);
+
+                    if let Some(image) = image {
+                        canvas.draw(
+                            image,
+                            DrawParam::default()
+                                .dest([
+                                    offset_x
+                                        + viewport_width
+                                            * dialogue_config.image_x_offset_ratio,
+                                    offset_y
+                                        + viewport_height
+                                            * dialogue_config.image_y_offset_ratio,
+                                ])
+                                .scale([
+                                    viewport_width * dialogue_config.image_width_ratio
+                                        / image.width() as f32,
+                                    viewport_height * dialogue_config.image_height_ratio
+                                        / image.height() as f32,
+                                ]),
+                        );
+                    } else {
+                        eprintln!("missing dialogue box image '{}'; using drawn rectangle", path);
+                        draw_dialogue_rect(
+                            ctx,
+                            canvas,
+                            dialogue_y,
+                            window_width,
+                            window_height,
+                            offset_x,
+                            offset_y,
+                            dialogue_config,
+                        )?;
+                    }
+                } else {
+                    draw_dialogue_rect(
+                        ctx,
+                        canvas,
                         dialogue_y,
                         window_width,
-                        window_height * 0.2
-                    ),
-                    graphics::Color::from_rgba(0, 0, 0, 175),
-                )?;
-
-                let top_rect_box = graphics::Mesh::new_rectangle(
-                    ctx,
-                    graphics::DrawMode::fill(),
-                    graphics::Rect::new(
-                        0.0 + offset_x,
-                        dialogue_y,
-                        window_width - 2.0 * offset_x,
-                        (window_height - 2.0 * offset_y) * 0.005
-                    ),
-                    graphics::Color::from_rgba(255, 255, 255, 200), // character_color,
-                )?;
-
-                canvas.draw(&rect_box, DrawParam::default());
-                
-                canvas.draw(&top_rect_box, DrawParam::default());
+                        window_height,
+                        offset_x,
+                        offset_y,
+                        dialogue_config,
+                    )?;
+                }
 
 
 
                 // Calculate font sizes based on viewport height
-                let name_font_size = viewport_height * 0.06; // 4% of viewport height
-                let text_font_size = viewport_height * 0.04; // 3% of viewport height
+                let name_font_size =
+                    viewport_height * dialogue_config.name_font_size_ratio;
+                let text_font_size =
+                    viewport_height * dialogue_config.text_font_size_ratio;
 
 
                 // Format name
@@ -2568,7 +2647,8 @@ impl GameState for DialogueState {
                 
                 // Draw black stroke for name (offset in 4 directions)
                 // Scale stroke size with font size
-                let stroke_size = name_font_size * 0.05;
+                let stroke_size =
+                    name_font_size * dialogue_config.name_stroke_size_ratio;
                 let stroke_offsets = [
                     (stroke_size, 0.0),
                     (-stroke_size, 0.0), 
@@ -2588,24 +2668,46 @@ impl GameState for DialogueState {
                     let name_text = graphics::Text::new(
                         graphics::TextFragment::new(&displayed_name)
                             .scale(name_font_size)
-                            .font("acme-regular")
+                            .font(dialogue_config.name_font.as_str())
                     );
 
                     // Draw name stroke and name
                     for (dx, dy) in stroke_offsets.iter() {
                         canvas.draw(&name_text, DrawParam::default()
-                            .dest([dialogue_x + padding_left + dx, dialogue_y + padding_top_name + dy])
-                            .color(graphics::Color::new(0.0, 0.0, 0.0, 0.8)));
+                            .dest([
+                                dialogue_x + name_padding_left + dx,
+                                dialogue_y + padding_top_name + dy,
+                            ])
+                            .color(graphics::Color::new(
+                                0.0,
+                                0.0,
+                                0.0,
+                                dialogue_config.name_stroke_alpha,
+                            )));
                     }
                     canvas.draw(&name_text, DrawParam::default()
-                        .dest([dialogue_x + padding_left, dialogue_y + padding_top_name])
+                        .dest([
+                            dialogue_x + name_padding_left,
+                            dialogue_y + padding_top_name,
+                        ])
                         .color(character_color));
                 }
 
-                let (display_text, font) = if displayed_name != "mc_thoughts" { (replace_text_placeholders(&current_dialogue.text, &player), "acme-regular") } else { (format!("~{}~", replace_text_placeholders(&current_dialogue.text, &player)), "HostGroteskLightItalic") };
+                let (display_text, font) = if displayed_name != "mc_thoughts" {
+                    (
+                        replace_text_placeholders(&current_dialogue.text, &player),
+                        dialogue_config.text_font.as_str(),
+                    )
+                } else {
+                    (
+                        format!("~{}~", replace_text_placeholders(&current_dialogue.text, &player)),
+                        dialogue_config.thought_font.as_str(),
+                    )
+                };
             
                 // Define the max width for dialogue text (adjust based on your dialogue box size)
-                let max_text_width = viewport_width * 0.95; // 30px padding on each side
+                let max_text_width =
+                    viewport_width * dialogue_config.text_max_width_ratio;
                 
                 // Create text with appropriate wrapping
                 let mut text = graphics::Text::new(
@@ -2619,7 +2721,8 @@ impl GameState for DialogueState {
                 
                 
                 // Draw black stroke for dialogue text (smaller offset)
-                let stroke_size = text_font_size * 0.05;
+                let stroke_size =
+                    text_font_size * dialogue_config.text_stroke_size_ratio;
                 let dialogue_stroke_offsets = [
                     (stroke_size, 0.0),
                     (-stroke_size, 0.0), 
@@ -2635,7 +2738,7 @@ impl GameState for DialogueState {
                     let dimensions = text.dimensions(ctx);
                     offset_x + (viewport_width - dimensions.unwrap().w as f32) * 0.5
                     } else { 
-                    dialogue_x + padding_left 
+                    dialogue_x + text_padding_left
                 };
 
                 let text_alpha = if let Some(fade) = self.dialogue_text_fade { (fade - 1.0).abs() } else { 1.0 };
@@ -3627,6 +3730,43 @@ fn parse_new_quest(parts: &Vec<&str>) -> Quest {
 }
 
 
+fn draw_dialogue_rect(
+    ctx: &mut Context,
+    canvas: &mut graphics::Canvas,
+    dialogue_y: f32,
+    window_width: f32,
+    window_height: f32,
+    offset_x: f32,
+    offset_y: f32,
+    config: &crate::settings::DialogueDeveloperConfig,
+) -> GameResult {
+    let rect_box = graphics::Mesh::new_rectangle(
+        ctx,
+        graphics::DrawMode::fill(),
+        graphics::Rect::new(
+            0.0,
+            dialogue_y,
+            window_width,
+            window_height * config.dialogue_height_ratio,
+        ),
+        graphics::Color::from_rgba(0, 0, 0, config.drawn_background_alpha),
+    )?;
+    let top_rect_box = graphics::Mesh::new_rectangle(
+        ctx,
+        graphics::DrawMode::fill(),
+        graphics::Rect::new(
+            offset_x,
+            dialogue_y,
+            window_width - 2.0 * offset_x,
+            (window_height - 2.0 * offset_y) * config.drawn_top_border_height_ratio,
+        ),
+        graphics::Color::from_rgba(255, 255, 255, config.drawn_border_alpha),
+    )?;
+    canvas.draw(&rect_box, DrawParam::default());
+    canvas.draw(&top_rect_box, DrawParam::default());
+    Ok(())
+}
+
 fn parse_stats(parts: &Vec<&str>, player_stats: &mut PlayerStats) -> () {
     let mut i = 1;
     
@@ -3637,6 +3777,8 @@ fn parse_stats(parts: &Vec<&str>, player_stats: &mut PlayerStats) -> () {
         match stat_name.as_str() {
             "money" => player_stats.money = stat_value,
             "elixer" => player_stats.elixer = stat_value,
+            "max_money" => player_stats.max_money = stat_value.max(0),
+            "max_elixer" => player_stats.max_elixer = stat_value.max(0),
             // "health" => player_stats.health = stat_value,
             // "energy" => player_stats.energy = stat_value,
             // "intelligence" => player_stats.intelligence = stat_value,
@@ -3649,6 +3791,9 @@ fn parse_stats(parts: &Vec<&str>, player_stats: &mut PlayerStats) -> () {
         
         i += 2; // Move to the next stat-value pair
     }
+
+    player_stats.money = player_stats.money.clamp(0, player_stats.max_money);
+    player_stats.elixer = player_stats.elixer.clamp(0, player_stats.max_elixer);
     
 }
 

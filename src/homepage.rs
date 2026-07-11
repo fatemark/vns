@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use crate::player::{Player, PlayerStats, read_player};
-use crate::{check_image_cache, draw_glass_panel, DialogueState, GameState, GameStateType, MainState, UIChange, Shaders};
+use crate::{check_image_cache, draw_glass_panel, DialogueState, GameState, GameStateType, GlassStyle, MainState, UIChange, Shaders};
 use crate::image_cache::ImageCache;
 
 use std::any::Any;
@@ -100,9 +100,9 @@ impl GameState for HomePageState {
             let hovered = self.hover_home_button == Some(i);
 
             let (tint_top, tint_bottom) = if hovered {
-                (graphics::Color::new(1.0, 1.0, 1.0, 0.30), graphics::Color::new(0.85, 0.9, 1.0, 0.34))
+                (graphics::Color::new(1.0, 1.0, 1.0, 0.10), graphics::Color::new(0.85, 0.9, 1.0, 0.12))
             } else {
-                (graphics::Color::new(1.0, 1.0, 1.0, 0.16), graphics::Color::new(0.72, 0.78, 0.95, 0.22))
+                (graphics::Color::new(1.0, 1.0, 1.0, 0.045), graphics::Color::new(0.72, 0.78, 0.95, 0.065))
             };
 
             let rect = graphics::Rect::new(
@@ -113,6 +113,7 @@ impl GameState for HomePageState {
             );
             crate::interaction::register(format!("home:button_{}", i), rect);
 
+            let glass_style = GlassStyle::clear(tint_top, tint_bottom);
             draw_glass_panel(
                 ctx,
                 canvas,
@@ -122,9 +123,7 @@ impl GameState for HomePageState {
                 (window_width, window_height),
                 rect,
                 34.0 * scale_y,
-                tint_top,
-                tint_bottom,
-                11.0,
+                &glass_style,
             )?;
         }
 

@@ -19,6 +19,8 @@ use crate::dialogue::SavedDialogue;
 pub struct PlayerStats {
     pub money: i64,
     pub elixer: i64,
+    pub max_money: i64,
+    pub max_elixer: i64,
     // pub health: i64,
     // pub energy: i64,
     // pub intelligence: i64,
@@ -34,6 +36,8 @@ impl Default for PlayerStats {
         PlayerStats {
             money: 0,
             elixer: 0,
+            max_money: DEFAULT_MAX_MONEY,
+            max_elixer: DEFAULT_MAX_ELIXER,
             // health: 0,
             // energy: 0,
             // intelligence: 0,
@@ -44,6 +48,9 @@ impl Default for PlayerStats {
         }
     }
 }
+
+pub const DEFAULT_MAX_MONEY: i64 = 100_000;
+pub const DEFAULT_MAX_ELIXER: i64 = 10_000;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct GameSave {
@@ -58,9 +65,91 @@ pub struct GameSave {
 // saves migrate instead of silently resetting the player to a fresh game.
 #[derive(Deserialize)]
 struct LegacyGameSave {
-    player: Player,
+    player: PlayerV2,
     save_name: String,
     cached_dialogue_state: Option<LegacySavedDialogue>,
+}
+
+#[derive(Deserialize)]
+struct GameSaveV2 {
+    player: PlayerV2,
+    save_name: String,
+    cached_dialogue_state: Option<SavedDialogue>,
+    timestamp: u64,
+    thumbnail_png: Option<Vec<u8>>,
+}
+
+// Player layout used by headerless saves and version 2. Keeping it explicit lets the new resource
+// capacities migrate without making bincode interpret the old PlayerStats as the new layout.
+#[derive(Deserialize)]
+struct PlayerStatsV2 {
+    money: i64,
+    elixer: i64,
+}
+
+#[derive(Deserialize)]
+struct PlayerV2 {
+    save: u64,
+    names: HashMap<String, String>,
+    location: String,
+    building: String,
+    inventory: Vec<Item>,
+    player_stats: PlayerStatsV2,
+    time: u8,
+    active_dialogue: String,
+    in_dialogue: bool,
+    active_quest_id: Option<i32>,
+    in_quest_story_progress: Option<i32>,
+    main_story_progress: i32,
+    character_stats: AllCharacterStats,
+    all_quests: AllProgress,
+    dev_mode: bool,
+    phone_dev_mode: bool,
+    dialogue_dev_mode: bool,
+    day_of_the_week: u8,
+    phone_state: PhoneState,
+    character_activations: HashMap<(String, String), CharacterActivation>,
+    disabled_gateways: Vec<DisabledGateway>,
+    exit_lock: bool,
+    day_background_overrides: Vec<String>,
+    owned_tiles: HashMap<(i32, i32), PlayerOwnedTile>,
+    known_characters: HashSet<String>,
+}
+
+impl From<PlayerV2> for Player {
+    fn from(old: PlayerV2) -> Self {
+        Player {
+            save: old.save,
+            names: old.names,
+            location: old.location,
+            building: old.building,
+            inventory: old.inventory,
+            player_stats: PlayerStats {
+                money: old.player_stats.money,
+                elixer: old.player_stats.elixer,
+                ..PlayerStats::default()
+            },
+            time: old.time,
+            active_dialogue: old.active_dialogue,
+            in_dialogue: old.in_dialogue,
+            active_quest_id: old.active_quest_id,
+            in_quest_story_progress: old.in_quest_story_progress,
+            main_story_progress: old.main_story_progress,
+            character_stats: old.character_stats,
+            all_quests: old.all_quests,
+            dev_mode: old.dev_mode,
+            phone_dev_mode: old.phone_dev_mode,
+            dialogue_dev_mode: old.dialogue_dev_mode,
+            day_of_the_week: old.day_of_the_week,
+            phone_state: old.phone_state,
+            character_activations: old.character_activations,
+            disabled_gateways: old.disabled_gateways,
+            exit_lock: old.exit_lock,
+            day_background_overrides: old.day_background_overrides,
+            owned_tiles: old.owned_tiles,
+            known_characters: old.known_characters,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -76,7 +165,7 @@ struct LegacySavedDialogue {
 // self-describing, so without this header any change to GameSave would corrupt every existing
 // save into a default player.
 const SAVE_MAGIC: &[u8; 4] = b"SHSV";
-const SAVE_VERSION: u32 = 2;
+const SAVE_VERSION: u32 = 3;
 
 pub struct SaveSummary {
     pub path: std::path::PathBuf,
@@ -184,8 +273,8 @@ pub struct CharacterActivation {
 }
 
 pub fn add_player_stats(player_stats: &mut PlayerStats, rewards: &PlayerStats) {
-    player_stats.money += rewards.money;
-    player_stats.elixer += rewards.elixer;
+    player_stats.money = (player_stats.money + rewards.money).clamp(0, player_stats.max_money.max(0));
+    player_stats.elixer = (player_stats.elixer + rewards.elixer).clamp(0, player_stats.max_elixer.max(0));
     // player_stats.health += rewards.health;
     // player_stats.energy += rewards.energy;
     // player_stats.intelligence += rewards.intelligence;
@@ -423,15 +512,28 @@ pub fn save_player(player: &Player, cached_dialogue_state: Option<SavedDialogue>
 fn decode_game_save(bytes: &[u8]) -> Option<GameSave> {
     if bytes.len() > 8 && &bytes[0..4] == SAVE_MAGIC {
         let version = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
-        if version != SAVE_VERSION {
-            eprintln!("save has unknown version {}", version);
-        }
-        return bincode::deserialize(&bytes[8..]).ok();
+        return match version {
+            SAVE_VERSION => bincode::deserialize(&bytes[8..]).ok(),
+            2 => {
+                let old: GameSaveV2 = bincode::deserialize(&bytes[8..]).ok()?;
+                Some(GameSave {
+                    player: old.player.into(),
+                    save_name: old.save_name,
+                    cached_dialogue_state: old.cached_dialogue_state,
+                    timestamp: old.timestamp,
+                    thumbnail_png: old.thumbnail_png,
+                })
+            }
+            _ => {
+                eprintln!("save has unknown version {}", version);
+                None
+            }
+        };
     }
     // Headerless file: a save from before the versioned format. Migrate it.
     let legacy: LegacyGameSave = bincode::deserialize(bytes).ok()?;
     Some(GameSave {
-        player: legacy.player,
+        player: legacy.player.into(),
         save_name: legacy.save_name,
         cached_dialogue_state: legacy.cached_dialogue_state.map(|old| {
             SavedDialogue::from_legacy(
@@ -495,6 +597,12 @@ pub fn list_saves() -> Vec<SaveSummary> {
         .collect();
     summaries.sort_by(|a, b| b.0.cmp(&a.0));
     summaries.into_iter().map(|(_, s)| s).collect()
+}
+
+// Delete a save selected from list_saves(). Keeping this next to the other save-file operations
+// gives the menu one persistence API instead of making it manipulate save files directly.
+pub fn delete_save(path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::remove_file(path)
 }
 
 // Specific save by legacy numeric id, or the most recent save of any kind (continue).
@@ -565,6 +673,8 @@ pub(crate) fn default_player() -> Player {
         player_stats: PlayerStats {
             money: 20000,
             elixer: 3000,
+            max_money: DEFAULT_MAX_MONEY,
+            max_elixer: DEFAULT_MAX_ELIXER,
             // health: 9,
             // energy: 0,
             // intelligence: 0,
