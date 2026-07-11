@@ -1,0 +1,11 @@
+[package]
+name = "ggez_video_test"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ggez = "0.9.3"
+ffmpeg-next = "7.0.0"
+
+[build-dependencies]
+ffmpeg-next = "7.0.0"

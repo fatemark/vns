@@ -5,15 +5,8 @@ use std::path::Path;
 
 use crate::world::{Character, Position};
 use crate::player::{Player, CharacterActivation};
-use crate::locations_scripts::world::get_world_location;
-use crate::locations_scripts::mina_home::get_mina_home_location;
-use crate::locations_scripts::school::get_school_location;
-use crate::locations_scripts::hospital::get_hospital_locations;
-use crate::locations_scripts::susie_home::get_susie_home_locations;
-use crate::locations_scripts::trucy_home::get_trucy_home_locations;
-use crate::locations_scripts::rose_home::get_rose_home_locations;
-use crate::locations_scripts::mall::get_mall_locations;
-use crate::locations_scripts::nightclub::get_nightclub_locations;
+
+
 pub const DEFAULT_POSITION: Position = Position {
     x: 1000.0, 
     y: 300.0, 
@@ -127,10 +120,10 @@ pub fn get_location(player: &Player) -> Location {
     let character_activated = check_character_activation(player);
     let mut characters = Vec::new();
     characters = if character_activated.is_some() { 
-        let char_name = character_activated.unwrap();
+        let char = character_activated.unwrap();
         characters.push(Character { 
-            name: char_name.clone(), 
-            position: get_character_position(&player.building, &player.location, &char_name)
+            character_activation: char.clone(), 
+            position: get_character_position(&player.building, &player.location, "default")
         });
         characters
     } else {
@@ -149,31 +142,51 @@ pub fn get_dev_mode_characters(player: &Player, exit: bool, gateways: Option<Vec
     if player.dev_mode {
         let dir_path = format!("resources/locations/{}/{}", player.building, player.location);
         
-        if let Ok(entries) = fs::read_dir(dir_path) {
-            for entry in entries.flatten() {
-                println!("entry: {:?}", entry);
-                let file_name = entry.file_name();
-                if let Some(file_name_str) = file_name.to_str() {
-                    if file_name_str != "night.webp" && file_name_str != "night.png" && file_name_str != "default.webp" && file_name_str != "default.png" && file_name_str.ends_with(".webp") && !file_name_str.ends_with(".json"){
-                        // Remove _hover.webp to get character name
-                        let char_name = file_name_str
-                            .strip_suffix(".webp")
-                            .unwrap()
-                            .to_string();
+
+        characters.push(Character {
+            character_activation: CharacterActivation {
+                character: "mina".to_string(),
+                displayed_characters: vec![("mina".to_string(), "default".to_string())],
+                time: player.time,
+                days: None,
+            },
+            position: get_character_position(
+                &player.building,
+                &player.location,
+                "default"
+            )
+        });
+
+        // if let Ok(entries) = fs::read_dir(dir_path) {
+        //     for entry in entries.flatten() {
+        //         println!("entry: {:?}", entry);
+        //         let file_name = entry.file_name();
+        //         if let Some(file_name_str) = file_name.to_str() {
+        //             if file_name_str != "night.webp" && file_name_str != "night.png" && file_name_str != "default.webp" && file_name_str != "default.png" && file_name_str.ends_with(".webp") && !file_name_str.ends_with(".json"){
+        //                 // Remove _hover.webp to get character name
+        //                 let char_name = file_name_str
+        //                     .strip_suffix(".webp")
+        //                     .unwrap()
+        //                     .to_string();
                         
 
-                        characters.push(Character {
-                            name: char_name.clone(),
-                            position: get_character_position(
-                                &player.building,
-                                &player.location,
-                                &char_name
-                            )
-                        });
-                    }
-                }
-            }
-        }
+        //                 characters.push(Character {
+        //                     character_activation: CharacterActivation {
+        //                         character: char_name.clone(),
+        //                         time: player.time,
+        //                         days: None,
+        //                         outfit: "default".to_string(),
+        //                     },
+        //                     position: get_character_position(
+        //                         &player.building,
+        //                         &player.location,
+        //                         "default"
+        //                     )
+        //                 });
+        //             }
+        //         }
+        //     }
+        // }
     }
 
     characters
@@ -200,18 +213,18 @@ pub fn get_default_location(building: &str, time: &u8) -> (String, Option<String
 
 
 
-pub fn check_character_activation(player: &Player) -> Option<String> {
+pub fn check_character_activation(player: &Player) -> Option<CharacterActivation> {
     if let Some(activation) = player.character_activations.get(&(player.building.clone(), player.location.clone())) {
         if activation.time == player.time {
-            return Some(activation.character.clone());
+            return Some(activation.clone());
         }
     }
     None
 }
 
-pub fn add_character_activation(player: &mut Player, character: &str, bulding: &str, location: &str, time: u8) {
-    player.character_activations.insert((bulding.to_string(), location.to_string()), CharacterActivation { character: character.to_string(), time });
-}
+// pub fn add_character_activation(player: &mut Player, character: &str, bulding: &str, location: &str, time: u8) {
+//     player.character_activations.insert((bulding.to_string(), location.to_string()), CharacterActivation { character: character.to_string(), time });
+// }
 
 // ... existing code ...
 pub fn remove_character_activation(player: &mut Player, character: &str, bulding: &str, location: &str) {

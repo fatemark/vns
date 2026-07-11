@@ -2,7 +2,7 @@ use ggez::graphics::Vertex;
 use serde::{Serialize, Deserialize};
 use serde_json;
 use bincode;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::default::Default;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -50,6 +50,61 @@ pub struct GameSave {
     pub player: Player,
     pub save_name: String,
     pub cached_dialogue_state: Option<SavedDialogue>,
+    pub timestamp: u64,
+    pub thumbnail_png: Option<Vec<u8>>,
+}
+
+// Byte-for-byte layout of save files written before the versioned header existed. Kept so old
+// saves migrate instead of silently resetting the player to a fresh game.
+#[derive(Deserialize)]
+struct LegacyGameSave {
+    player: Player,
+    save_name: String,
+    cached_dialogue_state: Option<LegacySavedDialogue>,
+}
+
+#[derive(Deserialize)]
+struct LegacySavedDialogue {
+    current_dialogue_index: usize,
+    choices_history: Vec<(usize, usize)>,
+    dialogue_file_path: String,
+    saved_quest_item_id: Option<i32>,
+    saved_quest_character: Option<String>,
+}
+
+// Versioned save container: magic + format version, then the bincode payload. Bincode is not
+// self-describing, so without this header any change to GameSave would corrupt every existing
+// save into a default player.
+const SAVE_MAGIC: &[u8; 4] = b"SHSV";
+const SAVE_VERSION: u32 = 2;
+
+pub struct SaveSummary {
+    pub path: std::path::PathBuf,
+    pub file_stem: String,
+    pub save_name: String,
+    pub timestamp: u64,
+    pub thumbnail_png: Option<Vec<u8>>,
+    pub location: String,
+    pub building: String,
+    pub in_dialogue: bool,
+}
+
+pub const QUICKSAVE_STEM: &str = "quicksave";
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+// Turn a player-typed save name into a safe file stem; collisions overwrite, which is exactly
+// the "save under the same name replaces it" behavior the save menu promises.
+pub fn sanitize_save_stem(name: &str) -> String {
+    let stem: String = name
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(40)
+        .collect();
+    if stem.is_empty() { "unnamed".to_string() } else { stem.to_lowercase() }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -77,7 +132,8 @@ pub struct Player {
     pub disabled_gateways: Vec<DisabledGateway>,
     pub exit_lock: bool,
     pub day_background_overrides: Vec<String>,
-    pub owned_tiles: HashMap<(i32, i32), PlayerOwnedTile>
+    pub owned_tiles: HashMap<(i32, i32), PlayerOwnedTile>,
+    pub known_characters: HashSet<String>,
 }
 
 impl Player {
@@ -102,6 +158,12 @@ impl Player {
             None
         }
     }
+
+    pub fn concat_character_activations(&mut self, new_activations: HashMap<(String, String), CharacterActivation>) {
+        for (key, activation) in new_activations {
+            self.character_activations.insert(key, activation);
+        }
+    }
 }
 
 
@@ -116,11 +178,14 @@ pub struct PhoneState {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CharacterActivation {
     pub character: String,
+    pub displayed_characters: Vec<(String, String)>, // (character, outfit)
     pub time: u8,
+    pub days: Option<Vec<u8>>,
 }
 
 pub fn add_player_stats(player_stats: &mut PlayerStats, rewards: &PlayerStats) {
     player_stats.money += rewards.money;
+    player_stats.elixer += rewards.elixer;
     // player_stats.health += rewards.health;
     // player_stats.energy += rewards.energy;
     // player_stats.intelligence += rewards.intelligence;
@@ -295,61 +360,153 @@ pub fn get_default_phone_state() -> PhoneState {
 
 
 
-pub fn save_player(player: &Player, cached_dialogue_state: Option<SavedDialogue>) {
-    let save: GameSave = GameSave {
-        player: player.clone(),
+fn default_game_save() -> GameSave {
+    GameSave {
+        player: default_player(),
         save_name: "default".to_string(),
-        cached_dialogue_state,
-    };
-    let encoded: Vec<u8> = bincode::serialize(&save).unwrap();
-
-    std::fs::write(format!("saves/{}.save", &player.save), encoded).unwrap();
+        cached_dialogue_state: None,
+        timestamp: 0,
+        thumbnail_png: None,
+    }
 }
 
-pub fn read_player(save: Option<&u64>) -> GameSave {
-    // If save is provided, try to read that specific save
-    if let Some(save) = save {
-        let file_content = match std::fs::read(format!("saves/{}.save", save)) {
-            Ok(content) => content,
-            Err(_) => return GameSave { player: default_player(), save_name: "default".to_string(), cached_dialogue_state: None },
-        };
-
-        // Deserialize the binary content
-        match bincode::deserialize(&file_content) {
-            Ok(save) => save,
-            Err(_) => return GameSave { player: default_player(), save_name: "default".to_string(), cached_dialogue_state: None },
+// Write a save to saves/<file_stem>.save with the versioned header.
+pub fn write_game_save(file_stem: &str, save: &GameSave) {
+    let payload: Vec<u8> = match bincode::serialize(save) {
+        Ok(encoded) => encoded,
+        Err(err) => {
+            eprintln!("SAVE FAILED: could not serialize save: {}", err);
+            return;
         }
+    };
+    let mut encoded = Vec::with_capacity(payload.len() + 8);
+    encoded.extend_from_slice(SAVE_MAGIC);
+    encoded.extend_from_slice(&SAVE_VERSION.to_le_bytes());
+    encoded.extend_from_slice(&payload);
+
+    let _ = std::fs::create_dir_all("saves");
+    // Atomic write: a crash mid-write must never corrupt the existing save file.
+    let final_path = format!("saves/{}.save", file_stem);
+    let tmp_path = format!("{}.tmp", final_path);
+    let result = std::fs::write(&tmp_path, encoded).and_then(|_| std::fs::rename(&tmp_path, &final_path));
+    if let Err(err) = result {
+        eprintln!("SAVE FAILED: could not write {}: {}", final_path, err);
     } else {
-        // If no save provided, check for existing saves
-        if let Ok(entries) = std::fs::read_dir("saves") {
-            let mut highest_save: Option<u64> = None;
-            
-            // Find save with highest number
-            for entry in entries {
-                if let Ok(entry) = entry {
-                    if let Some(filename) = entry.file_name().to_str() {
-                        if filename.ends_with(".save") {
-                            if let Some(save_num) = filename.trim_end_matches(".save").parse::<u64>().ok() {
-                                highest_save = Some(highest_save.map_or(save_num, |current| current.max(save_num)));
-                            }
-                        }
-                    }
-                }
-            }
-
-            // If found a save, try to read it
-            if let Some(save_num) = highest_save {
-                if let Ok(content) = std::fs::read(format!("saves/{}.save", save_num)) {
-                    if let Ok(player) = bincode::deserialize(&content) {
-                        return player;
-                    }
-                }
-            }
-        }
-        
-        // If no saves found or couldn't read them, return default
-        GameSave { player: default_player(), save_name: "default".to_string(), cached_dialogue_state: None }
+        println!("Saved game to {}", final_path);
     }
+}
+
+// Build and write a save in one step.
+pub fn save_game(
+    player: &Player,
+    cached_dialogue_state: Option<SavedDialogue>,
+    file_stem: &str,
+    save_name: &str,
+    thumbnail_png: Option<Vec<u8>>,
+) {
+    let save = GameSave {
+        player: player.clone(),
+        save_name: save_name.to_string(),
+        cached_dialogue_state,
+        timestamp: unix_now(),
+        thumbnail_png,
+    };
+    write_game_save(file_stem, &save);
+}
+
+// Legacy-signature autosave used by code paths that have no thumbnail (phone save app, exits).
+pub fn save_player(player: &Player, cached_dialogue_state: Option<SavedDialogue>) {
+    let stem = player.save.to_string();
+    save_game(player, cached_dialogue_state, &stem, "Autosave", None);
+}
+
+fn decode_game_save(bytes: &[u8]) -> Option<GameSave> {
+    if bytes.len() > 8 && &bytes[0..4] == SAVE_MAGIC {
+        let version = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+        if version != SAVE_VERSION {
+            eprintln!("save has unknown version {}", version);
+        }
+        return bincode::deserialize(&bytes[8..]).ok();
+    }
+    // Headerless file: a save from before the versioned format. Migrate it.
+    let legacy: LegacyGameSave = bincode::deserialize(bytes).ok()?;
+    Some(GameSave {
+        player: legacy.player,
+        save_name: legacy.save_name,
+        cached_dialogue_state: legacy.cached_dialogue_state.map(|old| {
+            SavedDialogue::from_legacy(
+                old.current_dialogue_index,
+                old.choices_history,
+                old.dialogue_file_path,
+                old.saved_quest_item_id,
+                old.saved_quest_character,
+            )
+        }),
+        timestamp: 0,
+        thumbnail_png: None,
+    })
+}
+
+pub fn read_save_file(path: &std::path::Path) -> Option<GameSave> {
+    let bytes = std::fs::read(path).ok()?;
+    decode_game_save(&bytes)
+}
+
+pub fn read_quicksave() -> Option<GameSave> {
+    read_save_file(std::path::Path::new(&format!("saves/{}.save", QUICKSAVE_STEM)))
+}
+
+fn save_file_paths() -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir("saves") else { return Vec::new() };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("save"))
+        .collect()
+}
+
+// Every readable save, newest first. Timestamps of migrated legacy saves are 0, so those sort
+// by file mtime instead.
+pub fn list_saves() -> Vec<SaveSummary> {
+    let mut summaries: Vec<(u64, SaveSummary)> = save_file_paths()
+        .into_iter()
+        .filter_map(|path| {
+            let save = read_save_file(&path)?;
+            let file_stem = path.file_stem()?.to_str()?.to_string();
+            let mtime = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let sort_key = if save.timestamp > 0 { save.timestamp } else { mtime };
+            let summary = SaveSummary {
+                path: path.clone(),
+                file_stem,
+                save_name: save.save_name,
+                timestamp: sort_key,
+                thumbnail_png: save.thumbnail_png,
+                location: save.player.location.clone(),
+                building: save.player.building.clone(),
+                in_dialogue: save.cached_dialogue_state.is_some(),
+            };
+            Some((sort_key, summary))
+        })
+        .collect();
+    summaries.sort_by(|a, b| b.0.cmp(&a.0));
+    summaries.into_iter().map(|(_, s)| s).collect()
+}
+
+// Specific save by legacy numeric id, or the most recent save of any kind (continue).
+pub fn read_player(save: Option<&u64>) -> GameSave {
+    if let Some(save) = save {
+        let path = format!("saves/{}.save", save);
+        return read_save_file(std::path::Path::new(&path)).unwrap_or_else(default_game_save);
+    }
+    list_saves()
+        .first()
+        .and_then(|summary| read_save_file(&summary.path))
+        .unwrap_or_else(default_game_save)
 }
 
 pub fn alter_player_names(player: &mut Player, character: &str, new_name: &str) {
@@ -365,12 +522,6 @@ pub fn alter_player_names(player: &mut Player, character: &str, new_name: &str) 
         println!("Character '{}' not found in names map!", character);
     }
 
-    if character == "mc" {
-        if let Some(name) = player.names.get_mut("mc_thoughts") {
-            *name = format!("~{} thinking~", sanitized_name);
-        }
-        println!("Altered mc_thoughts for mc to {}", sanitized_name);
-    }
 
     println!("Sanitized name: {}", sanitized_name);
 
@@ -388,7 +539,23 @@ pub fn alter_player_names(player: &mut Player, character: &str, new_name: &str) 
 
 
 
-fn default_player() -> Player {
+pub(crate) fn default_player() -> Player {
+    let known_characters: Vec<String> = vec![
+        "amy".to_string(),
+        "stella".to_string(),
+        "rose".to_string(),
+        "mina".to_string(),
+        "trucy".to_string(),
+        "sophia".to_string(),
+        "isabel".to_string(),
+        "melissa".to_string(),
+        "tom".to_string(),
+        "nar".to_string(),
+        "lin".to_string(),
+        "susie".to_string(),
+
+    ];
+
     let mut default_player = Player {
         save: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as u64,
         names: HashMap::new(),
@@ -424,6 +591,7 @@ fn default_player() -> Player {
         exit_lock: false,
         day_background_overrides: Vec::new(),
         owned_tiles: HashMap::new(),
+        known_characters: known_characters.into_iter().collect(),
     };
     initialize_disabled_gateways(&mut default_player);
     default_player.day_background_overrides.push("nightclub".to_string());
@@ -460,12 +628,10 @@ fn step_names(player: &mut Player){
 
 fn regular_names(player: &mut Player){
     let old_mc = player.names.get("mc").cloned().unwrap_or("?".to_string());
-    let old_mc_thoughts = player.names.get("mc_thoughts").cloned().unwrap_or("~? thinking~".to_string());
     let old_mom = player.names.get("mom").cloned().unwrap_or("?".to_string());
 
     player.names.clear();
     player.names.insert("mc".to_string(), old_mc);
-    player.names.insert("mc_thoughts".to_string(), old_mc_thoughts);
     player.names.insert("mom".to_string(), old_mom);
 
 

@@ -467,24 +467,15 @@ pub fn apply_consequences(all_character_stats: &mut AllCharacterStats, consequen
             .find(|key| key.to_lowercase() == character_lowercase)
             .cloned();
         
-        // If character doesn't exist with any case variant, create it
+        // Dialogue scripts should never create schema entries through a typo. Character
+        // registration belongs to game-data initialization, not consequence application.
         if existing_character.is_none() {
-            // Generate a random color
-            let r = (rand::random::<f32>() * 255.0).min(255.0);
-            let g = (rand::random::<f32>() * 255.0).min(255.0);
-            let b = (rand::random::<f32>() * 255.0).min(255.0);
-            
-            let new_character_stats = CharacterStats {
-                character: character.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string() + &character[1..]),
-                color: [r, g, b, 0.8], // Random color with 255.0 alpha
-                ..Default::default()
-            };
-            
-            all_character_stats.characters.insert(character.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string() + &character[1..]), new_character_stats);
+            eprintln!("dialogue consequence references unknown character '{}'", character);
+            continue;
         }
         
         // Now apply the changes to the character (use the existing key if found)
-        let char_key = existing_character.unwrap_or_else(|| character.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string() + &character[1..]));
+        let char_key = existing_character.unwrap();
         if let Some(character_stats) = all_character_stats.characters.get_mut(&char_key) {
             // Apply each stat change
             for (stat, change) in stat_changes {
@@ -506,7 +497,10 @@ pub fn apply_consequences(all_character_stats: &mut AllCharacterStats, consequen
                             (character_stats.change_stats.energy + change).clamp(0, 100);
                     },
                     _ => {
-                        // Unknown stat type - could log a warning here
+                        eprintln!(
+                            "dialogue consequence references unknown stat '{}' for '{}'",
+                            stat, character
+                        );
                     }
                 }
             }

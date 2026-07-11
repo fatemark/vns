@@ -1,10 +1,11 @@
 use ffmpeg_next::decoder::check;
+use ffmpeg_next::filter::graph;
 use ffmpeg_next::time::current;
 use ggez::context::Has;
 use ggez::input::mouse;
 use ggez::mint::Point2;
 use ggez::{Context, GameResult};
-use ggez::graphics::{self, DrawParam, Drawable, FontData, Image, InstanceArray, Shader, ShaderParams};
+use ggez::graphics::{self, Color, DrawParam, Drawable, FontData, Image, InstanceArray, Shader, ShaderParams};
 use ggez::event::{self, EventHandler, MouseButton};
 use ggez::input::keyboard::{KeyCode, KeyInput};
 use ggez::audio::{self, SoundSource};
@@ -43,14 +44,19 @@ mod constants;
 mod phone;
 mod quests;
 mod phone_apps;
-mod locations_scripts;
 mod homepage;
 mod tilemapstate;
 mod movie;
+mod image_cache;
+mod mapdef;
+mod settings;
+mod ui;
+mod interaction;
+mod save_menu;
 
 use constants::{BACKGROUND_WIDTH, BACKGROUND_HEIGHT};
-use player::{save_player, Player};
-use world::WorldState;
+use player::{save_player, Player, read_player};
+use world::{Position, WorldState};
 use dialogue::{DialogueState, Dialogue, Button, ButtonAction, replace_text_placeholders, replace_displayed_name};
 use locations::{get_location, GateWay, Location};
 use phone::{
@@ -63,13 +69,15 @@ use phone::{
     };
 use crate::phone::Phone;
 use crate::phone_apps::messages::{receive_message, send_message, Message, Messages, MessagesBySender, send_message_message, PhoneMessagesState, RectDetect, choose_response};
-use crate::player::read_player;
+use crate::player::CharacterActivation;
 use crate::quests::{check_active_quest};
 use crate::helper::format_number;
 use crate::progress::AllCharacterStats;
 use crate::homepage::{HOME_PAGE_BUTTON_IMAGE_PATH, HOME_PAGE_IMAGE_PATH, HomePageState};
 use crate::movie::{DecodedVideo, start_decoding_video_threaded, update_frame, start_movie, create_video_decoder, VideoDecoderManager, reset_movie};
 use crate::tilemapstate::{BASE_TILE_HEIGHT, BASE_TILE_WIDTH, TILES_PER_COLUMN, TILES_PER_ROW, TileMapState, TileSettings};
+use crate::world::Character;
+use crate::image_cache::ImageCache;
 use bytemuck;
 
 
@@ -96,17 +104,36 @@ const PHONEBOOK_IMAGES_PER_ROW: usize = 2;
 
 
 #[derive(Clone)]
-enum GameStateType {
+pub(crate) enum GameStateType {
     Dialogue,
     World,
     HomePageState,
     TileMapState,
+    // Save/load browser; save_mode = true offers "New Save"/overwrite, false loads.
+    SaveLoadMenu { save_mode: bool },
+    // Load this save file, then continue into Dialogue or World as its contents dictate.
+    LoadSave(std::path::PathBuf),
+    Custom(String),
 }
 
 
-trait GameState: ScaledDrawing {
+pub(crate) trait GameState {
+    fn get_scaled_dimensions(&self, window_width: f32, window_height: f32) -> (f32, f32, f32, f32) {
+        let target_aspect_ratio = 16.0 / 9.0;
+        let current_aspect_ratio = window_width / window_height;
+        if current_aspect_ratio > target_aspect_ratio {
+            let viewport_height = window_height;
+            let viewport_width = window_height * target_aspect_ratio;
+            (viewport_width, viewport_height, (window_width - viewport_width) / 2.0, 0.0)
+        } else {
+            let viewport_width = window_width;
+            let viewport_height = window_width / target_aspect_ratio;
+            (viewport_width, viewport_height, 0.0, (window_height - viewport_height) / 2.0)
+        }
+    }
+
     fn update(&mut self, ctx: &mut Context, player: &mut Player) -> GameResult;
-    fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, image_cache: &mut HashMap<String, Image>, player: &mut Player, shaders: &Shaders) -> GameResult;
+    fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, image_cache: &mut ImageCache, player: &mut Player, shaders: &Shaders) -> GameResult;
     fn key_up_event(&mut self, ctx: &mut Context, input: KeyInput) -> GameResult;
     fn key_down_event(&mut self, ctx: &mut Context, input: KeyInput, repeated: bool,  player: &mut Player,) -> GameResult;
     fn mouse_button_down_event(&mut self, ctx: &mut Context, button: event::MouseButton, x: f32, y: f32, player: &mut Player) -> GameResult;
@@ -118,6 +145,8 @@ trait GameState: ScaledDrawing {
     }
 
     fn as_any(&self) -> &dyn Any;  // Add this method
+
+    fn as_any_mut(&mut self) -> &mut dyn Any;
 
     fn request_ui_change(&mut self) -> Option<UIChange> {
         None
@@ -146,6 +175,7 @@ pub struct UIChange {
     pub stop_playing_movie: bool,
     pub dirty: bool,
     pub music_change: Option<MusicType>,
+    pub new_character_position: Option<Position>,
 }
 
 #[derive(Clone)]
@@ -164,6 +194,7 @@ pub struct MoviePlaying{
     pub fading_into_movie: Option<usize>,
     pub fading_alpha: f32,
     pub movie_display_type: MovieDisplayType,
+    pub max_movie_seconds: Option<f32>,
 }
 
 
@@ -175,6 +206,7 @@ pub struct MoviePlayingState {
     pub movies: HashMap<String, DecodedVideo>,
     pub home_page_screen_movies: Vec<String>,
     pub cached_movies: Vec<MoviePlaying>,
+    pub update_movie_after_reverse_flag: bool,
 }
 
 #[derive(AsStd140)]
@@ -186,12 +218,20 @@ struct BlurUniforms {
     blur_amount: f32,
 }
 
-// #[derive(AsStd140)]
-// struct GlassUniforms {
-//     resolution: Std140Vec2,
-//     color1: Std140Vec4,
-//     color2: Std140Vec4,
-// }
+// All-f32 layout mirrors glass.wgsl exactly (avoids std140 vec-alignment guesswork).
+#[derive(AsStd140)]
+struct GlassUniforms {
+    res_x: f32,
+    res_y: f32,
+    rect_w: f32,
+    rect_h: f32,
+    c1r: f32, c1g: f32, c1b: f32, c1a: f32,
+    c2r: f32, c2g: f32, c2b: f32, c2a: f32,
+    corner_radius: f32,
+    blur: f32,
+    origin_x: f32,
+    origin_y: f32,
+}
 
 
 pub struct Shaders {
@@ -200,41 +240,15 @@ pub struct Shaders {
     pub grayscale_shader: graphics::Shader,
     pub yuv_shader: graphics::Shader,
     pub erosion_shader: graphics::Shader,
+    pub dialogue_glow_shader: graphics::Shader,
+    pub glass_shader: graphics::Shader,
     shader_params: ShaderParams<BlurUniforms>,
     shader_params_second_pass: ShaderParams<BlurUniforms>,
 
 }
 
 
-pub trait ScaledDrawing {
-    fn get_scaled_dimensions(&self, window_width: f32, window_height: f32) -> (f32, f32, f32, f32) {
-        let target_aspect_ratio = 16.0 / 9.0;
-        let current_aspect_ratio = window_width / window_height;
-        
-        let (viewport_width, viewport_height);
-        let (offset_x, offset_y);
-        
-        if current_aspect_ratio > target_aspect_ratio {
-            viewport_height = window_height;
-            viewport_width = window_height * target_aspect_ratio;
-            offset_x = (window_width - viewport_width) / 2.0;
-            offset_y = 0.0;
-        } else {
-            viewport_width = window_width;
-            viewport_height = window_width / target_aspect_ratio;
-            offset_x = 0.0;
-            offset_y = (window_height - viewport_height) / 2.0;
-        }
-        
-        (viewport_width, viewport_height, offset_x, offset_y)
-    }
-}
-
-// Keep the trait implementations
-impl ScaledDrawing for DialogueState {}
-impl ScaledDrawing for WorldState {}
-impl ScaledDrawing for HomePageState {}
-impl ScaledDrawing for TileMapState {}
+type CustomStateFactory = fn(&mut Context, &mut Player) -> GameResult<Box<dyn GameState>>;
 
 
 struct DraggingState {
@@ -250,7 +264,7 @@ struct MainState {
     player: Player,
     in_dialogue: bool,
     background: String,
-    character_images: HashMap<String, Image>,
+    activated_characters: Vec<Character>,
     phone_quick_save: Image,
     phone_book_images: HashMap<usize, Vec<PhoneBookImage>>,
     phone_book_hover: Option<String>,
@@ -265,8 +279,7 @@ struct MainState {
     top_right_ui_hover: Option<usize>,
     time: u8,
     time_click_cooldown: f32, 
-    image_cache: HashMap<String, Image>,
-    image_caching_queue: VecDeque<String>,
+    image_cache: ImageCache,
     simulating_new_location: bool,
     auto_save_timer: f32,
     saving_player_alpha: f32,
@@ -279,8 +292,69 @@ struct MainState {
     progress_single_quest_selected: Option<i32>,
     movie_playing_state: MoviePlayingState,
     dirty: bool,
-    game_settings: GameSettings,
     dragging_state: DraggingState,
+    settings_menu_open: bool,
+    settings_menu_items: Vec<(graphics::Rect, SettingsMenuItem)>,
+    volume_slider: ui::Slider,
+    custom_state_factories: HashMap<String, CustomStateFactory>,
+    // A save that wants a screenshot: the next drawn frame is rendered offscreen, shrunk into a
+    // PNG thumbnail, and then the request completes (write the file / open the save menu).
+    pending_capture: Option<CaptureRequest>,
+    // Offscreen frame waiting for its GPU commands to be submitted (which ggez does at end of
+    // frame); the pixels are read back at the start of the NEXT draw.
+    pending_readback: Option<(graphics::Image, CaptureRequest)>,
+    captured_thumbnail: Option<Vec<u8>>,
+    // Dialogue snapshot to resume when returning from the save/load menu, and to seed
+    // GameStateType::Dialogue transitions that come from a loaded file.
+    dialogue_resume: Option<dialogue::SavedDialogue>,
+}
+
+enum CaptureRequest {
+    // Write saves/quicksave.save immediately.
+    QuickSave { dialogue: Option<dialogue::SavedDialogue> },
+    // Write the timestamped autosave slot immediately (phone save app path).
+    AutoSave { dialogue: Option<dialogue::SavedDialogue> },
+    // Open the save menu with the captured thumbnail attached.
+    OpenSaveMenu { dialogue: dialogue::SavedDialogue },
+}
+
+// Shrink a captured frame (raw surface-format bytes) to a 480-wide PNG for save slots.
+fn make_thumbnail_png(
+    mut pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    format: graphics::ImageFormat,
+) -> Option<Vec<u8>> {
+    use graphics::ImageFormat as F;
+    let swap_bgra = matches!(format, F::Bgra8Unorm | F::Bgra8UnormSrgb);
+    for px in pixels.chunks_exact_mut(4) {
+        if swap_bgra {
+            px.swap(0, 2);
+        }
+        // Blending leaves the render target's alpha channel undefined; the thumbnail is a
+        // screenshot, so it is always fully opaque.
+        px[3] = 255;
+    }
+    let full = image::RgbaImage::from_raw(width, height, pixels)?;
+    let thumb_w = 480u32;
+    let thumb_h = (thumb_w as f32 * height as f32 / width.max(1) as f32).round().max(1.0) as u32;
+    let thumb = image::imageops::resize(&full, thumb_w, thumb_h, image::imageops::FilterType::Triangle);
+    let mut png = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut png);
+    image::DynamicImage::ImageRgba8(thumb)
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .ok()?;
+    Some(png)
+}
+
+// Clickable rows in the preferences panel; rects are recomputed each draw.
+// (The volume slider is a ui::Slider field, not a row.)
+#[derive(Clone, PartialEq)]
+enum SettingsMenuItem {
+    ToggleSkipStopsAtChoices,
+    ToggleSkipStopsAtMovies,
+    ToggleFullscreen,
+    Close,
 }
 
 
@@ -314,20 +388,16 @@ struct PhoneBookImage {
 
 
 
-struct GameSettings {
-    pub volume: f32,
-}
-
-
 impl MainState {
+    fn register_custom_state(&mut self, name: impl Into<String>, factory: CustomStateFactory) {
+        self.custom_state_factories.insert(name.into(), factory);
+    }
+
     fn new(ctx: &mut Context, player: Player, skip_gateways: bool) -> GameResult<MainState> {
 
         let home_page_videos_count = 5;
         let mut player = player;
 
-        let game_settings = GameSettings {
-            volume: 0.0,
-        };
 
         // add fonts
         ctx.gfx.add_font("MeowScript", FontData::from_path(ctx, "/fonts/MeowScript-Regular.ttf")?);
@@ -341,14 +411,14 @@ impl MainState {
         let emoji_font = FontData::from_path(ctx, "/fonts/Noto_Color_Emoji/NotoColorEmoji-Regular.ttf")?;
         ctx.gfx.add_font("EmojiFont", emoji_font);
 
-        let mut image_cache = HashMap::new();
-
-        
-        check_image_cache(&mut image_cache, ctx, HOME_PAGE_BUTTON_IMAGE_PATH)?;
-        check_image_cache(&mut image_cache, ctx, HOME_PAGE_IMAGE_PATH)?;
+        let mut image_cache = ImageCache::new();
 
 
-        check_image_cache(&mut image_cache, ctx, "/tiles/grass.png")?;
+        image_cache.pin(ctx, HOME_PAGE_BUTTON_IMAGE_PATH)?;
+        image_cache.pin(ctx, HOME_PAGE_IMAGE_PATH)?;
+
+
+        image_cache.pin(ctx, "/tiles/grass.png")?;
 
 
 
@@ -381,22 +451,22 @@ impl MainState {
             let background = Image::from_path(ctx, &bg_path)?;
     
 
-        let mut character_images = HashMap::new();
+        let mut activated_characters = Vec::new();
 
         if let Some(characters) = &location.characters {
             for character in characters {
-                let character_path = if player.time < 3 || player.day_background_overrides.contains(&player.building.to_string()) { format!("/locations/{}/{}/{}.webp", 
-                    &player.building.to_lowercase(), 
-                    location.name.to_lowercase(), 
-                    character.name.to_lowercase()) } else {
-                        format!("/locations/{}/{}/{}_night.webp", 
-                    &player.building.to_lowercase(), 
-                    location.name.to_lowercase(), 
-                    character.name.to_lowercase()) 
-                    };
+                // let character_path = if player.time < 3 || player.day_background_overrides.contains(&player.building.to_string()) { 
+                //     format!("/characters/{}/{}.webp", 
+                //         character.character_activation.character.to_lowercase(),
+                //         character.character_activation.outfit.to_lowercase())
+                //     } else {
+                //     format!("/characters/{}/{}_night.webp", 
+                //         character.character_activation.character.to_lowercase(),
+                //         character.character_activation.outfit.to_lowercase())
+                //                     };
 
 
-                character_images.insert(character.name.clone(), Image::from_path(ctx, &character_path)?);
+                activated_characters.push(character.clone());
             }
         }
 
@@ -465,7 +535,7 @@ impl MainState {
         let mut background_music = audio::Source::new(ctx, music_types.get(&MusicType::Happy).unwrap().clone())?;
         background_music.set_repeat(true);  // Set music to loop
         background_music.play(ctx)?;  // Play music
-        background_music.set_volume(game_settings.volume);
+        background_music.set_volume(settings::settings().volume);
         
         let time = player.time;
 
@@ -514,7 +584,7 @@ impl MainState {
             let path = format!("/movies/homepage/{}.webm", video_name);
             let video_decoder = create_video_decoder();
 
-            movies.insert(path.clone(), start_decoding_video_threaded(&path, video_decoder, false));
+            movies.insert(path.clone(), start_decoding_video_threaded(&path, video_decoder, false, None));
             home_page_screen_movies.push(path);
 
         }
@@ -526,6 +596,7 @@ impl MainState {
             fading_into_movie: None,
             fading_alpha: 0.0,
             movie_display_type: MovieDisplayType::Right,
+            max_movie_seconds: None,
         };
 
 
@@ -553,6 +624,14 @@ impl MainState {
             .fragment_code(include_str!("shaders/erosion.wgsl"))
             .build(&ctx.gfx)?;
 
+        let dialogue_glow_shader = graphics::ShaderBuilder::new()
+            .fragment_code(include_str!("shaders/dialogue_glow.wgsl"))
+            .build(&ctx.gfx)?;
+
+        let glass_shader = graphics::ShaderBuilder::new()
+            .fragment_code(include_str!("shaders/glass.wgsl"))
+            .build(&ctx.gfx)?;
+
         let win = ctx.gfx.window().inner_size();
         let blur_uniforms = BlurUniforms {
             blur_direction_x: 1.0,
@@ -574,9 +653,9 @@ impl MainState {
         let shader_params_second_pass = graphics::ShaderParamsBuilder::new(&blur_uniforms_second).build(ctx);
 
         Ok(MainState {
-            shaders: Shaders {glow_shader, blur_shader, grayscale_shader, yuv_shader, erosion_shader, shader_params: params, shader_params_second_pass},
+            shaders: Shaders {glow_shader, blur_shader, grayscale_shader, yuv_shader, erosion_shader, dialogue_glow_shader, glass_shader, shader_params: params, shader_params_second_pass},
 
-            current_state: Box::new(HomePageState::new(ctx, player.dev_mode)?),
+            current_state: Box::new(HomePageState::new(ctx)?),
             // current_state: if player.in_dialogue {
             //     Box::new(DialogueState::new(ctx, player.clone(), dialogue_box.clone())?)
             //  } else { 
@@ -585,7 +664,7 @@ impl MainState {
             player,
             in_dialogue,
             background: bg_path,
-            character_images,
+            activated_characters,
             phone_quick_save,
             phone_book_images,
             selected_phone_book_character: None,
@@ -616,7 +695,6 @@ impl MainState {
             time,
             time_click_cooldown: 0.0,
             image_cache,
-            image_caching_queue: VecDeque::new(),
             simulating_new_location: true,
             auto_save_timer: 0.0,
             saving_player_alpha: 0.0,
@@ -634,9 +712,17 @@ impl MainState {
                 movies,
                 home_page_screen_movies,
                 cached_movies: Vec::new(),
+                update_movie_after_reverse_flag: false,
             },
             dirty: true,
-            game_settings,
+            settings_menu_open: false,
+            settings_menu_items: Vec::new(),
+            volume_slider: ui::Slider::new(ui::SliderOrientation::Horizontal, settings::settings().volume),
+            custom_state_factories: HashMap::new(),
+            pending_capture: None,
+            pending_readback: None,
+            captured_thumbnail: None,
+            dialogue_resume: None,
             dragging_state: DraggingState {
                 is_dragging: false,
                 y_offset: 0.0,
@@ -651,14 +737,55 @@ impl MainState {
     }
 
     fn transition_state(&mut self, ctx: &mut Context, mut state_type: GameStateType) -> GameResult {
+        // A specific save file was chosen (load menu): swap the player in and let the save's
+        // contents decide whether we land in a dialogue or the world.
+        if let GameStateType::LoadSave(path) = &state_type {
+            match player::read_save_file(path) {
+                Some(save) => {
+                    let dev_mode = self.player.dev_mode;
+                    self.player = save.player;
+                    self.player.dev_mode = dev_mode;
+                    self.time = self.player.time;
+                    self.dialogue_resume = save.cached_dialogue_state;
+                    state_type = if self.dialogue_resume.is_some() {
+                        self.player.in_dialogue = true;
+                        GameStateType::Dialogue
+                    } else {
+                        self.player.in_dialogue = false;
+                        GameStateType::World
+                    };
+                }
+                None => {
+                    eprintln!("could not read save file {:?}", path);
+                    state_type = GameStateType::HomePageState;
+                }
+            }
+        }
+
+        // Opening the save/load browser must not trigger the homepage "continue latest save"
+        // shortcut or the post-dialogue time advance below.
+        let opening_save_menu = matches!(state_type, GameStateType::SaveLoadMenu { .. });
+
         // Get updated player state
-        let was_in_homepage = self.current_state.as_any().downcast_ref::<HomePageState>().is_some();
+        let was_in_homepage = self.current_state.as_any().downcast_ref::<HomePageState>().is_some()
+            && !opening_save_menu;
         let mut cached_dialogue_state = None;
         if was_in_homepage {
+            let dev_mode = self.player.dev_mode;
+            println!("Transitioning from homepage to other state.");
             let save = read_player(None);
             self.player = save.player;
+            self.player.dev_mode = dev_mode;
+            self.time = self.player.time;
             cached_dialogue_state = save.cached_dialogue_state;
+            if cached_dialogue_state.is_some() {
+                println!("Cached dialogue state found during homepage transition.");
+                state_type = GameStateType::Dialogue;
+            } else {
+                println!("No cached dialogue state found during homepage transition.");
+            }
         }
+        println!("Transitioning to state:");
 
         self.movie_playing_state.current_movie = None;
         self.movie_playing_state.playing_movie = false;
@@ -669,7 +796,8 @@ impl MainState {
 
 
 
-        if self.current_state.as_any().downcast_ref::<dialogue::DialogueState>().is_some() {
+        if self.current_state.as_any().downcast_ref::<dialogue::DialogueState>().is_some() && !opening_save_menu {
+            self.time = self.player.time;
             self.time += 1;
             if self.time > 3 {
                 self.time = 0;
@@ -678,7 +806,9 @@ impl MainState {
         
 
         // location changes are handled in the world state or dialogue state
-        if self.player.building == "world" { state_type = GameStateType::TileMapState; }
+        if self.player.building == "world" && matches!(state_type, GameStateType::World) {
+            state_type = GameStateType::TileMapState;
+        }
 
 
        if self.player.character_stats.characters.iter()
@@ -693,7 +823,9 @@ impl MainState {
        self.player.phone_state = self.player.phone_state.clone();
 
 
-        self.player.time = self.time;
+        if !opening_save_menu {
+            self.player.time = self.time;
+        }
 
         let location = get_location(&self.player);
 
@@ -706,27 +838,10 @@ impl MainState {
         if matches!(state_type, GameStateType::World) {
 
 
-            println!("location characters: {:?}", location.characters);
-            let mut character_images = HashMap::new();
-            if let Some(characters) = &location.characters {
-                for character in characters {
-                    let character_path = if self.player.time < 3 || self.player.day_background_overrides.contains(&self.player.building.to_string()) { format!("/locations/{}/{}/{}.webp", 
-                        &self.player.building.to_lowercase(), 
-                        location.name.to_lowercase(), 
-                        character.name.to_lowercase()) } else {
-                            format!("/locations/{}/{}/{}_night.webp", 
-                        &self.player.building.to_lowercase(), 
-                        location.name.to_lowercase(), 
-                        character.name.to_lowercase()) 
-                        };
-    
+            let mut activated_characters = Vec::new();
+            activated_characters_check(&location, &mut activated_characters);
 
-    
-                    character_images.insert(character.name.clone(), Image::from_path(ctx, &character_path)?);
-                }
-            }
 
-            println!("character images: {:?}", character_images);
             let mut bg_path;
             let new_background = if matches!(state_type, GameStateType::Dialogue) {
                 bg_path = if self.player.time < 3 || self.player.day_background_overrides.contains(&self.player.building.to_string()) { format!("/locations/{}/{}/default.webp",
@@ -754,7 +869,7 @@ impl MainState {
     
             // Update the MainState images
             self.background = bg_path;
-            self.character_images = character_images;
+            self.activated_characters = activated_characters;
 
             new_background_width = new_background.as_ref().unwrap().width() as f32;
             new_background_height = new_background.as_ref().unwrap().height() as f32;
@@ -774,7 +889,14 @@ impl MainState {
         // Create new state
         self.current_state = match state_type {
             GameStateType::Dialogue => {
-                let dialogue_state = DialogueState::new(ctx, &mut self.player, cached_dialogue_state)?;
+                // Resume snapshots come from the homepage continue path, a loaded save file, or
+                // backing out of the save/load menu into the dialogue it was opened from.
+                let resume = cached_dialogue_state.or_else(|| self.dialogue_resume.take());
+                let dialogue_state = DialogueState::new(ctx, &mut self.player, resume)?;
+
+                for path in dialogue_state.asset_paths_ahead(12) {
+                    self.image_cache.request(&path);
+                }
 
                 if let Some(movie_scenes) = &dialogue_state.movie_scenes {
                     println!("Caching movie scenes: {:?}", movie_scenes.len());
@@ -784,16 +906,44 @@ impl MainState {
                             if !self.movie_playing_state.movies.contains_key(path) {
                                 let video_decoder = create_video_decoder();
                                 println!("Caching movie at path: {}", path);
-                                self.movie_playing_state.movies.insert(path.clone(), start_decoding_video_threaded(path, video_decoder, movie_playing.double_loop_movie));
+                                self.movie_playing_state.movies.insert(path.clone(), start_decoding_video_threaded(path, video_decoder, movie_playing.double_loop_movie, movie_playing.max_movie_seconds));
                             }
                         }
                     }
                 }
 
                 Box::new(dialogue_state)
-            },            GameStateType::World => Box::new(WorldState::new(ctx, &mut self.player, gateway_hover_images, (0.0, 0.0), new_background_width,new_background_height)?),
-            GameStateType::HomePageState => Box::new(HomePageState::new(ctx, self.player.dev_mode)?),
-            GameStateType::TileMapState => Box::new(TileMapState::new(ctx, &self.player)?),
+            },
+            GameStateType::World => Box::new(WorldState::new(ctx, &mut self.player, gateway_hover_images, (0.0, 0.0), new_background_width,new_background_height)?),
+            GameStateType::HomePageState => {
+                // A stale dialogue snapshot must not leak into a later Dialogue transition.
+                self.dialogue_resume = None;
+                Box::new(HomePageState::new(ctx)?)
+            },
+            GameStateType::SaveLoadMenu { save_mode } => {
+                let return_to_dialogue = self.dialogue_resume.is_some();
+                Box::new(save_menu::SaveMenuState::new(
+                    ctx,
+                    save_mode,
+                    self.dialogue_resume.clone(),
+                    self.captured_thumbnail.take(),
+                    return_to_dialogue,
+                )?)
+            },
+            GameStateType::LoadSave(_) => unreachable!("LoadSave is resolved at the top of transition_state"),
+            GameStateType::TileMapState => {
+                tilemapstate::prefetch_tile_images(&mut self.image_cache);
+                Box::new(TileMapState::new(ctx, &self.player)?)
+            },
+            GameStateType::Custom(name) => {
+                let factory = self.custom_state_factories.get(&name).copied().ok_or_else(|| {
+                    ggez::GameError::CustomError(format!(
+                        "custom game state '{}' is not registered",
+                        name
+                    ))
+                })?;
+                factory(ctx, &mut self.player)?
+            },
         };
 
         
@@ -825,7 +975,9 @@ impl MainState {
             ));
 
 
-        let background_image = check_image_cache(&mut self.image_cache, ctx, &self.background);
+        // Clone the (Arc-like) handle so the cache can be re-borrowed for the render-target pool.
+        let background_image = check_image_cache(&mut self.image_cache, ctx, &self.background)
+            .map(|image| image.clone());
 
         let background_width = background_image.as_ref().unwrap().width() as f32;
         let background_height = background_image.as_ref().unwrap().height() as f32;
@@ -849,6 +1001,7 @@ impl MainState {
                 &self.shaders.blur_shader,
                 &self.shaders.shader_params,
                 &self.shaders.shader_params_second_pass,
+                &mut self.image_cache,
                 background_image.as_ref().unwrap(),
                 viewport_width / background_width,
                 viewport_height / background_height,
@@ -891,7 +1044,7 @@ impl MainState {
             // )?;
             // canvas.draw(&blur_rect, DrawParam::default());
         } else {
-            canvas.draw(*background_image.as_ref().unwrap(), DrawParam::default()
+            canvas.draw(background_image.as_ref().unwrap(), DrawParam::default()
                 .scale([viewport_width / background_width, viewport_height / background_height])
                 .dest([offset_x + self.offsets.0 * scale_x, offset_y + self.offsets.1 * scale_y])
                 .color(if self.in_dialogue {
@@ -902,49 +1055,36 @@ impl MainState {
         }
 
 
-    if let Some(world_state) = self.current_state.as_any().downcast_ref::<WorldState>() {
-        if world_state.is_hovering.is_some() {
-            if let Some(character_name) = world_state.is_hovering.as_ref() {
-                if let Some(character_image) = self.character_images.get(character_name) {
-                    // Glow effect parameters
-                    let glow_layers = 6;
-                    let glow_spread: f32 = 1.015;
-                    let base_opacity: f32 = 0.15;
-                    let glow_color = [1.0, 0.95, 0.8, 1.0]; // Warm glow color
+    //if let Some(world_state) = self.current_state.as_any().downcast_ref::<WorldState>() {
+        // if world_state.is_hovering.is_some() {
+        //     if let Some(character_name) = world_state.is_hovering.as_ref() {
+        //         if let Some(character_image) = self.character_images.get(character_name) {
+        //             // Glow effect parameters
+        //             let glow_layers = 6;
+        //             let glow_spread: f32 = 1.015;
+        //             let base_opacity: f32 = 0.15;
+        //             let glow_color = [1.0, 0.95, 0.8, 1.0]; // Warm glow color
                     
-                    // Draw outer glow layers
-                    for i in (0..glow_layers).rev() {
-                        let scale_factor = glow_spread.powf(i as f32);
-                        let layer_opacity = base_opacity / ((i as f32 * 0.7) + 1.0);
+        //             // Draw outer glow layers
+        //             for i in (0..glow_layers).rev() {
+        //                 let scale_factor = glow_spread.powf(i as f32);
+        //                 let layer_opacity = base_opacity / ((i as f32 * 0.7) + 1.0);
                         
-                        canvas.draw(character_image, DrawParam::default()
-                            .scale([scale_x * scale_factor, scale_y * scale_factor])
-                            .offset([
-                                (scale_factor - 1.0) / 2.0,
-                                (scale_factor - 1.0) / 2.0
-                            ])
-                            .dest([offset_x, offset_y])
-                            .color([glow_color[0], glow_color[1], glow_color[2], layer_opacity]));
-                    }
-                }
-            }
-        }
+        //                 canvas.draw(character_image, DrawParam::default()
+        //                     .scale([scale_x * scale_factor, scale_y * scale_factor])
+        //                     .offset([
+        //                         (scale_factor - 1.0) / 2.0,
+        //                         (scale_factor - 1.0) / 2.0
+        //                     ])
+        //                     .dest([offset_x, offset_y])
+        //                     .color([glow_color[0], glow_color[1], glow_color[2], layer_opacity]));
+        //             }
+        //         }
+        //     }
+        // }
     
-        // Draw all character images
-        for (character_name, character_image) in &self.character_images {
-            let is_hovered = world_state.is_hovering.is_some() && &character_name == &world_state.is_hovering.as_ref().unwrap();
-            canvas.draw(character_image, DrawParam::default()
-                .scale([scale_x, scale_y])
-                .dest([offset_x, offset_y])
-                .color([
-                    if is_hovered { 1.2 } else { 1.0 }, // Increase red
-                    if is_hovered { 1.2 } else { 1.0 }, // Increase green
-                    if is_hovered { 1.2 } else { 1.0 }, // Increase blue
-                    1.0
-                ]));
-            
-        }
-    }
+        // Draw all character images (moved to WorldState::draw)
+    //}
 
         Ok(())
     }
@@ -976,70 +1116,37 @@ impl MainState {
 
     let rect_height = dollar_image.as_ref().unwrap().height() as f32 * scale_y * 1.2;
     
-    let dollar_rect = graphics::Mesh::new_rounded_rectangle(
+    let dollar_rect = graphics::Rect::new(
+        rect_x,
+        dollar_image_y - dollar_image_height * scale_y * 0.1, // Position just below the image
+        rect_width,
+        rect_height,
+    );
+    draw_panel(
         ctx,
-        graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
-        graphics::Rect::new(
-            rect_x,
-            dollar_image_y - dollar_image_height * scale_y * 0.1, // Position just below the image
-            rect_width,
-            rect_height,
+        canvas,
+        dollar_rect,
+        15.0,
+        &PanelStyle::glossy(
+            graphics::Color::new(0.82, 0.84, 0.81, 0.85),
+            graphics::Color::new(0.47, 0.61, 0.58, 1.0),
         ),
-        15.0, // rounded corner radius
-        graphics::Color::new(0.82, 0.84, 0.81, 0.8),
     )?;
-    canvas.draw(&dollar_rect, DrawParam::default());
 
 
-
-
-    let dollar_rect_stroke = graphics::Mesh::new_rounded_rectangle(
+    let elixer_rect = graphics::Rect::new(
+        rect_x,
+        dollar_image_y - dollar_image_height * scale_y * 0.1 + rect_height * 1.1, // Position just below the image
+        rect_width,
+        rect_height,
+    );
+    draw_panel(
         ctx,
-        graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(4.0)),
-        graphics::Rect::new(
-            rect_x,
-            dollar_image_y - dollar_image_height * scale_y * 0.1,
-            rect_width,
-            rect_height,
-        ),
-        15.0, // rounded corner radius
-        graphics::Color::new(0.47, 0.61, 0.58, 1.0), // Darker green for border
+        canvas,
+        elixer_rect,
+        15.0,
+        &PanelStyle::glossy(ELIXER_COLOUR, ELIXER_SECONDARY_COLOUR),
     )?;
-    canvas.draw(&dollar_rect_stroke, DrawParam::default());
-
-
-    let elixer_rect = graphics::Mesh::new_rounded_rectangle(
-        ctx,
-        graphics::DrawMode::Fill(graphics::FillOptions::DEFAULT),
-        graphics::Rect::new(
-            rect_x,
-            dollar_image_y - dollar_image_height * scale_y * 0.1 + rect_height * 1.1, // Position just below the image
-            rect_width,
-            rect_height,
-        ),
-        15.0, // rounded corner radius
-        // graphics::Color::new(0.83, 0.16, 0.8, 0.8),
-        ELIXER_COLOUR,
-
-    )?;
-    canvas.draw(&elixer_rect, DrawParam::default());
-
-
-    let elixer_rect_stroke = graphics::Mesh::new_rounded_rectangle(
-        ctx,
-        graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(4.0)),
-        graphics::Rect::new(
-            rect_x,
-            dollar_image_y - dollar_image_height * scale_y * 0.1 + rect_height * 1.1,
-            rect_width,
-            rect_height,
-        ),
-        15.0, // rounded corner radius
-        // graphics::Color::new(0.23, 0.09, 0.37, 1.0),
-        ELIXER_SECONDARY_COLOUR,
-
-    )?;
-    canvas.draw(&elixer_rect_stroke, DrawParam::default());
 
 
 
@@ -1448,10 +1555,7 @@ impl MainState {
                                 }
                                 Seg::Emoji(hex) => {
                                     let key = format!("/fonts/twemoji/assets/72x72/{}.png", hex);
-                                    if !self.image_cache.contains_key(&key) {
-                                        if let Ok(img) = Image::from_path(ctx, &key) { self.image_cache.insert(key.clone(), img); }
-                                    }
-                                    if let Some(img) = self.image_cache.get(&key) {
+                                    if let Some(img) = self.image_cache.try_get_or_load(ctx, &key) {
                                         let scale = emoji_target_px / img.height() as f32;
                                         let w_scaled = img.width() as f32 * scale;
                                         let h_scaled = img.height() as f32 * scale;
@@ -1574,7 +1678,7 @@ impl MainState {
                                     }
                                     _ => {
                                         if let Some(key) = &item.emoji_key {
-                                            if let Some(img) = self.image_cache.get(key) {
+                                            if let Some(img) = self.image_cache.peek(key) {
                                                 canvas.draw(
                                                     img,
                                                     DrawParam::default()
@@ -1977,7 +2081,7 @@ impl MainState {
                         phone_x + scaled_offset_x, 
                         y_offset + scaled_offset_y, 
                         hover, 
-                        20.0 * icon_scale)?;
+                        20.0 * icon_scale, graphics::Color::new(1.0, 1.0, 1.0, 1.0), graphics::Color::new(1.2, 1.2, 1.2, 1.0));
                     
                         
 
@@ -2049,6 +2153,215 @@ impl MainState {
         Ok(())
     }
 
+
+    // Preferences panel: volume slider, skip behavior toggles, fullscreen. Rects for hit-testing
+    // are rebuilt every draw into settings_menu_items.
+    fn draw_settings_menu(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
+        let window_size = ctx.gfx.window().inner_size();
+        let (viewport_width, viewport_height, offset_x, offset_y) =
+            self.current_state.get_scaled_dimensions(window_size.width as f32, window_size.height as f32);
+
+        let panel_w = viewport_width * 0.34;
+        let row_h = viewport_height * 0.055;
+        let pad = row_h * 0.5;
+        let rows = 5.0; // title + volume + 3 toggles (close is in the title row)
+        let panel_h = pad * 2.0 + row_h * (rows + 0.5);
+        let panel_x = offset_x + (viewport_width - panel_w) * 0.5;
+        let panel_y = offset_y + (viewport_height - panel_h) * 0.5;
+
+        // Dim the scene behind the panel.
+        let dim = graphics::Mesh::new_rectangle(
+            ctx,
+            graphics::DrawMode::fill(),
+            graphics::Rect::new(offset_x, offset_y, viewport_width, viewport_height),
+            Color::new(0.0, 0.0, 0.0, 0.45),
+        )?;
+        canvas.draw(&dim, DrawParam::default());
+
+        let panel = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::fill(),
+            graphics::Rect::new(panel_x, panel_y, panel_w, panel_h),
+            row_h * 0.35,
+            Color::new(0.10, 0.07, 0.13, 0.92),
+        )?;
+        canvas.draw(&panel, DrawParam::default());
+        let panel_stroke = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(3.0)),
+            graphics::Rect::new(panel_x, panel_y, panel_w, panel_h),
+            row_h * 0.35,
+            Color::new(1.0, 1.0, 1.0, 0.9),
+        )?;
+        canvas.draw(&panel_stroke, DrawParam::default());
+
+        self.settings_menu_items.clear();
+        let s = settings::settings();
+        let text_size = row_h * 0.52;
+        let mut y = panel_y + pad;
+
+        // Title row + close button.
+        draw_text_with_stroke(
+            canvas, "Settings", "HostGroteskBoldRegular", text_size * 1.25, 1.0,
+            panel_x + pad, y,
+            Color::new(1.0, 1.0, 1.0, 1.0), Color::new(0.0, 0.0, 0.0, 1.0),
+        )?;
+        let close_size = row_h * 0.7;
+        let close_rect = graphics::Rect::new(panel_x + panel_w - pad - close_size, y, close_size, close_size);
+        draw_text_with_stroke(
+            canvas, "X", "HostGroteskBoldRegular", text_size * 1.25, 1.0,
+            close_rect.x + close_size * 0.22, close_rect.y,
+            Color::new(1.0, 1.0, 1.0, 1.0), Color::new(0.0, 0.0, 0.0, 1.0),
+        )?;
+        self.settings_menu_items.push((close_rect, SettingsMenuItem::Close));
+        interaction::register("settings:close", close_rect);
+        y += row_h * 1.3;
+
+        // Volume slider row.
+        draw_text_with_stroke(
+            canvas, "Music volume", "HostGroteskBoldRegular", text_size, 1.0,
+            panel_x + pad, y,
+            Color::new(1.0, 1.0, 1.0, 1.0), Color::new(0.0, 0.0, 0.0, 1.0),
+        )?;
+        let track_x = panel_x + panel_w * 0.45;
+        let track_w = panel_w - (track_x - panel_x) - pad;
+        let slider_h = row_h * 0.55;
+        let slider_rect = graphics::Rect::new(track_x, y + (row_h - slider_h) * 0.4, track_w, slider_h);
+        self.volume_slider.set_rect(slider_rect);
+        self.volume_slider.draw(ctx, canvas)?;
+        // Dev-api clicking the center sets 50% volume (click-to-set semantics).
+        interaction::register("settings:volume", slider_rect);
+        y += row_h * 1.15;
+
+        // Toggle rows.
+        let toggles = [
+            ("Skip stops at choices", s.skip_stops_at_choices, SettingsMenuItem::ToggleSkipStopsAtChoices, "settings:skip_choices"),
+            ("Skip stops at movies", s.skip_stops_at_movies, SettingsMenuItem::ToggleSkipStopsAtMovies, "settings:skip_movies"),
+            ("Fullscreen", s.fullscreen, SettingsMenuItem::ToggleFullscreen, "settings:fullscreen"),
+        ];
+        for (label, on, item, owner_id) in toggles {
+            draw_text_with_stroke(
+                canvas, label, "HostGroteskBoldRegular", text_size, 1.0,
+                panel_x + pad, y,
+                Color::new(1.0, 1.0, 1.0, 1.0), Color::new(0.0, 0.0, 0.0, 1.0),
+            )?;
+            let box_size = row_h * 0.6;
+            let box_rect = graphics::Rect::new(panel_x + panel_w - pad - box_size, y + row_h * 0.08, box_size, box_size);
+            let box_mesh = graphics::Mesh::new_rounded_rectangle(
+                ctx,
+                if on { graphics::DrawMode::fill() } else { graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(2.5)) },
+                box_rect,
+                box_size * 0.25,
+                if on { Color::new(0.9, 0.75, 0.35, 1.0) } else { Color::new(1.0, 1.0, 1.0, 0.7) },
+            )?;
+            canvas.draw(&box_mesh, DrawParam::default());
+            // Whole row is clickable.
+            let row_rect = graphics::Rect::new(panel_x + pad, y, panel_w - 2.0 * pad, row_h);
+            self.settings_menu_items.push((row_rect, item));
+            interaction::register(owner_id, row_rect);
+            y += row_h * 1.15;
+        }
+
+        Ok(())
+    }
+
+    fn handle_settings_menu_click(&mut self, ctx: &mut Context, x: f32, y: f32) {
+        // Slider first: a hit snaps the value to the click point and starts a drag
+        // (mouse_motion/mouse_up continue it; the value persists on release).
+        if self.volume_slider.mouse_down(x, y) {
+            self.background_music.background_music.set_volume(self.volume_slider.value());
+            return;
+        }
+
+        let mut clicked: Option<(graphics::Rect, SettingsMenuItem)> = None;
+        for (rect, item) in &self.settings_menu_items {
+            if rect.contains([x, y]) {
+                clicked = Some((*rect, item.clone()));
+                break;
+            }
+        }
+        match clicked {
+            Some((_, SettingsMenuItem::ToggleSkipStopsAtChoices)) => {
+                settings::update_settings(|s| s.skip_stops_at_choices = !s.skip_stops_at_choices);
+            }
+            Some((_, SettingsMenuItem::ToggleSkipStopsAtMovies)) => {
+                settings::update_settings(|s| s.skip_stops_at_movies = !s.skip_stops_at_movies);
+            }
+            Some((_, SettingsMenuItem::ToggleFullscreen)) => {
+                let fullscreen = !settings::settings().fullscreen;
+                settings::update_settings(|s| s.fullscreen = fullscreen);
+                let mode = if fullscreen { ggez::conf::FullscreenType::Desktop } else { ggez::conf::FullscreenType::Windowed };
+                let _ = ctx.gfx.set_fullscreen(mode);
+            }
+            Some((_, SettingsMenuItem::Close)) => {
+                self.settings_menu_open = false;
+                // Without a cooldown, a click that lands on the settings icon closes the panel
+                // here and instantly reopens it via the polled click check in mouse_motion.
+                self.time_click_cooldown = 0.5;
+            }
+            None => {
+                // Click outside the panel closes it.
+                self.settings_menu_open = false;
+                self.time_click_cooldown = 0.5;
+            }
+        }
+    }
+
+    // Dev overlay: a hint line normally, the full state-specific shortcut list while CTRL is held.
+    fn draw_dev_overlay(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
+        let ctrl_held = ctx.keyboard.is_key_pressed(KeyCode::LControl) || ctx.keyboard.is_key_pressed(KeyCode::RControl);
+
+        let mut lines: Vec<&str> = Vec::new();
+        if !ctrl_held {
+            lines.push("DEV  |  hold CTRL for dev shortcuts");
+        } else {
+            lines.push("DEV SHORTCUTS");
+            if self.current_state.as_any().is::<TileMapState>() {
+                lines.push("Shift+W/S: scale hovered tile type");
+                lines.push("Shift+arrows: nudge hovered tile type");
+                lines.push("Ctrl+S: save tile settings");
+                lines.push("Ctrl+M: export map to JSON");
+                lines.push("Ctrl+L: reload map from JSON");
+            } else if self.current_state.as_any().is::<DialogueState>() {
+                lines.push("W/S: scale character image");
+                lines.push("arrows: move character image");
+                lines.push("script hot reload: save the .txt (auto)");
+            } else if self.current_state.as_any().is::<WorldState>() {
+                lines.push("arrows/WASD: move selected character or gateway");
+                lines.push("Ctrl+S: save positions");
+                lines.push("Esc: deselect");
+            }
+            lines.push("Ctrl+click settings icon: preferences");
+        }
+
+        let window_size = ctx.gfx.window().inner_size();
+        let (_vw, viewport_height, offset_x, offset_y) =
+            self.current_state.get_scaled_dimensions(window_size.width as f32, window_size.height as f32);
+        let text_size = (viewport_height * 0.022).max(14.0);
+        let line_gap = text_size * 1.25;
+        let x = offset_x + text_size * 0.8;
+        let mut y = offset_y + viewport_height - line_gap * (lines.len() as f32) - text_size;
+
+        let bg = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::fill(),
+            graphics::Rect::new(x - text_size * 0.4, y - text_size * 0.4,
+                text_size * 22.0, line_gap * lines.len() as f32 + text_size * 0.6),
+            6.0,
+            Color::new(0.0, 0.0, 0.0, 0.55),
+        )?;
+        canvas.draw(&bg, DrawParam::default());
+
+        for line in lines {
+            draw_text_with_stroke(
+                canvas, line, "HostGroteskBoldRegular", text_size, 0.8,
+                x, y,
+                Color::new(0.6, 1.0, 0.6, 1.0), Color::new(0.0, 0.0, 0.0, 1.0),
+            )?;
+            y += line_gap;
+        }
+        Ok(())
+    }
 
     fn draw_ui(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
         let window_size = ctx.gfx.window().inner_size();
@@ -2161,7 +2474,7 @@ impl MainState {
         let phone_image = check_image_cache(&mut self.image_cache, ctx, "/phone_ui/phone.png");
 
 
-        draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, *phone_image.as_ref().unwrap(), phone_scale, phone_scale, phone_x, phone_offset_y, hovered, 5.0)?;
+        draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, *phone_image.as_ref().unwrap(), phone_scale, phone_scale, phone_x, phone_offset_y, hovered, 5.0, graphics::Color::new(1.0, 1.0, 1.0, 1.0), graphics::Color::new(1.2, 1.2, 1.2, 1.0));
 
 
         if self.phone_state_config.in_app.is_none() && self.phone_message_notifications_alerts.is_empty() {
@@ -2184,7 +2497,7 @@ impl MainState {
                 let app_hovered = self.phone_state_config.phone_button_hover.is_some() && self.phone_state_config.phone_button_hover.as_ref().unwrap() == &i;
 
 
-                draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, app_image.as_ref().unwrap(), app_scale, app_scale, app_x, app_y, app_hovered, 10.0)?;
+                draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, app_image.as_ref().unwrap(), app_scale, app_scale, app_x, app_y, app_hovered, 10.0, graphics::Color::new(1.0, 1.0, 1.0, 1.0), graphics::Color::new(1.2, 1.2, 1.2, 1.0));
 
 
 
@@ -2230,19 +2543,19 @@ impl MainState {
                 PhysicalButtons::Home => {
                     // draw home button hover
                     let home_button_image = check_image_cache(&mut self.image_cache, ctx, "/phone_ui/physical_phone_buttons/home.png");
-                    draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, home_button_image.as_ref().unwrap(), phone_scale, phone_scale, home_x, home_y, true, 3.0)?;
+                    draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, home_button_image.as_ref().unwrap(), phone_scale, phone_scale, home_x, home_y, true, 3.0, graphics::Color::new(1.0, 1.0, 1.0, 1.0), graphics::Color::new(1.2, 1.2, 1.2, 1.0));
 
                 },
                 PhysicalButtons::Forward => {
                     // draw forward button hover
                     let forward_button_image = check_image_cache(&mut self.image_cache, ctx, "/phone_ui/physical_phone_buttons/forward.png");
-                    draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, forward_button_image.as_ref().unwrap(), phone_scale, phone_scale, forward_x, arrows_y, true, 5.0)?;
+                    draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, forward_button_image.as_ref().unwrap(), phone_scale, phone_scale, forward_x, arrows_y, true, 5.0, graphics::Color::new(1.0, 1.0, 1.0, 1.0), graphics::Color::new(1.2, 1.2, 1.2, 1.0));
 
                 },
                 PhysicalButtons::Back => {
                     // draw back button hover
                     let back_button_image = check_image_cache(&mut self.image_cache, ctx, "/phone_ui/physical_phone_buttons/back.png");
-                    draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, back_button_image.as_ref().unwrap(), phone_scale, phone_scale, back_x, arrows_y, true, 5.0)?;
+                    draw_image_with_optional_hover(canvas, &self.shaders.glow_shader, back_button_image.as_ref().unwrap(), phone_scale, phone_scale, back_x, arrows_y, true, 5.0, graphics::Color::new(1.0, 1.0, 1.0, 1.0), graphics::Color::new(1.2, 1.2, 1.2, 1.0));
 
                 },
             }
@@ -2280,6 +2593,14 @@ impl MainState {
                 .dest([offset_x + viewport_width - (TOP_RIGHT_UI.len() - i)  as f32 * viewport_width * 0.05, offset_y + 0.005 * viewport_height])
                 .color( if self.top_right_ui_hover.is_some() && self.top_right_ui_hover.unwrap() == i { [1.3, 1.3, 1.3, 1.0 ]  } else { [1.0, 1.0, 1.0, 1.0 ] }));
             }
+
+            // Hit region (same bounds the old hover check used); the drawn image above is just
+            // this owner's visual.
+            let slot_x = offset_x + viewport_width - (TOP_RIGHT_UI.len() - i) as f32 * viewport_width * 0.05;
+            interaction::register(
+                format!("ui:{}", ui_top_right),
+                graphics::Rect::new(slot_x, 0.0, viewport_width * 0.05, offset_y + 0.09 * viewport_height),
+            );
         }
 
 
@@ -2775,11 +3096,27 @@ impl MainState {
     fn draw_movie(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas) -> GameResult {
 
         if let Some(current_movie) = &self.movie_playing_state.current_movie {
+
+            
+
             let movie_path = current_movie.movie_paths.get(current_movie.movie_index as usize).unwrap();
 
-            if let Some(movie) = self.movie_playing_state.movies.get(movie_path) {
-                
-                let real_index = movie.current_frame_index; //if movie.is_currently_reversing { &movie.total_frames - &movie.current_frame_index } else { movie.current_frame_index };
+            if let Some(movie) = self.movie_playing_state.movies.get_mut(movie_path) {
+            
+                if self.movie_playing_state.update_movie_after_reverse_flag && !movie.is_currently_reversing {
+                    movie.double_loop = false;
+                    self.movie_playing_state.update_movie_after_reverse_flag = false;
+
+                    if let Some(max) = current_movie.max_movie_seconds{
+                        movie.total_frames = (max * movie.actual_fps) as usize;
+                        println!("🎬 Max: {}, Movie total frames set to: {}", max, movie.total_frames);
+                    } else {
+                        movie.total_frames = movie.total_duration_in_frames;
+                    }
+
+                }
+
+                let real_index = movie.current_frame_index;
                 if let Some(frame) = movie.frames.get(&real_index) {
 
                     // let (win_width, win_height) = ctx.gfx.drawable_size();
@@ -2906,6 +3243,8 @@ impl MainState {
             // handle small phone click
             if button == MouseButton::Left && self.phone_state_config.small_phone_hover {
                 self.phone_state_config.in_phone = true;
+                self.phone_message_notifications_alerts.clear();
+                self.phone_message_notifications_first_draw.clear();
 
                 return Ok(());
             }
@@ -3125,11 +3464,82 @@ impl MainState {
 
 impl EventHandler for MainState {
     fn update(&mut self, ctx: &mut Context) -> GameResult {
-        // Skip all other processing if movie is playing
+        // These must run every frame — including while a movie is playing, which early-returns
+        // below: the image worker drain/eviction, and dev-api clicks (the homepage plays looping
+        // videos, so the API would otherwise be dead exactly where it's most useful).
+        self.image_cache.update(ctx);
 
+        for id in interaction::take_dev_clicks() {
+            if let Some((cx, cy)) = interaction::click_target(&id) {
+                println!("dev api: clicking '{}' at ({:.0}, {:.0})", id, cx, cy);
+                self.mouse_button_down_event(ctx, event::MouseButton::Left, cx, cy)?;
+                self.mouse_button_up_event(ctx, event::MouseButton::Left, cx, cy)?;
+                self.dirty = true;
+            } else {
+                println!("dev api: unknown button id '{}'", id);
+            }
+        }
+        for text in interaction::take_dev_text() {
+            println!("dev api: typing '{}'", text);
+            for character in text.chars() {
+                self.text_input_event(ctx, character)?;
+            }
+            self.dirty = true;
+        }
+        for key in interaction::take_dev_keys() {
+            let keycode = match key.as_str() {
+                "enter" | "return" => Some(KeyCode::Return),
+                "escape" | "esc" => Some(KeyCode::Escape),
+                "space" => Some(KeyCode::Space),
+                "backspace" => Some(KeyCode::Back),
+                "f5" => Some(KeyCode::F5),
+                "f9" => Some(KeyCode::F9),
+                other => {
+                    println!("dev api: unknown key '{}'", other);
+                    None
+                }
+            };
+            if let Some(keycode) = keycode {
+                println!("dev api: pressing '{}'", key);
+                let input = KeyInput {
+                    scancode: 0,
+                    keycode: Some(keycode),
+                    mods: ggez::input::keyboard::KeyMods::empty(),
+                };
+                self.key_down_event(ctx, input, false)?;
+                self.key_up_event(ctx, input)?;
+                self.dirty = true;
+            }
+        }
 
         if self.player.dev_mode { println!("🕹️ Updating dev mode"); }
-        
+
+        // Save/load requests raised by the dialogue screen's buttons. Saves go through the
+        // capture pipeline so the save file carries a screenshot of the moment.
+        if let Some(dialogue_state) = self.current_state.as_any_mut().downcast_mut::<DialogueState>() {
+            if let Some(request) = dialogue_state.take_menu_request() {
+                match request {
+                    dialogue::DialogueMenuRequest::QuickSave(saved) => {
+                        self.pending_capture = Some(CaptureRequest::QuickSave { dialogue: Some(saved) });
+                    }
+                    dialogue::DialogueMenuRequest::OpenSaveMenu(saved) => {
+                        self.pending_capture = Some(CaptureRequest::OpenSaveMenu { dialogue: saved });
+                    }
+                    dialogue::DialogueMenuRequest::OpenLoadMenu(saved) => {
+                        // Remember where to come back to when the player backs out of the menu.
+                        self.dialogue_resume = Some(saved);
+                        self.transition_state(ctx, GameStateType::SaveLoadMenu { save_mode: false })?;
+                    }
+                }
+                self.dirty = true;
+            }
+        }
+        // A pending capture needs a rendered frame to grab, and a pending readback needs one
+        // more frame to collect the pixels.
+        if self.pending_capture.is_some() || self.pending_readback.is_some() {
+            self.dirty = true;
+        }
+
         if self.current_state.as_any().is::<WorldState>() || self.current_state.as_any().is::<TileMapState>() {
             let _ = self.update_phone(ctx);
 
@@ -3147,6 +3557,8 @@ impl EventHandler for MainState {
         if let Some(next_state) = self.current_state.next_state() {
             self.transition_state(ctx, next_state)?;
         }
+
+        
 
 
         // Check for UI change requests
@@ -3167,7 +3579,7 @@ impl EventHandler for MainState {
                     self.background_music.background_music = audio::Source::new(ctx, self.background_music.music_types.get(new_music).unwrap().clone()).unwrap();
                     self.background_music.background_music.play(ctx);
                     self.background_music.active_music_type = new_music.clone();
-                    self.background_music.background_music.set_volume(self.game_settings.volume);
+                    self.background_music.background_music.set_volume(settings::settings().volume);
 
                 }
             }
@@ -3249,15 +3661,38 @@ impl EventHandler for MainState {
                         if let Some(first_path) = current.movie_paths.get(0) {
                             if let Some(video) = self.movie_playing_state.movies.get_mut(first_path) {
                                 println!("🎬 Starting movie playback for: {} with double_loop_movie: {}", first_path, current.double_loop_movie);
-                                video.double_loop = current.double_loop_movie;
+
+
+                                if  playing_same_movie && video.is_currently_reversing {
+                                    // if the playing video loops and is reversing but the current movie does not loop, stop looping after reverse ends
+                                    self.movie_playing_state.update_movie_after_reverse_flag = true;
+
+                                } else {
+                                    video.double_loop = current.double_loop_movie;
+                                    if let Some(max) = current.max_movie_seconds{
+                                        video.total_frames = (max * video.actual_fps) as usize;
+                                        println!("🎬 Max: {}, Movie total frames set to: {}", max, video.total_frames);
+                                    } else {
+                                        video.total_frames = video.total_duration_in_frames;
+                                    }
+                                }
                                 
 
+
                                 if !playing_same_movie { 
+                                    if let Some(max) = current.max_movie_seconds{
+                                        video.total_frames = (max * video.actual_fps) as usize;
+                                        println!("🎬 Max: {}, Movie total frames set to: {}", max, video.total_frames);
+                                    } else {
+                                        video.total_frames = video.total_duration_in_frames;
+                                    }
+                                    video.double_loop = current.double_loop_movie;
+
                                     video.is_currently_reversing = false;
                                     start_movie(video) 
-                                };
-
+                                }
                             }
+                        
                         }
                     }
 
@@ -3274,6 +3709,14 @@ impl EventHandler for MainState {
                         }
                     }
                     self.movie_playing_state.current_movie = None;
+                }
+            }
+
+            if let Some(pos) = ui_change.new_character_position {
+                if self.current_state.as_any().is::<WorldState>() {
+                    self.activated_characters.iter_mut().for_each(|character| {
+                        character.position = pos.clone();
+                    });
                 }
             }
 
@@ -3482,9 +3925,6 @@ impl EventHandler for MainState {
             self.phone_state_config.in_phone = true;
         }
 
-        if self.image_caching_queue.len() > 0 {
-            process_image_caching_queue(&mut self.image_caching_queue, &mut self.image_cache, ctx)?;
-        }
 
         // simulate new location to cache images for new location
         if self.simulating_new_location {
@@ -3496,7 +3936,7 @@ impl EventHandler for MainState {
                     simul_player.building = pre_location.exit_building.clone().unwrap();
                 }
                 let location = get_location(&simul_player);
-                queue_gateway_hover_images(&mut self.image_caching_queue, &simul_player.building, &location, if simul_player.day_background_overrides.contains(&simul_player.building.to_string()) { &0 } else { &simul_player.time })?;
+                queue_gateway_hover_images(&mut self.image_cache, &simul_player.building, &location, if simul_player.day_background_overrides.contains(&simul_player.building.to_string()) { &0 } else { &simul_player.time })?;
             }
 
             if pre_location.gateways.is_some() {
@@ -3504,7 +3944,7 @@ impl EventHandler for MainState {
                     simul_player.location = gateway.leading_to_location.clone();
                     simul_player.building = gateway.exit_building.clone();
                     let location = get_location(&simul_player);
-                    queue_gateway_hover_images(&mut self.image_caching_queue, &simul_player.building, &location, if simul_player.day_background_overrides.contains(&simul_player.building.to_string()) { &0 } else { &simul_player.time })?;
+                    queue_gateway_hover_images(&mut self.image_cache, &simul_player.building, &location, if simul_player.day_background_overrides.contains(&simul_player.building.to_string()) { &0 } else { &simul_player.time })?;
                 }
             }
             self.simulating_new_location = false;
@@ -3517,9 +3957,11 @@ impl EventHandler for MainState {
         }
 
         if self.phone_state_config.in_app.is_some() && self.phone_state_config.in_app == Some(PhoneApp::Save) {
-            save_player(&self.player, None);
+            // Route through the capture pipeline so the autosave gets a thumbnail too.
+            self.pending_capture = Some(CaptureRequest::AutoSave { dialogue: None });
             self.saving_player_alpha = 1.0;
             self.phone_state_config.in_app = None;
+            self.dirty = true;
         }
 
 
@@ -3528,12 +3970,79 @@ impl EventHandler for MainState {
 
     fn draw(&mut self, ctx: &mut Context) -> GameResult {
 
-        
+
+        // Complete last frame's capture: its GPU commands were submitted when that frame
+        // ended, so the pixels are readable now.
+        if let Some((target, request)) = self.pending_readback.take() {
+            let thumbnail = match target.to_pixels(ctx) {
+                Ok(pixels) => make_thumbnail_png(pixels, target.width(), target.height(), target.format()),
+                Err(err) => {
+                    println!("thumbnail capture failed: {}", err);
+                    None
+                }
+            };
+            match request {
+                CaptureRequest::QuickSave { dialogue } => {
+                    player::save_game(&self.player, dialogue, player::QUICKSAVE_STEM, "Quick Save", thumbnail);
+                    self.saving_player_alpha = 1.0;
+                    self.dirty = true;
+                }
+                CaptureRequest::AutoSave { dialogue } => {
+                    let stem = self.player.save.to_string();
+                    player::save_game(&self.player, dialogue, &stem, "Autosave", thumbnail);
+                    self.dirty = true;
+                }
+                CaptureRequest::OpenSaveMenu { dialogue } => {
+                    self.captured_thumbnail = thumbnail;
+                    self.dialogue_resume = Some(dialogue);
+                    self.transition_state(ctx, GameStateType::SaveLoadMenu { save_mode: true })?;
+                }
+            }
+        }
+
         if self.dirty || self.player.dev_mode {
          //   println!("Redrawing screen...");
-            let mut canvas = graphics::Canvas::from_frame(ctx, None);
-            
+
+            // When a save wants a screenshot, render this frame into an offscreen target
+            // instead, blit it to the real frame, and hand the pixels to the save.
+            let capture_target = if self.pending_capture.is_some() {
+                // A dedicated texture, NOT image_cache.acquire_render_target: that pool is
+                // recycled by the glass/scene effects inside this same frame, which would
+                // clobber the capture.
+                let window_size = ctx.gfx.window().inner_size();
+                Some(graphics::Image::new_canvas_image(
+                    ctx,
+                    ctx.gfx.surface_format(),
+                    window_size.width.max(1),
+                    window_size.height.max(1),
+                    1,
+                ))
+            } else {
+                None
+            };
+
+            let mut canvas = match &capture_target {
+                Some(target) => graphics::Canvas::from_image(ctx, target.clone(), Color::BLACK),
+                None => graphics::Canvas::from_frame(ctx, None),
+            };
+
             self.dirty = false;
+            self.image_cache.mark_frame_drawn();
+            interaction::start_frame_registration();
+            let state_name = if self.current_state.as_any().is::<HomePageState>() { "homepage".to_string() }
+                else if self.current_state.as_any().is::<WorldState>() { "world".to_string() }
+                else if let Some(dialogue_state) = self.current_state.as_any().downcast_ref::<DialogueState>() {
+                    let (index, total, on_choice) = dialogue_state.position_summary();
+                    format!("dialogue idx={}/{}{}", index, total, if on_choice { " choice" } else { "" })
+                }
+                else if self.current_state.as_any().is::<TileMapState>() { "tilemap".to_string() }
+                else if self.current_state.as_any().is::<save_menu::SaveMenuState>() { "save_menu".to_string() }
+                else { "other".to_string() };
+            interaction::set_state_label(format!(
+                "{}{}{}", state_name,
+                if self.settings_menu_open { " +settings" } else { "" },
+                if self.movie_playing_state.playing_movie { " +movie" } else { "" },
+            ));
 
             canvas.set_default_shader();
 
@@ -3563,7 +4072,10 @@ impl EventHandler for MainState {
             // Draw state-specific elements on top
             self.current_state.draw(ctx, &mut canvas, &mut self.image_cache, &mut self.player, &self.shaders)?;
 
-            if !self.current_state.as_any().is::<HomePageState>() && !self.current_state.as_any().is::<DialogueState>() {
+            if !self.current_state.as_any().is::<HomePageState>()
+                && !self.current_state.as_any().is::<DialogueState>()
+                && !self.current_state.as_any().is::<save_menu::SaveMenuState>()
+            {
                 self.draw_ui(ctx, &mut canvas)?;
             }
             
@@ -3571,11 +4083,36 @@ impl EventHandler for MainState {
                 self.draw_display_message(ctx, &mut canvas)?;
             }
 
+            if self.settings_menu_open {
+                self.draw_settings_menu(ctx, &mut canvas)?;
+            }
+
+            if self.player.dev_mode {
+                self.draw_dev_overlay(ctx, &mut canvas)?;
+            }
+
             canvas.finish(ctx)?;
 
+            if let Some(target) = capture_target {
+                // Show the captured frame so the player never sees a black flash.
+                let mut frame_canvas = graphics::Canvas::from_frame(ctx, None);
+                frame_canvas.draw(&target, DrawParam::default());
+                frame_canvas.finish(ctx)?;
 
-        }     
-        
+                // The render commands for `target` are only submitted when ggez ends this
+                // frame, so reading the pixels now would return an empty texture. Park the
+                // image and finish the request at the start of the next draw.
+                if let Some(request) = self.pending_capture.take() {
+                    self.pending_readback = Some((target, request));
+                    self.dirty = true;
+                }
+            }
+
+            // Commit this frame's interaction owners so hover/click/dev-api queries see exactly
+            // what was just drawn (and they persist correctly once the game goes idle).
+            interaction::commit_frame();
+        }
+
         Ok(())
     }
 
@@ -3587,7 +4124,11 @@ impl EventHandler for MainState {
     fn key_down_event(&mut self, ctx: &mut Context, input: KeyInput, repeated: bool) -> GameResult {
 
         self.dirty = true;
-        // 
+        //
+        if self.settings_menu_open && input.keycode == Some(KeyCode::Escape) {
+            self.settings_menu_open = false;
+            return Ok(());
+        }
         if self.movie_playing_state.playing_movie {
             if input.keycode == Some(KeyCode::Left) {
                 self.movie_playing_state.movie_playback_speed -= 0.1;
@@ -3596,7 +4137,28 @@ impl EventHandler for MainState {
                 self.movie_playing_state.movie_playback_speed += 0.1;
             }
         }
-        
+
+        // Global quick save / quick load. F5 embeds the running dialogue when there is one.
+        if input.keycode == Some(KeyCode::F5) {
+            let dialogue = self
+                .current_state
+                .as_any()
+                .downcast_ref::<DialogueState>()
+                .map(|state| state.to_saved_dialogue());
+            self.pending_capture = Some(CaptureRequest::QuickSave { dialogue });
+            self.dirty = true;
+            return Ok(());
+        }
+        if input.keycode == Some(KeyCode::F9) {
+            let quicksave_path = std::path::PathBuf::from(format!("saves/{}.save", player::QUICKSAVE_STEM));
+            if quicksave_path.exists() {
+                self.transition_state(ctx, GameStateType::LoadSave(quicksave_path))?;
+            } else {
+                println!("no quicksave to load");
+            }
+            return Ok(());
+        }
+
         self.current_state.key_down_event(ctx, input, repeated, &mut self.player)
     }
 
@@ -3610,12 +4172,59 @@ impl EventHandler for MainState {
 
         self.dirty = true;
 
+        // While the preferences panel is open it swallows all clicks.
+        if self.settings_menu_open {
+            if button == event::MouseButton::Left {
+                self.handle_settings_menu_click(ctx, x, y);
+            }
+            return Ok(());
+        }
+
+        // Top-right icons dispatch by owner id from the CLICK coordinates (not hover state),
+        // so dev-api synthesized clicks behave exactly like real ones.
+        if button == event::MouseButton::Left && !self.in_dialogue {
+            if let Some(id) = interaction::hit_test(x, y) {
+                match id.as_str() {
+                    "ui:time" if self.player.building == "world" => {
+                        if self.time_click_cooldown <= 0.0 && self.player.time < 3 {
+                            self.player.time += 1;
+                            self.time += 1;
+                            if self.time == 3 {
+                                self.transition_state(ctx, GameStateType::World)?;
+                            }
+                            self.time_click_cooldown = 0.5;
+                        }
+                        return Ok(());
+                    }
+                    "ui:map" if self.player.building != "world" && self.player.exit_lock == false => {
+                        if self.time_click_cooldown <= 0.0 {
+                            self.player.building = "world".to_string();
+                            self.player.location = "city".to_string();
+                            self.transition_state(ctx, GameStateType::TileMapState)?;
+                            self.time_click_cooldown = 0.5;
+                        }
+                        return Ok(());
+                    }
+                    "ui:settings" => {
+                        if self.time_click_cooldown <= 0.0 {
+                            self.settings_menu_open = true;
+                            // Sync in case another code path changed the volume since last open.
+                            self.volume_slider.set_value(settings::settings().volume);
+                            self.time_click_cooldown = 0.5;
+                            self.dirty = true;
+                        }
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
+        }
 
         let window_size = ctx.gfx.window().inner_size();
         let window_width = window_size.width as f32;
         let window_height = window_size.height as f32;
         let (viewport_width, viewport_height, offset_x, offset_y) =
-        
+
         self.current_state.get_scaled_dimensions(window_width, window_height);
 
         if self.current_state.as_any().is::<TileMapState>() || self.current_state.as_any().is::<WorldState>() {
@@ -3686,9 +4295,17 @@ impl EventHandler for MainState {
         y: f32,
     ) -> GameResult {
         if button == event::MouseButton::Left {
+            // End of a volume-slider drag: persist the final value.
+            if self.volume_slider.mouse_up() {
+                let volume = self.volume_slider.value();
+                settings::update_settings(|s| s.volume = volume);
+                self.dirty = true;
+                return Ok(());
+            }
+
             self.dragging_state.is_dragging = false;
-       
-       
+
+
             if let Some((index, saved_x, saved_y)) = self.dragging_state.app_button_click {
 
                 if let Some(app) = &self.phone_state_config.in_app {
@@ -3759,6 +4376,21 @@ impl EventHandler for MainState {
         dy: f32,
     ) -> GameResult {
 
+        // The preferences panel is modal: while it's open, mouse motion only drives the slider.
+        // Nothing below runs, so no background state (world gateways, tilemap tiles, phone,
+        // top-right icons) can hover-activate — and no hover can mark the frame dirty and force
+        // expensive background redraws mid-drag.
+        if self.settings_menu_open {
+            if self.volume_slider.mouse_motion(x, y) {
+                self.background_music.background_music.set_volume(self.volume_slider.value());
+                self.dirty = true;
+            }
+            if self.top_right_ui_hover.is_some() {
+                self.top_right_ui_hover = None;
+                self.dirty = true;
+            }
+            return Ok(());
+        }
 
         // ... existing mouse_motion code ...
         let window_size = ctx.gfx.window().inner_size();
@@ -3817,11 +4449,8 @@ impl EventHandler for MainState {
                 self.dirty = true;
             }
         }
-        if self.phone_book_hover.is_some() {
-            println!("Hovering over phone book contact: {:?}", self.phone_book_hover);
-        } else {
-            println!("Not hovering over any phone book contact");
-        }
+
+        
 
 
         if self.phone_state_config.in_app.is_some() && self.phone_state_config.in_app == Some(PhoneApp::Messages) {
@@ -3979,53 +4608,18 @@ impl EventHandler for MainState {
         
 
         
-        // Check for ui button hovers
+        // Top-right icon hover via the interaction registry (the icons register their owners
+        // in draw_ui; the drawn images are just their visuals).
         if !self.in_dialogue {
-
-            let mut new_top_right_ui_hover: Option<usize> = None;
-            for (i, _) in TOP_RIGHT_UI.iter().enumerate() {
-
-                if mouse_pos.x >= offset_x + viewport_width - (TOP_RIGHT_UI.len() - i)  as f32 * viewport_width * 0.05
-                    && mouse_pos.x <= offset_x + viewport_width - (TOP_RIGHT_UI.len() - i -1)  as f32 * viewport_width * 0.05
-                    && mouse_pos.y >= 0.0
-                    && mouse_pos.y <= offset_y + 0.09 * viewport_height{
-
-                        new_top_right_ui_hover = Some(i);
-                        break;
-                } else {
-                    new_top_right_ui_hover = None;
-                }
+            if interaction::update_hover(mouse_pos.x, mouse_pos.y) {
+                self.dirty = true;
             }
+            let new_top_right_ui_hover = interaction::hovered_id().and_then(|id| {
+                TOP_RIGHT_UI.iter().position(|name| format!("ui:{}", name) == id)
+            });
             if self.top_right_ui_hover != new_top_right_ui_hover {
                 self.top_right_ui_hover = new_top_right_ui_hover;
                 self.dirty = true;
-            }
-
-        }
-
-        if ctx.mouse.button_pressed(event::MouseButton::Left) && !self.in_dialogue  {
-            if let Some(hover) = self.top_right_ui_hover {
-                
-                if TOP_RIGHT_UI[hover as usize] == "time" && self.player.building == "world" {
-                    // Only process click if cooldown has expired
-                    if self.time_click_cooldown <= 0.0 && self.player.time < 3 {
-                        self.player.time += 1;
-                        self.time += 1;
-                        if self.time == 3 {
-                            self.transition_state(ctx, GameStateType::World)?;
-                        }
-                        self.time_click_cooldown = 0.5; // Set cooldown to 500ms
-                    }
-                }
-                if TOP_RIGHT_UI[hover as usize] == "map" && self.player.building != "world" && self.player.exit_lock == false {
-                    // Only process click if cooldown has expired
-                    if self.time_click_cooldown <= 0.0 {
-                        self.player.building = "world".to_string();
-                        self.player.location = "city".to_string();
-                        self.transition_state(ctx, GameStateType::TileMapState)?;
-                        self.time_click_cooldown = 0.5; // Set cooldown to 500ms
-                    }
-                }
             }
         }
 
@@ -4045,8 +4639,25 @@ impl EventHandler for MainState {
 
 pub fn main() -> GameResult {
 
+    // When launched by double-click (Finder/Explorer) the CWD is not the game dir, and every
+    // relative path (resources/, saves/, settings.json) would miss. If the executable's directory
+    // contains resources/, make it the CWD so all relative paths keep working.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            if !std::path::Path::new("resources").is_dir() && exe_dir.join("resources").is_dir() {
+                let _ = std::env::set_current_dir(exe_dir);
+            }
+        }
+    }
 
-    
+    // Panics still abort the game, but leave a crash.log next to the saves for bug reports.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!("{}\n{:?}\n", info, std::backtrace::Backtrace::capture());
+        let _ = std::fs::write("crash.log", &msg);
+        default_hook(info);
+    }));
+
     let args: Vec<String> = std::env::args().collect();
     let dev_mode = args.contains(&"--dev".to_string());
     let phone_dev_mode = args.contains(&"--phone".to_string());
@@ -4057,6 +4668,10 @@ pub fn main() -> GameResult {
     let dialogue_dev_mode = args.contains(&"--dialogue".to_string());
     let skip_gateways = args.contains(&"--skip".to_string());
 
+    if args.contains(&"--dev-api".to_string()) {
+        interaction::start_dev_api();
+    }
+
 
     let mut player = player::read_player(None).player;
     player.dialogue_dev_mode = dialogue_dev_mode;
@@ -4064,6 +4679,64 @@ pub fn main() -> GameResult {
     player.dev_mode = dev_mode;  // Set the dev_mode flag
 
     player.phone_dev_mode = phone_dev_mode;
+
+    if args.contains(&"--check-dialogue".to_string()) {
+        return match dialogue::validate_dialogue_scripts("resources/dialogues", &player) {
+            Ok(count) => {
+                println!("validated {} dialogue scripts", count);
+                Ok(())
+            }
+            Err(errors) => Err(ggez::GameError::CustomError(format!(
+                "dialogue validation failed:\n{}",
+                errors.join("\n")
+            ))),
+        };
+    }
+
+    // Full lint: parse + labels + every referenced asset, over every script. CI-friendly.
+    if args.contains(&"--lint".to_string()) || args.iter().any(|a| a == "lint") {
+        let report = dialogue::lint_dialogue_scripts("resources/dialogues", &player);
+        for warning in &report.warnings {
+            println!("warning: {}", warning);
+        }
+        for error in &report.errors {
+            println!("error: {}", error);
+        }
+        println!(
+            "linted {} scripts: {} errors, {} warnings",
+            report.files,
+            report.errors.len(),
+            report.warnings.len()
+        );
+        if report.errors.is_empty() {
+            return Ok(());
+        }
+        return Err(ggez::GameError::CustomError(format!(
+            "lint failed with {} errors",
+            report.errors.len()
+        )));
+    }
+
+    // Headless playthrough: walk every branch of every script the way the runtime would.
+    if args.contains(&"--playthrough".to_string()) || args.iter().any(|a| a == "playthrough") {
+        let report = dialogue::headless_playthrough("resources/dialogues", &player);
+        for error in &report.errors {
+            println!("error: {}", error);
+        }
+        println!(
+            "walked {} branch paths across {} scripts: {} errors",
+            report.paths_walked,
+            report.files,
+            report.errors.len()
+        );
+        if report.errors.is_empty() {
+            return Ok(());
+        }
+        return Err(ggez::GameError::CustomError(format!(
+            "playthrough failed with {} errors",
+            report.errors.len()
+        )));
+    }
 
     let game = 1;
     if game == 1 {
@@ -4099,36 +4772,201 @@ pub fn play(player: Player, skip_gateways: bool) -> GameResult {
 }
 
 
-fn add_path_to_queue(image_caching_queue: &mut VecDeque<String>, path: &str) {
-    if !image_caching_queue.contains(&path.to_string())  {
-        image_caching_queue.push_back(path.to_string());
+// check if image is in cache, if not, add it
+pub fn check_image_cache<'a>(image_cache: &'a mut ImageCache, ctx: &Context, path: &str) -> GameResult<&'a Image> {
+    image_cache.get(ctx, path)
+}
+
+
+// Visual style for a raised UI panel. Composes a soft drop shadow, a base fill, a top gloss
+// sheen, a border, and a thin inner highlight so panels read as lit-from-above instead of flat.
+pub struct PanelStyle {
+    pub base_color: Color,
+    pub border_color: Color,
+    pub border_width: f32,
+    // Strength of the white sheen over the top of the panel (0.0 = none, ~0.18 = glossy).
+    pub gloss: f32,
+    // Opacity of the drop shadow (0.0 = no shadow).
+    pub shadow_alpha: f32,
+    // How far the drop shadow extends down/right, in pixels (scale this for large panels).
+    pub shadow_offset: f32,
+    // Thin bright line just inside the border, the glossy "lip".
+    pub highlight: bool,
+}
+
+impl PanelStyle {
+    // A glossy raised panel with sensible defaults; tweak fields after if needed.
+    pub fn glossy(base_color: Color, border_color: Color) -> Self {
+        PanelStyle {
+            base_color,
+            border_color,
+            border_width: 4.0,
+            gloss: 0.16,
+            shadow_alpha: 0.32,
+            shadow_offset: 6.0,
+            highlight: true,
+        }
     }
 }
 
-fn process_image_caching_queue(image_caching_queue: &mut VecDeque<String>, image_cache: &mut HashMap<String, Image>, ctx: &mut Context) -> GameResult<()> {
-    if let Some(path) = image_caching_queue.pop_front() {
-        check_image_cache(image_cache, ctx, &path)?;
+// Draw a composed, glossy rounded panel. Replaces the flat fill+stroke pairs used across the UI.
+pub fn draw_panel(
+    ctx: &mut Context,
+    canvas: &mut graphics::Canvas,
+    rect: graphics::Rect,
+    radius: f32,
+    style: &PanelStyle,
+) -> GameResult {
+    // 1. Soft drop shadow: a few offset copies, nearest darkest, drawn back-to-front.
+    if style.shadow_alpha > 0.0 {
+        let layers = 4;
+        for i in (1..=layers).rev() {
+            let f = i as f32 / layers as f32;
+            let off = style.shadow_offset * f;
+            let alpha = style.shadow_alpha * (1.0 - (i as f32 - 1.0) / layers as f32);
+            let shadow_rect = graphics::Rect::new(rect.x + off, rect.y + off, rect.w, rect.h);
+            let mesh = graphics::Mesh::new_rounded_rectangle(
+                ctx,
+                graphics::DrawMode::fill(),
+                shadow_rect,
+                radius,
+                Color::new(0.0, 0.0, 0.0, alpha),
+            )?;
+            canvas.draw(&mesh, DrawParam::default());
+        }
     }
+
+    // 2. Base fill.
+    let base = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::fill(),
+        rect,
+        radius,
+        style.base_color,
+    )?;
+    canvas.draw(&base, DrawParam::default());
+
+    // 3. Gloss sheen over the top ~55%, fading the panel from bright top to darker bottom.
+    if style.gloss > 0.0 {
+        let gloss_rect = graphics::Rect::new(rect.x, rect.y, rect.w, rect.h * 0.55);
+        let gloss = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::fill(),
+            gloss_rect,
+            radius,
+            Color::new(1.0, 1.0, 1.0, style.gloss),
+        )?;
+        canvas.draw(&gloss, DrawParam::default());
+    }
+
+    // 4. Border.
+    if style.border_width > 0.0 {
+        let border = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::Stroke(
+                graphics::StrokeOptions::default().with_line_width(style.border_width),
+            ),
+            rect,
+            radius,
+            style.border_color,
+        )?;
+        canvas.draw(&border, DrawParam::default());
+    }
+
+    // 5. Thin bright inner highlight line (the glossy lip).
+    if style.highlight {
+        let inset = style.border_width + 2.0;
+        let hl_rect = graphics::Rect::new(
+            rect.x + inset,
+            rect.y + inset,
+            (rect.w - 2.0 * inset).max(0.0),
+            (rect.h - 2.0 * inset).max(0.0),
+        );
+        let hl = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(1.5)),
+            hl_rect,
+            (radius - inset).max(0.0),
+            Color::new(1.0, 1.0, 1.0, 0.22),
+        )?;
+        canvas.draw(&hl, DrawParam::default());
+    }
+
     Ok(())
 }
 
 
-// check if image is in cache, if not, add it
-fn check_image_cache<'a>(image_cache: &'a mut HashMap<String, Image>, ctx: &Context, path: &str) -> GameResult<&'a Image> {
-    if !image_cache.contains_key(path) {
-        let image = Image::from_path(ctx, path)?;
-        image_cache.insert(path.to_string(), image);
+// Draw a frosted-glass panel. `backdrop` must be a window-sized capture of everything behind the
+// panel (texel == screen pixel); the glass shader samples it at each fragment's screen position,
+// blurs and tints it, and masks the result to a rounded rectangle. `resolution` is the window size
+// the backdrop was captured at. Build a fresh ShaderParams per call so callers holding only an
+// immutable &Shaders can still use it.
+pub fn draw_glass_panel(
+    ctx: &mut Context,
+    canvas: &mut graphics::Canvas,
+    glass_shader: &graphics::Shader,
+    image_cache: &mut ImageCache,
+    backdrop: &Image,
+    resolution: (f32, f32),
+    rect: graphics::Rect,
+    radius: f32,
+    tint_top: Color,
+    tint_bottom: Color,
+    blur: f32,
+) -> GameResult {
+    let uniforms = GlassUniforms {
+        res_x: resolution.0,
+        res_y: resolution.1,
+        rect_w: rect.w,
+        rect_h: rect.h,
+        c1r: tint_top.r, c1g: tint_top.g, c1b: tint_top.b, c1a: tint_top.a,
+        c2r: tint_bottom.r, c2g: tint_bottom.g, c2b: tint_bottom.b, c2a: tint_bottom.a,
+        corner_radius: radius,
+        blur,
+        origin_x: rect.x,
+        origin_y: rect.y,
+    };
+
+    // Render the panel into its own offscreen image, NOT straight onto `canvas`. The glass shader
+    // uses group(3) params, and ggez never unbinds params once set (set_default_shader only resets
+    // the shader) — so drawing glass directly on `canvas` leaves the GlassUniforms bind group at
+    // group 3, and the next default-shader draw (e.g. the menu video) trips a "bind group at index 3
+    // incompatible" validation crash. Compositing an offscreen image back with the default shader
+    // keeps the param state fully contained (same approach as draw_image_with_blur). The shader
+    // re-derives true screen position from origin_x/origin_y, so backdrop sampling stays correct.
+    // The target comes from the render-target pool: allocating a texture per panel per frame is
+    // what made dragging UI feel laggy.
+    let panel_w = rect.w.max(1.0).ceil() as u32;
+    let panel_h = rect.h.max(1.0).ceil() as u32;
+    let panel_img = image_cache.acquire_render_target(ctx, panel_w, panel_h);
+
+    // Params are rebuilt per call: ggez 0.9.3's ShaderParams::set_uniforms binds the whole arena
+    // buffer, so its dynamic offset overruns on the second update in a frame (validation crash).
+    // A small bind-group build per panel is cheap next to the texture allocations the pool avoids.
+    let params = graphics::ShaderParamsBuilder::new(&uniforms).build(ctx);
+    {
+        let mut panel_canvas =
+            graphics::Canvas::from_image(ctx, panel_img.clone(), Some(Color::new(0.0, 0.0, 0.0, 0.0)));
+        panel_canvas.set_shader(glass_shader);
+        panel_canvas.set_shader_params(&params);
+        panel_canvas.draw(
+            backdrop,
+            DrawParam::default()
+                .dest([0.0, 0.0])
+                .scale([rect.w / backdrop.width() as f32, rect.h / backdrop.height() as f32]),
+        );
+        panel_canvas.set_default_shader();
+        panel_canvas.finish(ctx)?;
     }
-    Ok(image_cache.get(path).unwrap())
+
+    canvas.draw(&panel_img, DrawParam::default().dest([rect.x, rect.y]));
+
+    Ok(())
 }
 
-fn remove_from_image_cache(image_cache: &mut HashMap<String, Image>, path: &str) {
-    image_cache.remove(path);
-}
 
 
-
-fn get_gateway_hover_images<'a>(image_cache: &'a mut HashMap<String, Image>, ctx: &mut Context, building: &str, location: &Location, time: &u8) -> GameResult<Vec<(Image, bool)>> {
+fn get_gateway_hover_images<'a>(image_cache: &'a mut ImageCache, ctx: &mut Context, building: &str, location: &Location, time: &u8) -> GameResult<Vec<(Image, bool)>> {
     let gateway_hover_images = if let Some(gateways) = &location.gateways {
         let mut images = Vec::new();
         for gateway in gateways {
@@ -4150,7 +4988,7 @@ fn get_gateway_hover_images<'a>(image_cache: &'a mut HashMap<String, Image>, ctx
     Ok(gateway_hover_images)
 }
 
-fn queue_gateway_hover_images(image_caching_queue: &mut VecDeque<String>, building: &str, location: &Location, time: &u8) -> GameResult<()> {
+fn queue_gateway_hover_images(image_cache: &mut ImageCache, building: &str, location: &Location, time: &u8) -> GameResult<()> {
     if let Some(gateways) = &location.gateways {
         for gateway in gateways {
             let hover_path = if *time < 3 { format!("/locations/{}/{}/gateways/{}.webp", 
@@ -4160,7 +4998,7 @@ fn queue_gateway_hover_images(image_caching_queue: &mut VecDeque<String>, buildi
                 &building.to_lowercase(), 
                 &location.name.to_lowercase(), 
                 &gateway.leading_to_location) };
-            add_path_to_queue(image_caching_queue, &hover_path);
+            image_cache.request(&hover_path);
         }
     }
 
@@ -4272,8 +5110,10 @@ fn draw_image_with_optional_hover(
     x_pos: f32,
     y_pos: f32,
     hover: bool,
-    outer_glow_size: f32
-) -> GameResult {
+    outer_glow_size: f32,
+    base_color: graphics::Color,
+    hover_color: graphics::Color,
+) -> () {
     if hover {
         canvas.set_shader(glow_shader);
         // canvas.draw(image, DrawParam::default()
@@ -4285,7 +5125,7 @@ fn draw_image_with_optional_hover(
         canvas.draw(image, DrawParam::default()
             .scale([scale_x + (outer_glow_size / image.width() as f32), scale_y + (outer_glow_size / image.height() as f32)])
             .dest([x_pos - outer_glow_size * 0.5, y_pos - outer_glow_size * 0.5])
-            .color([1.0, 1.0, 1.0, 1.0]));
+            .color(base_color));
 
         canvas.set_default_shader();
     }
@@ -4293,9 +5133,8 @@ fn draw_image_with_optional_hover(
     canvas.draw(image, DrawParam::default()
         .scale([scale_x, scale_y])
         .dest([x_pos, y_pos]) // fixed: was scale_y
-        .color(if hover { [1.2, 1.2, 1.2, 1.0] } else { [1.0, 1.0, 1.0, 1.0] }));
+        .color(if hover { hover_color } else { base_color }));
 
-    Ok(())
 }
 
 
@@ -4338,16 +5177,16 @@ fn draw_image_with_blur(
     blur_shader: &graphics::Shader,
     params: &ShaderParams<BlurUniforms>,
     second_pass_params: &ShaderParams<BlurUniforms>,
+    image_cache: &mut ImageCache,
     image: &Image,
     scale_x: f32,
     scale_y: f32,
     x_pos: f32,
     y_pos: f32,
 ) -> GameResult {
-    let format = ctx.gfx.surface_format();
-
-    // First pass (horizontal blur)
-    let first_pass_image = graphics::Image::new_canvas_image(ctx, format, image.width(), image.height(), 1);
+    // Pooled targets: this runs every dirty frame for dialogue backgrounds, and allocating two
+    // background-sized textures per frame was a major source of input lag.
+    let first_pass_image = image_cache.acquire_render_target(ctx, image.width(), image.height());
     let mut first_pass_canvas = graphics::Canvas::from_image(ctx, first_pass_image.clone(), Some(graphics::Color::new(0.0, 0.0, 0.0, 0.0)));
 
     first_pass_canvas.set_shader(blur_shader);
@@ -4360,7 +5199,7 @@ fn draw_image_with_blur(
     first_pass_canvas.finish(ctx)?;
 
     // Second pass (vertical blur)
-    let second_pass_image = graphics::Image::new_canvas_image(ctx, format, image.width(), image.height(), 1);
+    let second_pass_image = image_cache.acquire_render_target(ctx, image.width(), image.height());
     let mut second_pass_canvas = graphics::Canvas::from_image(ctx, second_pass_image.clone(), Some(graphics::Color::new(0.0, 0.0, 0.0, 0.0)));
 
     second_pass_canvas.set_shader(blur_shader);
@@ -4537,7 +5376,7 @@ pub fn draw_vertically_centralized_text_with_stroke(ctx: &Context, canvas: &mut 
 fn draw_phone_message_notifications(
     ctx: &mut Context,
     canvas: &mut graphics::Canvas,
-    image_cache: &mut HashMap<String, Image>,
+    image_cache: &mut ImageCache,
     phone_x: f32,
     phone_top_y: f32,
     phone_width: f32,
@@ -4597,4 +5436,13 @@ fn draw_phone_message_notifications(
         }
 
     Ok(())
+}
+
+fn activated_characters_check(location: &Location, activated_characters: &mut Vec<Character>) {
+    // let mut activated_characters = Vec::new();
+    if let Some(characters) = &location.characters {
+        for character in characters {
+            activated_characters.push(character.clone());
+        }
+    }
 }

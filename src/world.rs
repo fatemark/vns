@@ -11,10 +11,14 @@ use std::thread;
 use std::any::Any;
 
 
-use crate::{GameState, MainState, ScaledDrawing, DialogueState, GameStateType, UIChange, draw_image_with_optional_hover, Shaders};
+use crate::{GameState, MainState, DialogueState, GameStateType, UIChange, draw_image_with_optional_hover, Shaders};
+use crate::check_image_cache;
+use crate::image_cache::ImageCache;
+use crate::dialogue::CHARACTER_HEIGHTS;
+use ggez::graphics::Color;
 use crate::constants::{BACKGROUND_HEIGHT, BACKGROUND_WIDTH};
 
-use crate::player::{Player, PlayerStats};
+use crate::player::{CharacterActivation, Player, PlayerStats};
 use crate::locations::{Location, get_location, write_gateways, write_character_position, get_default_location, DisabledGateway};
 use crate::helper::{format_number, format_bank_balance};
 use crate::quests::{Quest, QuestItem, check_active_quest, QuestItemInitiator};
@@ -26,9 +30,9 @@ const MENU_HEIGHT: f32 = 80.0;
 const EXIT_BUTTON_WIDTH: f32 = 200.0;
 const EXIT_BUTTON_HEIGHT: f32 = 50.0;
 
-#[derive(Clone, Serialize, Deserialize, Debug)] 
+#[derive(Clone, Serialize, Deserialize)] 
 pub struct Character {
-    pub name: String,
+    pub character_activation: CharacterActivation,
     pub position: Position,
 }
 
@@ -65,7 +69,7 @@ pub struct WorldState {
     dirty: bool,
     displayed_message: Option<String>,
     glow_shader: graphics::Shader,
-
+    update_character_position: Option<Position>,
 }
 
 
@@ -116,19 +120,61 @@ impl WorldState {
             dirty: true,
             displayed_message: None,
             glow_shader,
+            update_character_position: None,
         })
     }
 
     // Add this helper method to handle character position updates
+    // Screen-space rect of the exit button (matches the draw), or None when this location has no
+    // exit. Used both to register the interaction owner and to hit-test clicks.
+    fn exit_rect(&self, ctx: &Context) -> Option<graphics::Rect> {
+        if !self.current_location.exit {
+            return None;
+        }
+        let window_size = ctx.gfx.window().inner_size();
+        let (viewport_width, viewport_height, offset_x, offset_y) =
+            self.get_scaled_dimensions(window_size.width as f32, window_size.height as f32);
+        Some(graphics::Rect::new(
+            offset_x + (viewport_width - EXIT_BUTTON_WIDTH) / 2.0,
+            offset_y + viewport_height - MENU_HEIGHT + 20.0,
+            EXIT_BUTTON_WIDTH,
+            EXIT_BUTTON_HEIGHT,
+        ))
+    }
+
+    // Gateway index under a screen point, using the same game-space→screen mapping as draw/hover.
+    fn gateway_index_at(&self, ctx: &Context, x: f32, y: f32) -> Option<usize> {
+        let window_size = ctx.gfx.window().inner_size();
+        let (viewport_width, viewport_height, offset_x, offset_y) =
+            self.get_scaled_dimensions(window_size.width as f32, window_size.height as f32);
+        let scale_x = viewport_width / self.background_width as f32;
+        let scale_y = viewport_height / self.background_height as f32;
+        let gateways = self.current_location.gateways.as_ref()?;
+        for (i, gateway) in gateways.iter().enumerate() {
+            let pos = &gateway.position;
+            let rect = graphics::Rect::new(
+                offset_x + (pos.x + self.offsets.0) * scale_x,
+                offset_y + (pos.y + self.offsets.1) * scale_y,
+                pos.width * scale_x,
+                pos.height * scale_y,
+            );
+            if rect.contains([x, y]) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
     fn update_position(&mut self, dx: f32, dy: f32, width: f32, height: f32) {
         if self.dev_mode {
             if let Some(selected_name) = &self.selected_character_name {
                 if let Some(characters) = &mut self.current_location.characters {
-                    if let Some(character) = characters.iter_mut().find(|c| &c.name == selected_name) {
+                    if let Some(character) = characters.iter_mut().find(|c| &c.character_activation.character == selected_name) {
                         character.position.x += dx;
                         character.position.y += dy;
                         character.position.width += width;
                         character.position.height += height;
+                        self.update_character_position = Some(character.position.clone());
                     }
                 }
             } else if let Some(gateway_index) = self.selected_gateway_index {
@@ -157,7 +203,7 @@ impl WorldState {
                         write_character_position(
                             &player.building,
                             &self.current_location.name,
-                            &character.name,
+                            "default",
                             &character.position
                         );
                     }
@@ -286,7 +332,7 @@ impl GameState for WorldState {
         Ok(())
     }
 
-    fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, image_cache: &mut HashMap<String, Image>, player: &mut Player, shaders: &Shaders) -> GameResult {
+    fn draw(&mut self, ctx: &mut Context, canvas: &mut graphics::Canvas, image_cache: &mut ImageCache, player: &mut Player, shaders: &Shaders) -> GameResult {
         
         self.dirty = false;
         
@@ -305,7 +351,27 @@ impl GameState for WorldState {
         // Draw background scaled to viewport // TODO: fix this
         let scale_x = viewport_width / self.background_width as f32;
         let scale_y = viewport_height / self.background_height as f32;
-        
+
+        // Register gateway owners in screen space so real clicks and dev-api clicks resolve to
+        // the same gateway (the click handler hit-tests these coords, not stored hover state).
+        if let Some(gateways) = &self.current_location.gateways {
+            for gateway in gateways {
+                let pos = &gateway.position;
+                crate::interaction::register(
+                    format!("gateway:{}", gateway.leading_to_location),
+                    graphics::Rect::new(
+                        offset_x + (pos.x + self.offsets.0) * scale_x,
+                        offset_y + (pos.y + self.offsets.1) * scale_y,
+                        pos.width * scale_x,
+                        pos.height * scale_y,
+                    ),
+                );
+            }
+        }
+        if let Some(rect) = self.exit_rect(ctx) {
+            crate::interaction::register("world:exit", rect);
+        }
+
 
 
 
@@ -364,6 +430,80 @@ impl GameState for WorldState {
             }
         }
 
+        // Draw character images
+        if let Some(characters) = &self.current_location.characters {
+            for character in characters {
+                let is_hovered = self.is_hovering.is_some() && &character.character_activation.character == self.is_hovering.as_ref().unwrap();
+                let mut l_x_pos = offset_x + character.position.x * scale_x;
+                let mut r_x_pos = offset_x + character.position.x * scale_x;
+
+                for (i, (dc_char, outfit)) in character.character_activation.displayed_characters.iter().enumerate() {
+                    let even = i % 2 == 0;
+
+                    let character_path = if player.time < 3 || player.day_background_overrides.contains(&player.building.to_string()) { 
+                        format!("/characters/{}/{}.webp", 
+                            dc_char.to_lowercase(),
+                            outfit.to_lowercase())
+                        } else {
+                        format!("/characters/{}/{}_night.webp", 
+                            dc_char.to_lowercase(),
+                            outfit.to_lowercase())
+                                        };
+
+                    match check_image_cache(image_cache, ctx, &character_path) {
+                        Ok(image) => {     
+
+                            let character_height = CHARACTER_HEIGHTS.height(&character.character_activation.character);
+                            let tallest_height = CHARACTER_HEIGHTS.tallest;
+                            let character_image_height_real = character.position.height * (character_height / tallest_height); 
+                            let image_scale = character_image_height_real / image.height() as f32;
+                            let extra_y_offset = (tallest_height - character_height) * scale_y * image_scale * character.position.height;
+                            let scaled_width = image.width() as f32 * image_scale * scale_x;
+
+                            // Shift left-side characters (except center) by their own width before drawing
+                            if even && i != 0 {
+                                l_x_pos -= scaled_width;
+                            }
+
+                            let x_pos = if even { l_x_pos } else { r_x_pos };
+                            let y_pos= offset_y + character.position.y * scale_y + extra_y_offset;
+
+                            // Push the right stack forward. Index 0 also pushes right stack so index 1 doesn't overlap.
+                            if i == 0 {
+                                r_x_pos += scaled_width * 0.7;
+                            } else if !even {
+                                r_x_pos += scaled_width * 0.7;
+                            }
+
+                            let (final_scale_x, final_x_pos) = if !even {
+                                (-image_scale * scale_x, x_pos + scaled_width)
+                            } else {
+                                (image_scale * scale_x, x_pos)
+                            };
+
+                            draw_image_with_optional_hover(
+                                canvas, 
+                                &shaders.glow_shader,
+                                image, 
+                                final_scale_x, 
+                                image_scale * scale_y, 
+                                final_x_pos, 
+                                y_pos, 
+                                is_hovered, 
+                                5.0, 
+                                Color::WHITE, 
+                                Color::new(1.05,1.05,1.05,1.0)
+                            );
+                
+                            },
+                        Err(_) => {
+                            continue; // Skip drawing if image fails to load
+                        }
+                    }
+                }
+            }
+        }
+
         // Add debug visualization 
         if self.dev_mode {
 
@@ -371,7 +511,7 @@ impl GameState for WorldState {
             if let Some(characters) = &self.current_location.characters {
                 for character in characters {
                     let pos = &character.position;
-                    let color = if Some(&character.name) == self.selected_character_name.as_ref() {
+                    let color = if Some(&character.character_activation.character) == self.selected_character_name.as_ref() {
                         graphics::Color::new(1.0, 0.0, 0.0, 0.5) // Red when selected
                     } else {
                         graphics::Color::new(1.0, 1.0, 1.0, 0.5) // White when not selected
@@ -507,8 +647,13 @@ impl GameState for WorldState {
     ) -> GameResult {
 
         let window_size = ctx.gfx.window().inner_size();
-        let (viewport_width, viewport_height, offset_x, offset_y) = 
+        let (viewport_width, viewport_height, offset_x, offset_y) =
             self.get_scaled_dimensions(window_size.width as f32, window_size.height as f32);
+
+        // Resolve gateway/exit from the CLICK position (works for real and dev-api clicks alike;
+        // the old path required prior hover motion which synthesized clicks don't produce).
+        let clicked_gateway = self.gateway_index_at(ctx, x, y);
+        let clicked_exit = self.exit_rect(ctx).map_or(false, |r| r.contains([x, y]));
         
         // TODO: fix this
         let scale_x = viewport_width / self.background_width as f32;
@@ -554,7 +699,7 @@ impl GameState for WorldState {
                         && adjusted_mouse_x <= adjusted_pos_x + adjusted_width
                         && adjusted_mouse_y >= adjusted_pos_y 
                         && adjusted_mouse_y <= adjusted_pos_y + adjusted_height {
-                        self.selected_character_name = Some(character.name.clone());
+                        self.selected_character_name = Some(character.character_activation.character.clone());
                         self.selected_gateway_index = None;
                         return Ok(());
                     }
@@ -593,7 +738,7 @@ impl GameState for WorldState {
 
 
         // Handle exit button click
-        if button == MouseButton::Left && self.current_location.exit && self.exit_hover {
+        if button == MouseButton::Left && self.current_location.exit && clicked_exit {
             if let Some(exit_location) = &self.current_location.exit_location {
                 player.location = exit_location.clone();
             }
@@ -606,11 +751,11 @@ impl GameState for WorldState {
         }
 
         // handle gateway hover click
-        if !self.dev_mode && button == MouseButton::Left && self.is_hovering_gateway {
+        if !self.dev_mode && button == MouseButton::Left && clicked_gateway.is_some() {
 
 
             if let Some(gateways) = &self.current_location.gateways {
-                if let Some(hover_gateway_index) = self.hover_gateway_index {
+                if let Some(hover_gateway_index) = clicked_gateway {
                     let gateway = &gateways[hover_gateway_index];
                     
 
@@ -772,7 +917,7 @@ impl GameState for WorldState {
                     && adjusted_mouse_x <= pos.x + pos.width
                     && adjusted_mouse_y >= pos.y 
                     && adjusted_mouse_y <= pos.y + pos.height {
-                    hover_character = Some(character.name.clone());
+                    hover_character = Some(character.character_activation.character.clone());
                     break;
                 }
             }
@@ -859,6 +1004,10 @@ impl GameState for WorldState {
     fn as_any(&self) -> &dyn Any {
         self
     }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
     
 
     fn request_ui_change(&mut self) -> Option<UIChange> {
@@ -872,6 +1021,7 @@ impl GameState for WorldState {
             stop_playing_movie: false,
             dirty: self.dirty,
             music_change: None,
+            new_character_position: self.update_character_position.take(),
         })
     }
 
