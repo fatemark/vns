@@ -1,0 +1,38 @@
+{
+  "map": "ardulin",
+  "building": "school",
+  "location": "sophia_classroom",
+  "dialogue": "main",
+  "in_dialogue": true,
+  "time": 0,
+  "day": 0,
+  "money": 20,
+  "elixer": 0,
+  "max_money": 100000,
+  "max_elixer": 10000,
+  "inventory": [
+    {"item": "apple", "amount": 1},
+    {"item": "phone", "amount": 1},
+    {"item": "camera", "amount": 1}
+  ],
+  "known_characters": ["amy", "stella", "rose", "mina", "trucy", "sophia", "isabel", "melissa", "tom", "nar", "lin", "susie"],
+  "names": {
+    "mc": "?"
+  },
+  "words": {
+    "mom": "?", "son": "son", "mother": "mother", "mothers": "mothers",
+    "half-brother": "half-brother", "half-sister": "half-sister",
+    "half-sisters": "half-sisters", "sister": "sister",
+    "sisters": "sisters", "sis": "sis", "father": "father", "dad": "dad",
+    "bro": "bro", "brother": "brother"
+  },
+  "script_variables": {
+    "rose_house_bought": 0,
+    "ninei_first_job_paid": 0,
+    "traffic_runner_distance": 0,
+    "crown_court_opponent": 0,
+    "crown_court_queen": 0,
+    "crown_court_result": 0
+  },
+  "enabled_game_modes": ["crown_court", "traffic_runner"]
+}

@@ -1,0 +1,18 @@
+[
+  {
+    "id": 0,
+    "owner": "main",
+    "name": "A new life",
+    "main_story_progress_required": 0,
+    "steps": [
+      {
+        "id": 0,
+        "name": "A new life",
+        "building": "school",
+        "location": "sophia_classroom",
+        "time": 0,
+        "initiator": "auto"
+      }
+    ]
+  }
+]

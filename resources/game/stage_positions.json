@@ -1,0 +1,29 @@
+{
+  "default": "center",
+  "positions": [
+    {
+      "name": "left",
+      "x": 0.07656957,
+      "y": 0.30606654,
+      "width": 0.095552884,
+      "height": 0.5750934,
+      "mirrored": false
+    },
+    {
+      "name": "center",
+      "x": 0.46034035,
+      "y": 0.36212224,
+      "width": 0.09254808,
+      "height": 0.5297426,
+      "mirrored": false
+    },
+    {
+      "name": "right",
+      "x": 0.88546664,
+      "y": 0.4070264,
+      "width": 0.08210313,
+      "height": 0.47675657,
+      "mirrored": true
+    }
+  ]
+}

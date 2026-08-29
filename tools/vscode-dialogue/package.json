@@ -1,0 +1,35 @@
+{
+  "name": "game-dialogue-script",
+  "displayName": "Game Dialogue Script",
+  "description": "Syntax highlighting for the game's dialogue .txt scripting language",
+  "version": "0.1.0",
+  "publisher": "local",
+  "engines": {
+    "vscode": "^1.60.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "game-dialogue",
+        "aliases": [
+          "Game Dialogue Script",
+          "dialogue"
+        ],
+        "filenamePatterns": [
+          "**/resources/dialogues/**/*.txt"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "game-dialogue",
+        "scopeName": "source.game-dialogue",
+        "path": "./syntaxes/game-dialogue.tmLanguage.json"
+      }
+    ]
+  }
+}

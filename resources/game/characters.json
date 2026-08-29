@@ -1,0 +1,2060 @@
+{
+  "default_height": 1.73,
+  "height_factors": {
+    "kneeling_height": 0.65
+  },
+  "default_dialogue_box": "girl",
+  "emotion_fallback_groups": [
+    [
+      "sad",
+      "crying",
+      "disappointed",
+      "hurt",
+      "devastated"
+    ],
+    [
+      "happy",
+      "smiling",
+      "smile",
+      "warm",
+      "cheerful",
+      "relieved",
+      "gentle",
+      "soft",
+      "confident"
+    ],
+    [
+      "pensive",
+      "thinking",
+      "serious",
+      "focused",
+      "strict",
+      "stern",
+      "professional",
+      "distant",
+      "suspicious",
+      "curious"
+    ],
+    [
+      "angry",
+      "frustrated",
+      "annoyed",
+      "furious"
+    ],
+    [
+      "nervous",
+      "worried",
+      "concerned",
+      "awkward",
+      "hesitant",
+      "insisting",
+      "pleading",
+      "anguished"
+    ],
+    [
+      "surprised",
+      "startled",
+      "impressed",
+      "confused"
+    ],
+    [
+      "blushing",
+      "shy",
+      "embarrassed",
+      "flustered",
+      "vulnerable",
+      "hopeful",
+      "apologetic",
+      "emotional",
+      "cum"
+    ],
+    [
+      "amused",
+      "teasing",
+      "smirking",
+      "cruel",
+      "drunk"
+    ],
+    [
+      "laughing",
+      "giggling"
+    ],
+    [
+      "horny",
+      "licking_lips",
+      "lust",
+      "forward",
+      "suggestive"
+    ],
+    [
+      "speaking",
+      "presenting",
+      "technical",
+      "polite"
+    ]
+  ],
+  "characters": [
+    {
+      "id": "stella",
+      "display_name": "Stella",
+      "asset_slug": "stella",
+      "height": 1.6,
+      "color": [
+        255.0,
+        192.0,
+        203.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": true,
+      "initially_contactable": true,
+      "stats": {}
+    },
+    {
+      "id": "amy",
+      "display_name": "Amy",
+      "asset_slug": "amy",
+      "height": 1.8,
+      "color": [
+        255.0,
+        127.0,
+        80.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": true,
+      "initially_contactable": true,
+      "stats": {}
+    },
+    {
+      "id": "rose",
+      "display_name": "Rose",
+      "asset_slug": "rose",
+      "height": 1.78,
+      "color": [
+        255.0,
+        105.0,
+        180.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": true,
+      "initially_contactable": true,
+      "stats": {}
+    },
+    {
+      "id": "grandma",
+      "display_name": "Grandma",
+      "asset_slug": "grandma",
+      "height": 1.9,
+      "color": [
+        244.0,
+        164.0,
+        96.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "ashley",
+      "display_name": "Ashley",
+      "asset_slug": "ashley",
+      "height": 1.58,
+      "color": [
+        255.0,
+        127.0,
+        80.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "tyffany",
+      "display_name": "Tyffany",
+      "asset_slug": "tyffany",
+      "height": 1.74,
+      "color": [
+        255.0,
+        105.0,
+        180.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "mina",
+      "display_name": "Mina",
+      "asset_slug": "mina",
+      "color": [
+        123.0,
+        104.0,
+        238.0,
+        255.0
+      ],
+      "height": 1.9,
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": true,
+      "initially_contactable": true,
+      "stats": {}
+    },
+    {
+      "id": "puck",
+      "display_name": "Puck",
+      "asset_slug": "puck",
+      "height": 1.64,
+      "color": [
+        175.0,
+        238.0,
+        238.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "trucy",
+      "display_name": "Trucy",
+      "asset_slug": "trucy",
+      "height": 1.85,
+      "color": [
+        218.0,
+        112.0,
+        214.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": true,
+      "initially_contactable": true,
+      "stats": {}
+    },
+    {
+      "id": "bryan",
+      "display_name": "Bryan",
+      "asset_slug": "bryan",
+      "height": 1.84,
+      "color": [
+        100.0,
+        149.0,
+        237.0,
+        255.0
+      ],
+      "dialogue_box": "boy",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "susie",
+      "display_name": "Susie",
+      "asset_slug": "susie",
+      "height": 1.68,
+      "color": [
+        255.0,
+        20.0,
+        147.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": true,
+      "initially_contactable": true,
+      "stats": {}
+    },
+    {
+      "id": "livia",
+      "display_name": "Livia",
+      "asset_slug": "livia",
+      "height": 1.65,
+      "color": [
+        240.0,
+        128.0,
+        128.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "kasmi",
+      "display_name": "Kasmi",
+      "asset_slug": "kasmi",
+      "height": 1.82,
+      "color": [
+        70.0,
+        130.0,
+        180.0,
+        255.0
+      ],
+      "dialogue_box": "boy",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "lin",
+      "display_name": "Lin",
+      "asset_slug": "lin",
+      "height": 1.56,
+      "color": [
+        216.0,
+        191.0,
+        216.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": true,
+      "initially_contactable": true,
+      "stats": {}
+    },
+    {
+      "id": "hana",
+      "display_name": "Hana",
+      "asset_slug": "hana",
+      "height": 1.62,
+      "color": [
+        255.0,
+        160.0,
+        122.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "soo",
+      "display_name": "Soo",
+      "asset_slug": "soo",
+      "height": 1.66,
+      "color": [
+        173.0,
+        216.0,
+        230.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "kun",
+      "display_name": "Kun",
+      "asset_slug": "kun",
+      "height": 1.78,
+      "color": [
+        144.0,
+        238.0,
+        144.0,
+        255.0
+      ],
+      "dialogue_box": "boy",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "lisa",
+      "display_name": "Lisa",
+      "asset_slug": "lisa",
+      "height": 1.78,
+      "color": [
+        255.0,
+        110.0,
+        180.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "casey",
+      "display_name": "Casey",
+      "asset_slug": "casey",
+      "color": [
+        135.0,
+        206.0,
+        250.0,
+        255.0
+      ],
+      "height": 1.83,
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "ella",
+      "display_name": "Ella",
+      "asset_slug": "ella",
+      "height": 1.63,
+      "color": [
+        221.0,
+        160.0,
+        221.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "isabel",
+      "display_name": "Isabel",
+      "asset_slug": "isabel",
+      "color": [
+        86.0,
+        154.0,
+        245.0,
+        255.0
+      ],
+      "height": 1.5,
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": true,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "lola",
+      "display_name": "Lola",
+      "asset_slug": "lola",
+      "height": 1.55,
+      "color": [
+        255.0,
+        182.0,
+        193.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "lila",
+      "display_name": "Lila",
+      "asset_slug": "lila",
+      "height": 1.55,
+      "color": [
+        240.0,
+        230.0,
+        140.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "liselot",
+      "display_name": "Liselot",
+      "asset_slug": "liselot",
+      "height": 1.6,
+      "color": [
+        176.0,
+        224.0,
+        230.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "charlotte",
+      "display_name": "Charlotte",
+      "asset_slug": "charlotte",
+      "height": 1.68,
+      "color": [
+        255.0,
+        218.0,
+        185.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "esther",
+      "display_name": "Esther",
+      "asset_slug": "esther",
+      "height": 1.66,
+      "color": [
+        186.0,
+        85.0,
+        211.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "ruth",
+      "display_name": "Ruth",
+      "asset_slug": "ruth",
+      "height": 1.7,
+      "color": [
+        221.0,
+        160.0,
+        221.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "leah",
+      "display_name": "Leah",
+      "asset_slug": "leah",
+      "height": 1.64,
+      "color": [
+        147.0,
+        112.0,
+        219.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "melissa",
+      "display_name": "Melissa",
+      "asset_slug": "melissa",
+      "color": [
+        245.0,
+        86.0,
+        86.0,
+        255.0
+      ],
+      "height": 1.73,
+      "aliases": [],
+      "initially_known": true,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "alondra",
+      "display_name": "Alondra",
+      "asset_slug": "alondra",
+      "height": 1.75,
+      "color": [
+        255.0,
+        99.0,
+        71.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "carmen",
+      "display_name": "Carmen",
+      "asset_slug": "carmen",
+      "height": 1.74,
+      "color": [
+        199.0,
+        21.0,
+        133.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "tom",
+      "display_name": "Tom",
+      "asset_slug": "tom",
+      "height": 1.88,
+      "color": [
+        100.0,
+        149.0,
+        237.0,
+        255.0
+      ],
+      "dialogue_box": "boy",
+      "aliases": [],
+      "initially_known": true,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "luke",
+      "display_name": "Luke",
+      "asset_slug": "luke",
+      "height": 1.82,
+      "color": [
+        72.0,
+        209.0,
+        204.0,
+        255.0
+      ],
+      "dialogue_box": "boy",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "frank",
+      "display_name": "Frank",
+      "asset_slug": "frank",
+      "height": 1.8,
+      "color": [
+        106.0,
+        90.0,
+        205.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "naomi",
+      "display_name": "Naomi",
+      "asset_slug": "naomi",
+      "height": 1.84,
+      "color": [
+        218.0,
+        112.0,
+        214.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "kathy",
+      "display_name": "Kathy",
+      "asset_slug": "kathy",
+      "height": 1.58,
+      "color": [
+        255.0,
+        165.0,
+        0.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "margaret",
+      "display_name": "Margaret",
+      "asset_slug": "margaret",
+      "height": 1.64,
+      "color": [
+        255.0,
+        140.0,
+        0.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "thomas",
+      "display_name": "Thomas",
+      "asset_slug": "thomas",
+      "height": 1.8,
+      "color": [
+        30.0,
+        144.0,
+        255.0,
+        255.0
+      ],
+      "dialogue_box": "boy",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "everly",
+      "display_name": "Everly",
+      "asset_slug": "everly",
+      "height": 1.65,
+      "color": [
+        148.0,
+        0.0,
+        211.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "stace",
+      "display_name": "Stace",
+      "asset_slug": "stace",
+      "height": 1.68,
+      "color": [
+        148.0,
+        0.0,
+        211.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "elly",
+      "display_name": "Elly",
+      "asset_slug": "elly",
+      "height": 1.63,
+      "color": [
+        199.0,
+        21.0,
+        133.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "evelyn",
+      "display_name": "Evelyn",
+      "asset_slug": "evelyn",
+      "height": 1.7,
+      "color": [
+        106.0,
+        90.0,
+        205.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "sophia",
+      "display_name": "Sophia",
+      "asset_slug": "sophia",
+      "color": [
+        50.0,
+        205.0,
+        50.0,
+        255.0
+      ],
+      "height": 1.85,
+      "dialogue_box": "milf",
+      "aliases": [],
+      "initially_known": true,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "gwen",
+      "display_name": "Gwen",
+      "asset_slug": "gwen",
+      "height": 1.72,
+      "color": [
+        238.0,
+        130.0,
+        238.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "jada",
+      "display_name": "Jada",
+      "asset_slug": "jada",
+      "height": 1.75,
+      "color": [
+        255.0,
+        215.0,
+        0.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "kira",
+      "display_name": "Kira",
+      "asset_slug": "kira",
+      "height": 1.7,
+      "color": [
+        64.0,
+        224.0,
+        208.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "ada",
+      "display_name": "Ada",
+      "asset_slug": "ada",
+      "height": 1.78,
+      "color": [
+        95.0,
+        158.0,
+        160.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "stephany",
+      "display_name": "Stephany",
+      "asset_slug": "stephany",
+      "height": 1.66,
+      "color": [
+        216.0,
+        191.0,
+        216.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "janitor",
+      "display_name": "Janitor",
+      "asset_slug": "janitor",
+      "height": 1.8,
+      "color": [
+        169.0,
+        169.0,
+        169.0,
+        255.0
+      ],
+      "dialogue_box": "boy",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "susan",
+      "display_name": "Susan",
+      "asset_slug": "susan",
+      "color": [
+        219.0,
+        112.0,
+        147.0,
+        255.0
+      ],
+      "height": 1.73,
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "molly",
+      "display_name": "Molly",
+      "asset_slug": "molly",
+      "height": 1.55,
+      "color": [
+        255.0,
+        192.0,
+        203.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "ava",
+      "display_name": "Ava",
+      "asset_slug": "ava",
+      "height": 1.86,
+      "color": [
+        218.0,
+        112.0,
+        214.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "debby",
+      "display_name": "Debby",
+      "asset_slug": "debby",
+      "height": 1.68,
+      "color": [
+        70.0,
+        130.0,
+        180.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "maddy",
+      "display_name": "Maddy",
+      "asset_slug": "maddy",
+      "height": 1.67,
+      "color": [
+        221.0,
+        160.0,
+        221.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "abigail",
+      "display_name": "Abigail",
+      "asset_slug": "abigail",
+      "height": 1.72,
+      "color": [
+        255.0,
+        69.0,
+        0.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "alia",
+      "display_name": "Alia",
+      "asset_slug": "alia",
+      "height": 1.7,
+      "color": [
+        255.0,
+        140.0,
+        0.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "bella",
+      "display_name": "Bella",
+      "asset_slug": "bella",
+      "height": 1.79,
+      "color": [
+        255.0,
+        99.0,
+        71.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "dorian",
+      "display_name": "Dorian",
+      "asset_slug": "dorian",
+      "height": 1.9,
+      "color": [
+        233.0,
+        150.0,
+        122.0,
+        255.0
+      ],
+      "dialogue_box": "boy",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "elanor",
+      "display_name": "Elanor",
+      "asset_slug": "elanor",
+      "color": [
+        255.0,
+        127.0,
+        80.0,
+        255.0
+      ],
+      "height": 1.68,
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "elena",
+      "display_name": "Elena",
+      "asset_slug": "elena",
+      "height": 1.76,
+      "color": [
+        250.0,
+        128.0,
+        114.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "elizabeth",
+      "display_name": "Elizabeth",
+      "asset_slug": "elizabeth",
+      "height": 1.7,
+      "color": [
+        255.0,
+        160.0,
+        122.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "emi",
+      "display_name": "Emi",
+      "asset_slug": "emi",
+      "height": 1.72,
+      "color": [
+        255.0,
+        218.0,
+        185.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "sophie",
+      "display_name": "Sophie",
+      "asset_slug": "sophie",
+      "height": 1.69,
+      "color": [
+        255.0,
+        228.0,
+        181.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "ardo",
+      "display_name": "Ardo",
+      "asset_slug": "ardo",
+      "height": 1.95,
+      "color": [
+        178.0,
+        34.0,
+        34.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "bellatrix",
+      "display_name": "Bellatrix",
+      "asset_slug": "bellatrix",
+      "color": [
+        220.0,
+        20.0,
+        60.0,
+        255.0
+      ],
+      "height": 1.87,
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "circe",
+      "display_name": "Circe",
+      "asset_slug": "circe",
+      "height": 1.8,
+      "color": [
+        255.0,
+        215.0,
+        0.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "efreia",
+      "display_name": "Efreia",
+      "asset_slug": "efreia",
+      "height": 1.78,
+      "color": [
+        184.0,
+        134.0,
+        11.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "elayne",
+      "display_name": "Elayne",
+      "asset_slug": "elayne",
+      "height": 1.7,
+      "color": [
+        205.0,
+        92.0,
+        92.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "karina",
+      "display_name": "Karina",
+      "asset_slug": "karina",
+      "color": [
+        240.0,
+        128.0,
+        128.0,
+        255.0
+      ],
+      "height": 1.85,
+      "dialogue_box": "draconis",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "layla",
+      "display_name": "Layla",
+      "asset_slug": "layla",
+      "height": 1.75,
+      "color": [
+        255.0,
+        160.0,
+        122.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "lileia",
+      "display_name": "Lileia",
+      "asset_slug": "lileia",
+      "height": 1.58,
+      "color": [
+        255.0,
+        165.0,
+        0.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "joy",
+      "display_name": "Joy",
+      "asset_slug": "joy",
+      "height": 1.72,
+      "color": [
+        107.0,
+        142.0,
+        35.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "arham",
+      "display_name": "Arham",
+      "asset_slug": "arham",
+      "color": [
+        85.0,
+        107.0,
+        47.0,
+        255.0
+      ],
+      "height": 2.0,
+      "dialogue_box": "boy",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "elda",
+      "display_name": "Elda",
+      "asset_slug": "elda",
+      "height": 1.78,
+      "color": [
+        154.0,
+        205.0,
+        50.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "kutsia",
+      "display_name": "Kutsia",
+      "asset_slug": "kutsia",
+      "color": [
+        128.0,
+        128.0,
+        0.0,
+        255.0
+      ],
+      "height": 1.75,
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "anika",
+      "display_name": "Anika",
+      "asset_slug": "anika",
+      "height": 1.78,
+      "color": [
+        0.0,
+        191.0,
+        255.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "aria",
+      "display_name": "Aria",
+      "asset_slug": "aria",
+      "height": 1.8,
+      "color": [
+        30.0,
+        144.0,
+        255.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "avery",
+      "display_name": "Avery",
+      "asset_slug": "avery",
+      "height": 1.74,
+      "color": [
+        135.0,
+        206.0,
+        250.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "claire",
+      "display_name": "Claire",
+      "asset_slug": "claire",
+      "height": 1.7,
+      "color": [
+        176.0,
+        224.0,
+        230.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "elfi",
+      "display_name": "Elfi",
+      "asset_slug": "elfi",
+      "height": 1.6,
+      "color": [
+        173.0,
+        216.0,
+        230.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "elise",
+      "display_name": "Elise",
+      "asset_slug": "elise",
+      "height": 1.64,
+      "color": [
+        0.0,
+        206.0,
+        209.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "emera",
+      "display_name": "Emera",
+      "asset_slug": "emera",
+      "height": 1.63,
+      "color": [
+        72.0,
+        209.0,
+        204.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "alida",
+      "display_name": "Alida",
+      "asset_slug": "alida",
+      "height": 1.72,
+      "color": [
+        0.0,
+        139.0,
+        139.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "beau",
+      "display_name": "Beau",
+      "asset_slug": "beau",
+      "color": [
+        95.0,
+        158.0,
+        160.0,
+        255.0
+      ],
+      "height": 1.9,
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "elika",
+      "display_name": "Elika",
+      "asset_slug": "elika",
+      "height": 1.62,
+      "color": [
+        70.0,
+        130.0,
+        180.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "eloise",
+      "display_name": "Eloise",
+      "asset_slug": "eloise",
+      "height": 1.84,
+      "color": [
+        100.0,
+        149.0,
+        237.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "maron",
+      "display_name": "Maron",
+      "asset_slug": "maron",
+      "height": 1.9,
+      "color": [
+        25.0,
+        25.0,
+        112.0,
+        255.0
+      ],
+      "dialogue_box": "boy",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "olga",
+      "display_name": "Olga",
+      "asset_slug": "olga",
+      "height": 1.7,
+      "color": [
+        65.0,
+        105.0,
+        225.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "bell",
+      "display_name": "Bell",
+      "asset_slug": "bell",
+      "height": 1.62,
+      "color": [
+        218.0,
+        112.0,
+        214.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "daphne",
+      "display_name": "Daphne",
+      "asset_slug": "daphne",
+      "height": 1.64,
+      "color": [
+        221.0,
+        160.0,
+        221.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "delphine",
+      "display_name": "Delphine",
+      "asset_slug": "delphine",
+      "height": 1.62,
+      "color": [
+        238.0,
+        130.0,
+        238.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "eldi",
+      "display_name": "Eldi",
+      "asset_slug": "eldi",
+      "height": 1.68,
+      "color": [
+        255.0,
+        0.0,
+        255.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "elphin",
+      "display_name": "Elphin",
+      "asset_slug": "elphin",
+      "height": 1.55,
+      "color": [
+        255.0,
+        20.0,
+        147.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "enna",
+      "display_name": "Enna",
+      "asset_slug": "enna",
+      "height": 1.64,
+      "color": [
+        199.0,
+        21.0,
+        133.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "erika",
+      "display_name": "Erika",
+      "asset_slug": "erika",
+      "height": 1.65,
+      "color": [
+        219.0,
+        112.0,
+        147.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "eva",
+      "display_name": "Eva",
+      "asset_slug": "eva",
+      "height": 1.7,
+      "color": [
+        255.0,
+        182.0,
+        193.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "francine",
+      "display_name": "Francine",
+      "asset_slug": "francine",
+      "height": 1.55,
+      "color": [
+        255.0,
+        192.0,
+        203.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "frieda",
+      "display_name": "Frieda",
+      "asset_slug": "frieda",
+      "height": 1.74,
+      "color": [
+        255.0,
+        105.0,
+        180.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "georgia",
+      "display_name": "Georgia",
+      "asset_slug": "georgia",
+      "height": 1.6,
+      "color": [
+        186.0,
+        85.0,
+        211.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "jackie",
+      "display_name": "Jackie",
+      "asset_slug": "jackie",
+      "height": 1.72,
+      "color": [
+        147.0,
+        112.0,
+        219.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "josephine",
+      "display_name": "Josephine",
+      "asset_slug": "josephine",
+      "height": 1.55,
+      "color": [
+        153.0,
+        50.0,
+        204.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "lilith",
+      "display_name": "Lilith",
+      "asset_slug": "lilith",
+      "height": 1.65,
+      "color": [
+        139.0,
+        0.0,
+        139.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "maud",
+      "display_name": "Maud",
+      "asset_slug": "maud",
+      "height": 1.68,
+      "color": [
+        148.0,
+        0.0,
+        211.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "peggy",
+      "display_name": "Peggy",
+      "asset_slug": "peggy",
+      "height": 1.72,
+      "color": [
+        216.0,
+        191.0,
+        216.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "penelope",
+      "display_name": "Penelope",
+      "asset_slug": "penelope",
+      "height": 1.7,
+      "color": [
+        221.0,
+        160.0,
+        221.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "phoebe",
+      "display_name": "Phoebe",
+      "asset_slug": "phoebe",
+      "height": 1.5,
+      "color": [
+        238.0,
+        130.0,
+        238.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "tecla",
+      "display_name": "Tecla",
+      "asset_slug": "tecla",
+      "height": 1.68,
+      "color": [
+        218.0,
+        112.0,
+        214.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "celine",
+      "display_name": "Celine",
+      "asset_slug": "celine",
+      "height": 1.66,
+      "color": [
+        128.0,
+        0.0,
+        128.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "greta",
+      "display_name": "Greta",
+      "asset_slug": "greta",
+      "height": 1.74,
+      "color": [
+        75.0,
+        0.0,
+        130.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "mary",
+      "display_name": "Mary",
+      "asset_slug": "mary",
+      "height": 1.7,
+      "color": [
+        106.0,
+        90.0,
+        205.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "petra",
+      "display_name": "Petra",
+      "asset_slug": "petra",
+      "height": 1.72,
+      "color": [
+        123.0,
+        104.0,
+        238.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "ron",
+      "display_name": "Ron",
+      "asset_slug": "ron",
+      "height": 1.88,
+      "color": [
+        72.0,
+        61.0,
+        139.0,
+        255.0
+      ],
+      "dialogue_box": "boy",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "simone",
+      "display_name": "Simone",
+      "asset_slug": "simone",
+      "color": [
+        138.0,
+        43.0,
+        226.0,
+        255.0
+      ],
+      "height": 1.65,
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "soriya",
+      "display_name": "Soriya",
+      "asset_slug": "soriya",
+      "height": 1.73,
+      "color": [
+        148.0,
+        0.0,
+        211.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "tracy",
+      "display_name": "Tracy",
+      "asset_slug": "tracy",
+      "height": 1.66,
+      "color": [
+        153.0,
+        50.0,
+        204.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "ninei",
+      "display_name": "Ninei",
+      "asset_slug": "ninei",
+      "height": 1.76,
+      "color": [
+        148.0,
+        0.0,
+        211.0,
+        255.0
+      ],
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "leslie",
+      "display_name": "Leslie",
+      "asset_slug": "leslie",
+      "height": 1.75,
+      "color": [
+        255.0,
+        127.0,
+        80.0,
+        255.0
+      ],
+      "dialogue_box": "girl",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {"id":"norma","display_name":"Norma","asset_slug":"norma","tracked":false,"color":[255.0,255.0,255.0,255.0],"height":1.75,"dialogue_box":"girl","aliases":[],"initially_known":false,"initially_contactable":false,"stats":{}},
+    {"id":"gaston","display_name":"Gaston","asset_slug":"gaston","tracked":false,"color":[255.0,255.0,255.0,255.0],"height":2.0,"dialogue_box":"boy","aliases":[],"initially_known":false,"initially_contactable":false,"stats":{}},
+    {"id":"freddy","display_name":"Freddy","asset_slug":"freddy","tracked":false,"color":[255.0,255.0,255.0,255.0],"height":2.05,"dialogue_box":"boy","aliases":[],"initially_known":false,"initially_contactable":false,"stats":{}},
+    {"id":"dragon","display_name":"Dragon","asset_slug":"dragon","tracked":false,"color":[255.0,255.0,255.0,255.0],"height":2.05,"dialogue_box":"boy","aliases":[],"initially_known":false,"initially_contactable":false,"stats":{}},
+    {"id":"sara","display_name":"Sara","asset_slug":"sara","height":1.64,"tracked":false,"color":[255.0,255.0,255.0,255.0],"dialogue_box":"girl","aliases":[],"initially_known":false,"initially_contactable":false,"stats":{}},
+    {"id":"brad","display_name":"Brad","asset_slug":"brad","height":1.8,"tracked":false,"color":[255.0,255.0,255.0,255.0],"dialogue_box":"boy","aliases":[],"initially_known":false,"initially_contactable":false,"stats":{}},
+    {"id":"guy","display_name":"Guy","asset_slug":"guy","height":1.78,"tracked":false,"color":[255.0,255.0,255.0,255.0],"dialogue_box":"boy","aliases":[],"initially_known":false,"initially_contactable":false,"stats":{}},
+    {"id":"jake","display_name":"Jake","asset_slug":"jake","height":1.82,"tracked":false,"color":[255.0,255.0,255.0,255.0],"dialogue_box":"boy","aliases":[],"initially_known":false,"initially_contactable":false,"stats":{}},
+    {"id":"mom","display_name":"Mom","asset_slug":"mom","height":1.7,"tracked":false,"color":[255.0,255.0,255.0,255.0],"dialogue_box":"milf","aliases":[],"initially_known":false,"initially_contactable":false,"stats":{}},
+    {
+      "id": "veronique",
+      "display_name": "Veronique",
+      "asset_slug": "veronique",
+      "color": [
+        212.0,
+        175.0,
+        55.0,
+        255.0
+      ],
+      "height": 1.85,
+      "dialogue_box": "milf",
+      "aliases": [],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "mc",
+      "display_name": "Main Character",
+      "asset_slug": "mc",
+      "tracked": false,
+      "color": [255.0, 255.0, 255.0, 255.0],
+      "height": 1.63,
+      "dialogue_box": "mc",
+      "aliases": ["main"],
+      "initially_known": false,
+      "initially_contactable": false,
+      "stats": {}
+    },
+    {
+      "id": "nar",
+      "display_name": "Narrator",
+      "asset_slug": "nar",
+      "tracked": false,
+      "color": [255.0, 255.0, 255.0, 255.0],
+      "dialogue_box": "mc",
+      "aliases": ["?", "mc_thoughts"],
+      "initially_known": true,
+      "initially_contactable": false,
+      "stats": {}
+    }
+  ]
+}

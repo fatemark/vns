@@ -1,7 +1,13 @@
 assets_not_resources/
 saves/
 target/
-resources/
+resources/*
+!resources/game/
+!resources/game/**
+!resources/ui/
+resources/ui/*
+!resources/ui/gateway_arrow.png
 /.DS_STORE
 .DS_Store
 src/characters
+seen_history.json

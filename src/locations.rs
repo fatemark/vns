@@ -1,20 +1,28 @@
-use serde::{Serialize, Deserialize};
-use std::fs;
-use std::path::Path;
+use serde::{Deserialize, Serialize};
 
-
+use crate::player::{CharacterActivation, Player};
+use crate::quests::{active_quests_at, check_active_quest};
 use crate::world::{Character, Position};
-use crate::player::{Player, CharacterActivation};
 
-
-pub const DEFAULT_POSITION: Position = Position {
-    x: 1000.0, 
-    y: 300.0, 
-    width: 200.0, 
-    height: 300.0 
-};
+fn configured_position(values: [f32; 4]) -> Position {
+    Position {
+        x: values[0],
+        y: values[1],
+        width: values[2],
+        height: values[3],
+    }
+}
+fn default_gateway_position() -> Position {
+    configured_position(
+        crate::game_config::get()
+            .presentation
+            .editor_defaults
+            .gateway_position,
+    )
+}
 
 #[derive(Clone)] // Add this derive
+#[derive(Default)]
 pub struct Location {
     pub name: String, // Make these public
     pub characters: Option<Vec<Character>>,
@@ -30,35 +38,81 @@ struct ExitConfig {
     locations: std::collections::HashMap<String, Vec<String>>,
 }
 
-impl Default for Location {
-    fn default() -> Self {
-        Location {
-            name: String::new(),
-            characters: None,
-            exit_location: None,
-            exit_building: None,
-            exit: false,
-            gateways: None,
-        }
-    }
-}
 
 impl Default for GateWay {
     fn default() -> Self {
         GateWay {
+            id: None,
             leading_to_location: String::new(),
-            position: DEFAULT_POSITION,
+            leading_to_building: None,
+            position: default_gateway_position(),
+            visual: GatewayVisual::default(),
             exit_building: String::new(),
         }
     }
 }
 
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum GatewayVisual {
+    #[default]
+    LocationArt,
+    Arrow {
+        #[serde(default)]
+        rotation_degrees: f32,
+    },
+}
 
-#[derive(Clone, Serialize, Deserialize, Debug)] 
+impl GatewayVisual {
+    pub fn is_location_art(&self) -> bool {
+        matches!(self, Self::LocationArt)
+    }
+
+    pub fn arrow_rotation_degrees(&self) -> Option<f32> {
+        match self {
+            Self::LocationArt => None,
+            Self::Arrow { rotation_degrees } => Some(*rotation_degrees),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct GateWay {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub leading_to_location: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leading_to_building: Option<String>,
     pub position: Position,
+    #[serde(default, skip_serializing_if = "GatewayVisual::is_location_art")]
+    pub visual: GatewayVisual,
+    // Legacy authoring metadata. Older gateway configs contain this field, but traversal never
+    // used it consistently (school gateways, for example, contain "map"). New routes should use
+    // `leading_to_building`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub exit_building: String,
+}
+
+impl GateWay {
+    pub fn gateway_id(&self) -> &str {
+        self.id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&self.leading_to_location)
+    }
+
+    pub fn destination_building<'a>(&'a self, current_building: &'a str) -> &'a str {
+        self.leading_to_building
+            .as_deref()
+            .filter(|building| !building.is_empty())
+            .unwrap_or(current_building)
+    }
+
+    pub fn leads_to_another_building(&self, current_building: &str) -> bool {
+        !self
+            .destination_building(current_building)
+            .eq_ignore_ascii_case(current_building)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -86,25 +140,31 @@ impl Default for DisabledGateway {
     }
 }
 
-
 pub fn get_location(player: &Player) -> Location {
+    // A tile-map overworld is a navigation state, not a filesystem-backed location. Returning a
+    // synthetic location here also protects prefetch and developer tooling from probing
+    // resources/locations/<overworld>/.
+    if crate::game_config::is_tilemap_overworld(&player.building) {
+        return Location {
+            name: crate::game_config::get().world_rules.world_location.clone(),
+            characters: None,
+            exit_location: None,
+            exit_building: None,
+            exit: false,
+            gateways: None,
+        };
+    }
 
     let gateways = get_gateways(&player.building, &player.location, &player.time);
-    let gateways_cloned = gateways.clone();
-
-    if player.dev_mode && player.location != "city" {
-        let characters = get_dev_mode_characters(&player, true, gateways);
-        println!("getting dev mode characters");
-        return Location { name: player.location.clone(), characters: Some(characters), exit_location: Some("facade".to_string()), exit_building: None, exit: true, gateways: gateways_cloned };
-    }
 
     let mut exit = false;
     let mut exit_location = None;
     let mut exit_building = Some(player.building.clone());
 
-    if &player.location == "facade" {
-        exit_building = Some("world".to_string());
-        exit_location = Some("city".to_string());
+    if player.location == crate::game_config::get().world_rules.default_entry_location {
+        let facade_exit = &crate::game_config::get().world_rules.facade_exit;
+        exit_building = Some(facade_exit.exit_building.clone());
+        exit_location = Some(facade_exit.exit_location.clone());
         exit = true;
     } else {
         let exit_result = get_exit(&player.location, &player.building);
@@ -116,45 +176,76 @@ pub fn get_location(player: &Player) -> Location {
         }
     }
 
+    // Dev mode keeps an escape hatch for locations without an authored exit, but an authored
+    // route (including the facade's route to the overworld) must take precedence.
+    if player.dev_mode && !exit {
+        exit = true;
+        exit_location = Some(
+            crate::game_config::get()
+                .world_rules
+                .default_entry_location
+                .clone(),
+        );
+    }
 
-    let character_activated = check_character_activation(player);
-    let mut characters = Vec::new();
-    characters = if character_activated.is_some() { 
-        let char = character_activated.unwrap();
-        characters.push(Character { 
-            character_activation: char.clone(), 
-            position: get_character_position(&player.building, &player.location, "default")
-        });
-        characters
+    let characters = if player.dev_mode {
+        println!("getting dev mode characters");
+        get_dev_mode_characters(player)
     } else {
-        characters
+        // Positions are viewport-fraction stage slots (see stage_positions.rs); WorldState
+        // converts them to background-pixel space. Groups that would land on the same slot are
+        // spread over the remaining slots so independent activations never overlap.
+        let mut used_slots = Vec::new();
+        active_character_activations(player)
+            .into_iter()
+            .map(|mut character_activation| {
+                let (slot_name, position) = crate::stage_positions::resolve(
+                    character_activation.position.as_deref(),
+                    &mut used_slots,
+                );
+                // Keep the resolved slot (which can differ from the requested slot when another
+                // activation already occupies it) so rendering uses that slot's default facing.
+                character_activation.position = Some(slot_name);
+                Character {
+                    position,
+                    character_activation,
+                }
+            })
+            .collect()
     };
 
-    
-    Location { name: player.location.clone(), characters: if characters.is_empty() { None } else { Some(characters) }, exit_location, exit_building, exit, gateways }
-
+    Location {
+        name: player.location.clone(),
+        characters: if characters.is_empty() {
+            None
+        } else {
+            Some(characters)
+        },
+        exit_location,
+        exit_building,
+        exit,
+        gateways,
+    }
 }
 
-pub fn get_dev_mode_characters(player: &Player, exit: bool, gateways: Option<Vec<GateWay>>) -> Vec<Character> {
-
+pub fn get_dev_mode_characters(player: &Player) -> Vec<Character> {
     let mut characters = Vec::new();
 
     if player.dev_mode {
-        let dir_path = format!("resources/locations/{}/{}", player.building, player.location);
-        
-
+        let rules = &crate::game_config::get().world_rules;
+        let (default_slot, position) = crate::stage_positions::resolve(None, &mut Vec::new());
         characters.push(Character {
             character_activation: CharacterActivation {
-                character: "mina".to_string(),
-                displayed_characters: vec![("mina".to_string(), "default".to_string())],
+                character: rules.dev_preview_character.clone(),
+                displayed_characters: vec![(
+                    rules.dev_preview_character.clone(),
+                    rules.dev_preview_outfit.clone(),
+                )],
                 time: player.time,
                 days: None,
+                position: Some(default_slot),
             },
-            position: get_character_position(
-                &player.building,
-                &player.location,
-                "default"
-            )
+            position,
         });
 
         // if let Ok(entries) = fs::read_dir(dir_path) {
@@ -168,7 +259,6 @@ pub fn get_dev_mode_characters(player: &Player, exit: bool, gateways: Option<Vec
         //                     .strip_suffix(".webp")
         //                     .unwrap()
         //                     .to_string();
-                        
 
         //                 characters.push(Character {
         //                     character_activation: CharacterActivation {
@@ -190,36 +280,207 @@ pub fn get_dev_mode_characters(player: &Player, exit: bool, gateways: Option<Vec
     }
 
     characters
-
-
 }
 
 pub fn get_default_location(building: &str, time: &u8) -> (String, Option<String>) {
-    if building == "world" {
-        ("city".to_string(), None)
-    } else if building == "school" {
-        if *time <= 2 {
-            ("facade".to_string(), None)
-        } else {
-            ("facade".to_string(), Some("School is closed at night".to_string()))
+    let rules = &crate::game_config::get().world_rules;
+    if building == rules.world_building {
+        return (rules.world_location.clone(), None);
+    }
+    let message = rules
+        .building_closures
+        .iter()
+        .find(|closure| closure.building == building && closure.times.contains(time))
+        .map(|closure| closure.message.clone());
+    (rules.default_entry_location.clone(), message)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn check_character_activation(player: &Player) -> Option<CharacterActivation> {
+    let explicit_activation = player
+        .character_activations
+        .get(&(player.building.clone(), player.location.clone()))
+        .filter(|activation| {
+            activation.time == player.time
+                && activation
+                    .days
+                    .as_ref()
+                    .is_none_or(|days| days.contains(&player.day_of_the_week))
+        })
+        .cloned();
+
+    let quest_character =
+        check_active_quest(player, &player.building, &player.location, &player.time).and_then(
+            |quest| {
+                crate::game_config::get()
+                    .characters
+                    .characters
+                    .iter()
+                    .find(|character| character.id.eq_ignore_ascii_case(&quest.initiator))
+                    .map(|character| character.id.clone())
+            },
+        );
+
+    match (explicit_activation, quest_character) {
+        (Some(mut activation), Some(quest_character)) => {
+            // An explicit activation owns appearance details such as outfit, days, and cast.
+            // If it describes another ambient character, retain that cast and add the quest
+            // activator so both remain visible while the quest step is active.
+            if !activation
+                .displayed_characters
+                .iter()
+                .any(|(character, _)| character.eq_ignore_ascii_case(&quest_character))
+            {
+                activation
+                    .displayed_characters
+                    .push((quest_character.clone(), "default".to_string()));
+            }
+            // World clicks use this field as the dialogue target. The active quest character
+            // therefore owns the combined group until the step is completed.
+            activation.character = quest_character;
+            Some(activation)
         }
-    } else {
-        ("facade".to_string(), None)
+        (Some(activation), None) => Some(activation),
+        (None, Some(quest_character)) => Some(CharacterActivation {
+            character: quest_character.clone(),
+            displayed_characters: vec![(quest_character, "default".to_string())],
+            time: player.time,
+            days: None,
+            position: None,
+        }),
+        (None, None) => None,
     }
 }
 
+/// Resolve every independently clickable character at the current coordinate. Legacy activation
+/// records, new scheduled presences, and quest-derived presences are merged without allowing a
+/// quest to turn an unrelated ambient character into its click target.
+pub fn active_character_activations(player: &Player) -> Vec<CharacterActivation> {
+    // Quest groups always sort before ambient groups. The numeric priority remains meaningful
+    // within each kind, but even a high-priority presence must not duplicate a quest cast member.
+    let mut resolved: Vec<(bool, i32, String, CharacterActivation)> = Vec::new();
 
-
-
-
-
-pub fn check_character_activation(player: &Player) -> Option<CharacterActivation> {
-    if let Some(activation) = player.character_activations.get(&(player.building.clone(), player.location.clone())) {
-        if activation.time == player.time {
-            return Some(activation.clone());
-        }
+    if let Some(legacy) = player
+        .character_activations
+        .get(&(player.building.clone(), player.location.clone()))
+        .filter(|activation| {
+            activation.time == player.time
+                && activation
+                    .days
+                    .as_ref()
+                    .is_none_or(|days| days.contains(&player.day_of_the_week))
+        })
+    {
+        resolved.push((
+            false,
+            0,
+            format!("legacy:{}", legacy.character),
+            legacy.clone(),
+        ));
     }
-    None
+
+    for presence in player
+        .character_presences
+        .values()
+        .filter(|presence| presence.is_active(player))
+    {
+        resolved.push((
+            false,
+            presence.priority,
+            presence.id.clone(),
+            presence.as_activation(),
+        ));
+    }
+
+    for quest in active_quests_at(player, &player.building, &player.location, &player.time) {
+        let Some(character) = crate::game_config::get()
+            .characters
+            .characters
+            .iter()
+            .find(|character| character.id.eq_ignore_ascii_case(&quest.initiator))
+            .map(|character| character.id.clone())
+        else {
+            continue;
+        };
+        // The step's cast stands beside the initiator as one group: same stage slot, one click
+        // target. Unknown cast names are dropped rather than drawing a sprite with no character.
+        let mut displayed = vec![(character.clone(), "default".to_string())];
+        for name in &quest.cast {
+            if name.eq_ignore_ascii_case(&character) {
+                continue;
+            }
+            let Some(cast_member) = crate::game_config::get()
+                .characters
+                .characters
+                .iter()
+                .find(|definition| definition.id.eq_ignore_ascii_case(name))
+                .map(|definition| definition.id.clone())
+            else {
+                println!("Quest cast character '{}' is not defined; skipping", name);
+                continue;
+            };
+            if !displayed
+                .iter()
+                .any(|(shown, _)| shown.eq_ignore_ascii_case(&cast_member))
+            {
+                displayed.push((cast_member, "default".to_string()));
+            }
+        }
+        resolved.push((
+            true,
+            100,
+            format!(
+                "quest:{}:{}:{}",
+                quest.quest_main_character, quest.quest_id, quest.quest_item_id
+            ),
+            CharacterActivation {
+                character,
+                displayed_characters: displayed,
+                time: player.time,
+                days: None,
+                position: quest.position.clone(),
+            },
+        ));
+    }
+
+    resolved.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let mut claimed_characters = std::collections::HashSet::new();
+    resolved
+        .into_iter()
+        .filter_map(|(_, _, _, mut activation)| {
+            let click_target = activation.character.to_ascii_lowercase();
+            if claimed_characters.contains(&click_target) {
+                return None;
+            }
+
+            // Keep unique, unclaimed sprites in lower-priority groups. This preserves unrelated
+            // ambient characters while ensuring a quest cast member is drawn only in its quest
+            // group. A lower-priority group whose click target is already claimed is discarded
+            // above because it no longer has a valid independent interaction owner.
+            let mut group_characters = std::collections::HashSet::new();
+            activation.displayed_characters.retain(|(character, _)| {
+                let character = character.to_ascii_lowercase();
+                group_characters.insert(character.clone())
+                    && !claimed_characters.contains(&character)
+            });
+            if activation.displayed_characters.is_empty() {
+                return None;
+            }
+
+            claimed_characters.insert(click_target);
+            claimed_characters.extend(
+                activation
+                    .displayed_characters
+                    .iter()
+                    .map(|(character, _)| character.to_ascii_lowercase()),
+            );
+            Some(activation)
+        })
+        .collect()
 }
 
 // pub fn add_character_activation(player: &mut Player, character: &str, bulding: &str, location: &str, time: u8) {
@@ -227,65 +488,31 @@ pub fn check_character_activation(player: &Player) -> Option<CharacterActivation
 // }
 
 // ... existing code ...
-pub fn remove_character_activation(player: &mut Player, character: &str, bulding: &str, location: &str) {
+#[allow(dead_code)] // Compatibility helper for external game-specific state transitions.
+pub fn remove_character_activation(
+    player: &mut Player,
+    character: &str,
+    bulding: &str,
+    location: &str,
+) {
     let key = (bulding.to_string(), location.to_string());
     if let Some(activation) = player.character_activations.get(&key) {
         if activation.character == character {
             player.character_activations.remove(&key);
         }
     }
-}
-
-
-
-
-pub fn get_character_position(building: &str, location: &str, name: &str) -> Position {
-    let path = format!("resources/locations/{}/{}/{}_config.json", building, location.to_lowercase(), name.to_lowercase());
-
-    // Try to read the config file
-    match std::fs::read_to_string(&path) {
-        Ok(content) => {
-            // Parse the JSON content
-            match serde_json::from_str(&content) {
-                Ok(pos) => {
-                    println!("Parsed JSON for {}", path);
-                    pos
-                }, 
-                Err(_) => {
-                    println!("Error parsing JSON for {}", path);
-                    DEFAULT_POSITION
-                }
-            }
-        },
-        Err(_) => {
-
-            if let Some(dir) = std::path::Path::new(&path).parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            // Create config file with default position
-            let json = serde_json::to_string_pretty(&DEFAULT_POSITION)
-                .unwrap_or_default();
-            let _ = std::fs::write(&path, json);
-
-            DEFAULT_POSITION
-        }
-    }
-}
-
-pub fn write_character_position(building: &str, location: &str, name: &str, position: &Position) {
-    let path = format!("resources/locations/{}/{}/{}_config.json", building, location.to_lowercase(), name.to_lowercase());
-    println!("Saving location to {}", path);
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    // Create config file with default position
-    let json = serde_json::to_string_pretty(&position)
-        .unwrap_or_default();
-    let _ = std::fs::write(&path, json);
+    player.character_presences.retain(|_, presence| {
+        !(presence.character.eq_ignore_ascii_case(character)
+            && presence.building.eq_ignore_ascii_case(bulding)
+            && presence.location.eq_ignore_ascii_case(location))
+    });
 }
 
 pub fn get_exit(location: &str, building: &str) -> Result<(bool, String), std::io::Error> {
-    let path = format!("resources/locations/{}/{}_location_exits.json", building, building);
+    let path = format!(
+        "resources/locations/{}/{}_location_exits.json",
+        building, building
+    );
     match std::fs::read_to_string(&path) {
         Ok(content) => {
             let config: Result<ExitConfig, _> = serde_json::from_str(&content);
@@ -304,7 +531,7 @@ pub fn get_exit(location: &str, building: &str) -> Result<(bool, String), std::i
                         println!("No exit config found for {} in config", path);
                         Ok((false, String::new()))
                     }
-                },
+                }
                 Err(e) => {
                     println!("Error parsing exit config for {}: {}", path, e);
                     Ok((false, String::new()))
@@ -323,9 +550,27 @@ pub fn get_exit(location: &str, building: &str) -> Result<(bool, String), std::i
     }
 }
 
+fn time_gateway_directory(time: u8) -> &'static str {
+    if crate::game_config::is_day(time) {
+        "gateways"
+    } else {
+        "night_gateways"
+    }
+}
+
+fn gateways_config_path(building: &str, location: &str, directory: &str) -> String {
+    format!(
+        "resources/locations/{}/{}/{}/gateways_config.json",
+        building,
+        location.to_lowercase(),
+        directory,
+    )
+}
+
 pub fn get_gateways(building: &str, location: &str, time: &u8) -> Option<Vec<GateWay>> {
-    let path = if *time < 3 { format!("resources/locations/{}/{}/gateways/gateways_config.json", building, location.to_lowercase()) } else { format!("resources/locations/{}/{}/night_gateways/gateways_config.json", building, location.to_lowercase()) };
-    
+    let directory = time_gateway_directory(*time);
+    let path = gateways_config_path(building, location, directory);
+
     // Try to read existing config file first
     let mut existing_gateways = if let Ok(gateways) = std::fs::read_to_string(&path) {
         serde_json::from_str(&gateways).unwrap_or_default()
@@ -334,80 +579,177 @@ pub fn get_gateways(building: &str, location: &str, time: &u8) -> Option<Vec<Gat
     };
 
     // Get all .webp files from directory
-    let gateway_dir = if *time < 3 { format!("resources/locations/{}/{}/gateways", building, location.to_lowercase()) } else { format!("resources/locations/{}/{}/night_gateways", building, location.to_lowercase()) };
+    let gateway_dir = format!(
+        "resources/locations/{}/{}/{}",
+        building,
+        location.to_lowercase(),
+        directory,
+    );
     let gateway_path = std::path::Path::new(&gateway_dir);
     if !gateway_path.exists() {
         return None;
     }
 
-    let exit_building = if location == "school_entrance" { "map" } else { &building.to_string() };
-
-    if let Ok(entries) = std::fs::read_dir(gateway_path) {
-        for entry in entries.flatten() {
-            if let Ok(file_type) = entry.file_type() {
-                if file_type.is_file() {
-                    if let Some(extension) = entry.path().extension() {
-                        if extension == "webp" {
-                            if let Some(filename) = entry.path().file_stem() {
-                                if let Some(leading_to) = filename.to_str() {
-                                    // Check if this gateway already exists in config
-                                    if !existing_gateways.iter().any(|g: &GateWay| g.leading_to_location == leading_to) {
-                                        existing_gateways.push(GateWay {
-                                            leading_to_location: leading_to.to_string(),
-                                            exit_building: exit_building.to_string(),
-                                            position: DEFAULT_POSITION
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let gateways_changed = discover_gateway_assets(&mut existing_gateways, gateway_path);
 
     if existing_gateways.is_empty() {
         println!("existing_gateways is empty");
         None
     } else {
         println!("existing_gateways is not empty");
-        // Save updated config
-        if let Some(dir) = std::path::Path::new(&path).parent() {
-            let _ = std::fs::create_dir_all(dir);
+        // Only rewrite authored JSON when discovery actually added an asset. Besides avoiding
+        // needless filesystem churn, this preserves legacy field names until a config changes.
+        if gateways_changed {
+            if let Some(dir) = std::path::Path::new(&path).parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let json = serde_json::to_string_pretty(&existing_gateways).unwrap_or_default();
+            let _ = std::fs::write(&path, json + "\n");
         }
-        let json = serde_json::to_string_pretty(&existing_gateways).unwrap_or_default();
-        let _ = std::fs::write(&path, json);
-        
+
         Some(existing_gateways)
     }
 }
 
+fn discover_gateway_assets(gateways: &mut Vec<GateWay>, gateway_path: &std::path::Path) -> bool {
+    let mut changed = false;
+    let mut entries: Vec<_> = std::fs::read_dir(gateway_path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    entries.sort_by_key(|entry| entry.path());
 
-pub fn write_gateways(building: &str, location: &str, gateways: &Vec<GateWay>) {
-    let path = format!("resources/locations/{}/{}/gateways/gateways_config.json", building, location.to_lowercase());
-    println!("Saving location to {}", path);
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
+    for entry in entries {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+
+        if file_type.is_file() {
+            changed |= add_discovered_gateway(gateways, &entry.path(), None);
+            continue;
+        }
+
+        if !file_type.is_dir() {
+            continue;
+        }
+
+        let Some(destination_building) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let mut nested_entries: Vec<_> = std::fs::read_dir(entry.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        nested_entries.sort_by_key(|nested| nested.path());
+        for nested in nested_entries {
+            if nested.file_type().is_ok_and(|kind| kind.is_file()) {
+                changed |= add_discovered_gateway(
+                    gateways,
+                    &nested.path(),
+                    Some(destination_building.as_str()),
+                );
+            }
+        }
     }
-    // Create config file with default position
-    let json = serde_json::to_string_pretty(&gateways)
-        .unwrap_or_default();
-    let _ = std::fs::write(&path, json);
+
+    changed
 }
 
+fn add_discovered_gateway(
+    gateways: &mut Vec<GateWay>,
+    asset_path: &std::path::Path,
+    destination_building: Option<&str>,
+) -> bool {
+    if asset_path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        != Some("webp")
+    {
+        return false;
+    }
+    let Some(gateway_name) = asset_path.file_stem().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    // IDs identify interaction owners and disabled-gateway rules, so they must remain unique
+    // within a source location even when two routes point into different buildings.
+    if gateways
+        .iter()
+        .any(|gateway| gateway.gateway_id() == gateway_name)
+    {
+        return false;
+    }
 
-pub fn exclude_gateways(gateways: &Vec<GateWay>, exclude: &str) -> Vec<GateWay> {
-    gateways.iter()
-        .filter(|g| g.leading_to_location != exclude)
+    gateways.push(GateWay {
+        id: None,
+        leading_to_location: gateway_name.to_string(),
+        leading_to_building: destination_building.map(str::to_string),
+        position: default_gateway_position(),
+        visual: GatewayVisual::default(),
+        exit_building: String::new(),
+    });
+    true
+}
+
+pub fn write_gateways(building: &str, location: &str, time: u8, gateways: &[GateWay]) {
+    let path = gateways_config_path(building, location, time_gateway_directory(time));
+    println!("Saving location to {}", path);
+    write_gateways_config(&path, gateways);
+}
+
+fn write_gateways_config(path: &str, gateways: &[GateWay]) {
+    if let Some(dir) = std::path::Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let json = serde_json::to_string_pretty(&gateways).unwrap_or_default();
+    let _ = std::fs::write(path, json + "\n");
+}
+
+// Replace `other_config`'s arrow gateways with the current ones, leaving its location-art
+// gateways untouched (their assets are discovered per time-of-day directory and may differ).
+fn merge_arrow_gateways(mut other_config: Vec<GateWay>, current: &[GateWay]) -> Vec<GateWay> {
+    other_config.retain(|gateway| gateway.visual.is_location_art());
+    other_config.extend(
+        current
+            .iter()
+            .filter(|gateway| !gateway.visual.is_location_art())
+            .cloned(),
+    );
+    other_config
+}
+
+// Mirror the current arrow gateways into the other time-of-day's authored config so shared
+// navigation cues (stairs, doors without artwork) don't have to be placed twice.
+pub fn sync_arrow_gateways_to_other_time(
+    building: &str,
+    location: &str,
+    time: u8,
+    gateways: &[GateWay],
+) {
+    let other_directory = if crate::game_config::is_day(time) {
+        "night_gateways"
+    } else {
+        "gateways"
+    };
+    let path = gateways_config_path(building, location, other_directory);
+    let existing: Vec<GateWay> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    let merged = merge_arrow_gateways(existing, gateways);
+    println!("Syncing arrow gateways to {}", path);
+    write_gateways_config(&path, &merged);
+}
+
+#[allow(dead_code)] // Compatibility helper retained for game-specific gateway filtering.
+pub fn exclude_gateways(gateways: &[GateWay], exclude: &str) -> Vec<GateWay> {
+    gateways
+        .iter()
+        .filter(|g| g.gateway_id() != exclude)
         .cloned()
         .collect()
 }
-
-
-
-
-
 
 pub fn add_disabled_gateway(player: &mut Player, disabled_gateway: DisabledGateway) {
     player.disabled_gateways.push(disabled_gateway);
@@ -415,613 +757,436 @@ pub fn add_disabled_gateway(player: &mut Player, disabled_gateway: DisabledGatew
 
 pub fn remove_disabled_gateway(player: &mut Player, building: &str, location: &str, gateway: &str) {
     player.disabled_gateways.retain(|dg| {
-        !(dg.building == building && 
-          dg.location == location && 
-          dg.gateway == gateway)
+        !(dg.building == building && dg.location == location && dg.gateway == gateway)
     });
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::quests::{Quest, QuestItem};
 
-pub fn initialize_disabled_gateways(player: &mut Player) {
-    player.disabled_gateways = Vec::new();
-    add_disabled_gateway(player, DisabledGateway {
-        building: "police".to_string(),
-        location: "cell_block".to_string(),
-        time: None,
-        gateway: "prison".to_string(),
-        any_time_disabled: true,
-        message: "The prison is under lockdown".to_string(),
-        unlockable_by_item: None,
-    });
+    fn dev_player(building: &str, location: &str) -> Player {
+        let mut player = crate::player::default_player();
+        player.building = building.to_string();
+        player.location = location.to_string();
+        player.dev_mode = true;
+        player
+    }
 
-    add_disabled_gateway(player, DisabledGateway {
-        building: "trucy_home".to_string(),
-        location: "upstairs_hallway".to_string(),
-        time: None,
-        gateway: "mirror_magic".to_string(),
-        any_time_disabled: true,
-        message: "This isn't an ordinary mirror".to_string(),
-        unlockable_by_item: None,
-    });
-    add_disabled_gateway(player, DisabledGateway {
-        building: "trucy_home".to_string(),
-        location: "upstairs_hallway".to_string(),
-        time: None,
-        gateway: "home_cinema".to_string(),
-        any_time_disabled: true,
-        message: "Aunt Trucy has a home cinema. We should watch a movie together sometime".to_string(),
-        unlockable_by_item: None,
-    });
-    add_disabled_gateway(player, DisabledGateway {
-        building: "rose_home".to_string(),
-        location: "basement".to_string(),
-        time: None,
-        gateway: "bdsm_chest".to_string(),
-        any_time_disabled: true,
-        message: "It's locked".to_string(),
-        unlockable_by_item: Some(("rose_bdsm_chest_key".to_string(), 1)),
-    });
-    add_disabled_gateway(player, DisabledGateway {
-        building: "mall".to_string(),
-        location: "facade".to_string(),
-        time: None,
-        gateway: "parking_lot".to_string(),
-        any_time_disabled: true,
-        message: "I don't have a car yet".to_string(),
-        unlockable_by_item: None,
-    });
-    add_disabled_gateway(player, DisabledGateway {
-        building: "mall".to_string(),
-        location: "main_floor".to_string(),
-        time: None,
-        gateway: "secret_ardulin_shop".to_string(),
-        any_time_disabled: true,
-        message: "Who are you, boy without the password?".to_string(),
-        unlockable_by_item: None,
-    });
-    add_disabled_gateway(player, DisabledGateway {
-        building: "mall".to_string(),
-        location: "second_floor".to_string(),
-        time: None,
-        gateway: "computer_store".to_string(),
-        any_time_disabled: true,
-        message: "Wish I could afford a new computer...".to_string(),
-        unlockable_by_item: None,
-    });
-    add_disabled_gateway(player, DisabledGateway {
-        building: "rose_home".to_string(),
-        location: "amy_bedroom".to_string(),
-        time: None,
-        gateway: "papers".to_string(),
-        any_time_disabled: true,
-        message: "It's some kind of essay...".to_string(),
-        unlockable_by_item: None,
-    });
-    add_disabled_gateway(player, DisabledGateway {
-        building: "rose_home".to_string(),
-        location: "hallway".to_string(),
-        time: None,
-        gateway: "rose_bedroom".to_string(),
-        any_time_disabled: true,
-        message: "Mom's door is locked...".to_string(),
-        unlockable_by_item: None,
-    });
-    add_disabled_gateway(player, DisabledGateway {
-        building: "rose_home".to_string(),
-        location: "sara_bedroom".to_string(),
-        time: None,
-        gateway: "wardrobe".to_string(),
-        any_time_disabled: true,
-        message: "Sara locked it...".to_string(),
-        unlockable_by_item: None,
-    });
-    add_disabled_gateway(player, DisabledGateway {
-        building: "rose_home".to_string(),
-        location: "stella_bedroom".to_string(),
-        time: None,
-        gateway: "diary".to_string(),
-        any_time_disabled: true,
-        message: "Is this her diary?".to_string(),
-        unlockable_by_item: None,
-    });
-    add_disabled_gateway(player, DisabledGateway {
-        building: "rose_home".to_string(),
-        location: "bedroom_hallway".to_string(),
-        time: Some(3),
-        gateway: "amy_bedroom".to_string(),
-        any_time_disabled: false,
-        message: "Amy's room is locked".to_string(),
-        unlockable_by_item: None,
-    });
+    #[test]
+    fn dev_mode_exit_uses_the_authored_location_route() {
+        let player = dev_player("school", "sophia_classroom");
 
-    add_disabled_gateway(player, DisabledGateway {
-        building: "rose_home".to_string(),
-        location: "hallway".to_string(),
-        time: Some(3),
-        gateway: "stella_bedroom".to_string(),
-        any_time_disabled: false,
-        message: "Stella's room is locked".to_string(),
-        unlockable_by_item: None,
-    });
+        let location = get_location(&player);
 
-    add_disabled_gateway(player, DisabledGateway {
-        building: "rose_home".to_string(),
-        location: "hallway".to_string(),
-        time: None,
-        gateway: "rose_bedroom".to_string(),
-        any_time_disabled: true,
-        message: "Mom would be mad if I went in her room".to_string(),
-        unlockable_by_item: None,
-    });
+        assert!(location.exit);
+        assert_eq!(
+            location.exit_location.as_deref(),
+            Some("school_main_hallway")
+        );
+        assert_eq!(location.exit_building.as_deref(), Some("school"));
+    }
 
-    add_disabled_gateway(player, DisabledGateway {
-        building: "mina_home".to_string(),
-        location: "kitchen".to_string(),
-        time: None,
-        gateway: "basement".to_string(),
-        any_time_disabled: true,
-        message: "It's locked".to_string(),
-        unlockable_by_item: Some(("mina_basement_key".to_string(), 1)),
-    });
+    #[test]
+    fn dev_mode_facade_exit_uses_the_overworld_route() {
+        let player = dev_player("school", "facade");
+        let rules = &crate::game_config::get().world_rules;
 
-    add_disabled_gateway(player, DisabledGateway {
-        building: "mina_home".to_string(),
-        location: "basement".to_string(),
-        time: None,
-        gateway: "chest".to_string(),
-        any_time_disabled: true,
-        message: "It's locked".to_string(),
-        unlockable_by_item: Some(("mina_chest_key".to_string(), 1)),
-    });
+        let location = get_location(&player);
 
+        assert!(location.exit);
+        assert_eq!(
+            location.exit_location.as_deref(),
+            Some(rules.facade_exit.exit_location.as_str())
+        );
+        assert_eq!(
+            location.exit_building.as_deref(),
+            Some(rules.facade_exit.exit_building.as_str())
+        );
+    }
 
-    add_disabled_gateway(player, DisabledGateway {
-        building: "susie_home".to_string(),
-        location: "basement".to_string(),
-        time: None,
-        gateway: "catacombs".to_string(),
-        any_time_disabled: true,
-        message: "This gate is locked".to_string(),
-        unlockable_by_item: Some(("susie_catacombs_key".to_string(), 1)),
-    });
+    fn player_with_quest_activator(initiator: &str) -> Player {
+        let mut player = crate::player::default_player();
+        player.building = "mina_home".to_string();
+        player.location = "living_room".to_string();
+        player.time = 2;
+        player.character_activations.clear();
+        player.all_quests.quests.clear();
+        player.all_quests.quests.insert(
+            "main".to_string(),
+            vec![Quest {
+                quest_main_character: "main".to_string(),
+                quest_item: vec![QuestItem {
+                    building: player.building.clone(),
+                    location: player.location.clone(),
+                    time: player.time,
+                    initiator: initiator.to_string(),
+                    ..QuestItem::default()
+                }],
+                ..Quest::default()
+            }],
+        );
+        player
+    }
 
-    
+    #[test]
+    fn character_quest_activator_gets_default_appearance_without_persisting() {
+        let player = player_with_quest_activator("MiNa");
 
-    // let city_gateways = get_gateways("world", "city", &0).unwrap();
-    // for gw in city_gateways {
-    //     if gw.leading_to_location != "mina_home" && gw.leading_to_location != "school" && gw.leading_to_location != "hospital" && gw.leading_to_location != "susie_home" {
-    //         if gw.leading_to_location == "rose_home" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Mom is still in New York".to_string(),
-    //                 unlockable_by_item: None,
-    //             });
-    //         } else if gw.leading_to_location == "lin_home" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Lin's dad is really scary".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "lin_home" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Lin's dad is really scary".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "factory" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "The factory is way too far".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "warehouse" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "I wonder what they're storing in there".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "forest_lodge" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Wonder who lives in there".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "winter_town" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "What's happening in the mountains?".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "ardulin" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "There is something off about those peaks".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "gate_of_ardulin" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Looks like some kind of train station at the base of the mountain".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "castle" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Why is there a castle in this remote place?".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "island_shed" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "If I had a boat, i could check it out".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "beach_bar" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Mom wouldn't like me going to a bar".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "lisa_home" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Lisa lives here. Not chancing it".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "isabel_home" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "I believe Isabel lives here".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "restaurant" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "A nice place for a date".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "hostel" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "I wonder who runs this place".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "highend_apartments" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Wish I could afford this place".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "brown_apartments" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "This looks like some soviet building".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "light_brown_apartments2" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "What an ugly building".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "blue_apartments" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "I believe some of my classmates live here".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "red_apartments" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "I think this will get demolished soon".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "stadium" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Does Xes city even have a sports team?".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "bakery" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "I should get Mina some cakes sometime".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "office" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Mina works here but I don't think I can go in".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "nightbar" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "I don't think they would let me in".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "french_fries" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "This seems unhealthy".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "convenience_store" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "It's still closed".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "green_apartments" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Doesn't someone I know live here?".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "light_brown_apartments" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "This building seems unstable".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "mall" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Wish I had some money".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "police" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "I don't have any business here".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "hotel" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Not a lot of tourists here".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "bank" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "I'm broke".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "city_hall" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "I shouldn't go in there".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "bobby_home" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Bobby lives here".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "kathy_home" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "This is a nice house".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "mayor_home" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "This is the mayor's residence".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "park" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Who even goes walking in this park?".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "barn" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Who builds a barn in the middle of the city?".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "nightclub" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "I shouldn't go to a nightclub".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "airport" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "I wish mom would return".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else if gw.leading_to_location == "trucy_home" {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "Aunt Trucy lives here".to_string(),
-    //                 unlockable_by_item: None,
-    //             });    
-    //         } else {
-    //             add_disabled_gateway(player, DisabledGateway {
-    //                 building: "world".to_string(),
-    //                 location: "city".to_string(),
-    //                 time: None, 
-    //                 gateway: gw.leading_to_location.clone(),
-    //                 any_time_disabled: true,
-    //                 message: "I can't go in here yet".to_string(),
-    //                 unlockable_by_item: None,
-    //             });
-    //         }
-    //     }
-    // }
-  
+        let activation = check_character_activation(&player).expect("Mina should be visible");
+
+        assert_eq!(activation.character, "mina");
+        assert_eq!(
+            activation.displayed_characters,
+            vec![("mina".to_string(), "default".to_string())]
+        );
+        assert!(player.character_activations.is_empty());
+    }
+
+    #[test]
+    fn non_character_quest_activator_does_not_create_character() {
+        let player = player_with_quest_activator("sleep");
+
+        assert!(check_character_activation(&player).is_none());
+    }
+
+    #[test]
+    fn matching_explicit_activation_preserves_appearance_details() {
+        let mut player = player_with_quest_activator("mina");
+        player.day_of_the_week = 2;
+        player.character_activations.insert(
+            (player.building.clone(), player.location.clone()),
+            CharacterActivation {
+                character: "mina".to_string(),
+                displayed_characters: vec![("mina".to_string(), "pajamas".to_string())],
+                time: player.time,
+                days: Some(vec![2, 4]),
+                position: None,
+            },
+        );
+
+        let activation = check_character_activation(&player).expect("Mina should be visible");
+
+        assert_eq!(
+            activation.displayed_characters,
+            vec![("mina".to_string(), "pajamas".to_string())]
+        );
+        assert_eq!(activation.days, Some(vec![2, 4]));
+    }
+
+    #[test]
+    fn explicit_activation_days_are_enforced() {
+        let mut player = player_with_quest_activator("mina");
+        player.day_of_the_week = 3;
+        player.all_quests.quests.clear();
+        player.character_activations.insert(
+            (player.building.clone(), player.location.clone()),
+            CharacterActivation {
+                character: "mina".to_string(),
+                displayed_characters: vec![("mina".to_string(), "pajamas".to_string())],
+                time: player.time,
+                days: Some(vec![2, 4]),
+                position: None,
+            },
+        );
+
+        assert!(check_character_activation(&player).is_none());
+    }
+
+    #[test]
+    fn different_explicit_character_is_kept_beside_quest_activator() {
+        let mut player = player_with_quest_activator("mina");
+        player.character_activations.insert(
+            (player.building.clone(), player.location.clone()),
+            CharacterActivation {
+                character: "susie".to_string(),
+                displayed_characters: vec![("susie".to_string(), "casual".to_string())],
+                time: player.time,
+                days: None,
+                position: None,
+            },
+        );
+
+        let activation = check_character_activation(&player).expect("the cast should be visible");
+
+        assert_eq!(activation.character, "mina");
+        assert_eq!(
+            activation.displayed_characters,
+            vec![
+                ("susie".to_string(), "casual".to_string()),
+                ("mina".to_string(), "default".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn implicit_character_disappears_when_quest_step_is_completed() {
+        let mut player = player_with_quest_activator("mina");
+        player.all_quests.quests.get_mut("main").unwrap()[0].quest_item[0].completed = true;
+
+        assert!(check_character_activation(&player).is_none());
+    }
+
+    #[test]
+    fn multiple_scheduled_presences_are_independently_resolved() {
+        let mut player = player_with_quest_activator("sleep");
+        player.day_of_the_week = 2;
+        for character in ["mina", "susie"] {
+            let id = format!("living-room-{}", character);
+            player.character_presences.insert(
+                id.clone(),
+                crate::player::CharacterPresence {
+                    id,
+                    character: character.to_string(),
+                    displayed_characters: vec![(character.to_string(), "default".to_string())],
+                    building: player.building.clone(),
+                    location: player.location.clone(),
+                    times: vec![player.time],
+                    days: Some(vec![2]),
+                    dialogue_id: None,
+                    priority: 0,
+                    condition: None,
+                    position: None,
+                },
+            );
+        }
+
+        let active = active_character_activations(&player);
+        assert_eq!(active.len(), 2);
+        assert!(active.iter().any(|entry| entry.character == "mina"));
+        assert!(active.iter().any(|entry| entry.character == "susie"));
+    }
+
+    #[test]
+    fn independent_groups_never_share_a_stage_slot() {
+        let mut player = player_with_quest_activator("sleep");
+        player.day_of_the_week = 2;
+        for character in ["mina", "susie"] {
+            let id = format!("living-room-{}", character);
+            player.character_presences.insert(
+                id.clone(),
+                crate::player::CharacterPresence {
+                    id,
+                    character: character.to_string(),
+                    displayed_characters: vec![(character.to_string(), "default".to_string())],
+                    building: player.building.clone(),
+                    location: player.location.clone(),
+                    times: vec![player.time],
+                    days: Some(vec![2]),
+                    dialogue_id: None,
+                    priority: 0,
+                    condition: None,
+                    position: None,
+                },
+            );
+        }
+
+        let location = get_location(&player);
+        let characters = location.characters.expect("both groups should be placed");
+        assert_eq!(characters.len(), 2);
+        assert_ne!(
+            (characters[0].position.x, characters[0].position.y),
+            (characters[1].position.x, characters[1].position.y)
+        );
+    }
+
+    #[test]
+    fn quest_cast_stands_beside_the_initiator_as_one_group() {
+        let mut player = player_with_quest_activator("mina");
+        player.all_quests.step_staging.insert(
+            ("main".to_string(), 0, 0),
+            crate::quests::QuestStepStaging {
+                cast: vec!["mina".to_string(), "susie".to_string()],
+                position: None,
+            },
+        );
+
+        let active = active_character_activations(&player);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].character, "mina");
+        assert_eq!(
+            active[0].displayed_characters,
+            vec![
+                ("mina".to_string(), "default".to_string()),
+                ("susie".to_string(), "default".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn quest_cast_suppresses_an_ambient_activation_for_the_same_character() {
+        let mut player = player_with_quest_activator("mina");
+        player.all_quests.step_staging.insert(
+            ("main".to_string(), 0, 0),
+            crate::quests::QuestStepStaging {
+                cast: vec!["mina".to_string(), "susie".to_string()],
+                position: None,
+            },
+        );
+        player.character_presences.insert(
+            "ambient-susie".to_string(),
+            crate::player::CharacterPresence {
+                id: "ambient-susie".to_string(),
+                character: "susie".to_string(),
+                displayed_characters: vec![("susie".to_string(), "casual".to_string())],
+                building: player.building.clone(),
+                location: player.location.clone(),
+                times: vec![player.time],
+                days: None,
+                dialogue_id: None,
+                // Quest ownership must win even over an unusually high ambient priority.
+                priority: i32::MAX,
+                condition: None,
+                position: Some("right".to_string()),
+            },
+        );
+
+        let active = active_character_activations(&player);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].character, "mina");
+        assert_eq!(
+            active[0].displayed_characters,
+            vec![
+                ("mina".to_string(), "default".to_string()),
+                ("susie".to_string(), "default".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn quest_step_position_selects_its_stage_slot() {
+        let mut player = player_with_quest_activator("mina");
+        player.all_quests.step_staging.insert(
+            ("main".to_string(), 0, 0),
+            crate::quests::QuestStepStaging {
+                cast: Vec::new(),
+                position: Some("right".to_string()),
+            },
+        );
+
+        let location = get_location(&player);
+        let characters = location.characters.expect("mina should be placed");
+        let expected = crate::stage_positions::get("right").expect("right slot must exist");
+        assert_eq!(characters[0].position.x, expected.x);
+        assert_eq!(characters[0].position.y, expected.y);
+    }
+
+    #[test]
+    fn legacy_gateway_defaults_to_the_current_building() {
+        let gateway: GateWay = serde_json::from_str(
+            r#"{
+                "leading_to_location":"hall",
+                "position":{"x":1.0,"y":2.0,"width":3.0,"height":4.0},
+                "exit_building":"map"
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(gateway.gateway_id(), "hall");
+        assert_eq!(gateway.destination_building("school"), "school");
+        assert!(!gateway.leads_to_another_building("school"));
+        assert!(gateway.visual.is_location_art());
+    }
+
+    #[test]
+    fn arrow_gateway_visual_round_trips_through_json() {
+        let gateway: GateWay = serde_json::from_str(
+            r#"{
+                "id":"stairs_up",
+                "leading_to_location":"second_floor",
+                "position":{"x":1.0,"y":2.0,"width":120.0,"height":120.0},
+                "visual":{"type":"arrow","rotation_degrees":90.0}
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(gateway.visual.arrow_rotation_degrees(), Some(90.0));
+        let serialized = serde_json::to_value(&gateway).unwrap();
+        assert_eq!(serialized["visual"]["type"], "arrow");
+        assert_eq!(serialized["visual"]["rotation_degrees"], 90.0);
+    }
+
+    #[test]
+    fn arrow_sync_replaces_other_arrows_but_keeps_that_configs_art_gateways() {
+        let other_art = GateWay {
+            id: Some("hall".to_string()),
+            leading_to_location: "hall".to_string(),
+            ..GateWay::default()
+        };
+        let stale_arrow = GateWay {
+            id: Some("arrow_gateway_1".to_string()),
+            leading_to_location: "old_destination".to_string(),
+            visual: GatewayVisual::Arrow {
+                rotation_degrees: 0.0,
+            },
+            ..GateWay::default()
+        };
+        let current_arrow = GateWay {
+            id: Some("arrow_gateway_2".to_string()),
+            leading_to_location: "second_floor".to_string(),
+            visual: GatewayVisual::Arrow {
+                rotation_degrees: 90.0,
+            },
+            ..GateWay::default()
+        };
+        // Art gateways from the current time must not leak into the other config: their
+        // assets are discovered per time-of-day directory and may not exist there.
+        let current_art = GateWay {
+            id: Some("day_only_door".to_string()),
+            ..GateWay::default()
+        };
+
+        let merged = merge_arrow_gateways(
+            vec![other_art, stale_arrow],
+            &[current_art, current_arrow],
+        );
+
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].gateway_id(), "hall");
+        assert!(merged[0].visual.is_location_art());
+        assert_eq!(merged[1].gateway_id(), "arrow_gateway_2");
+        assert_eq!(merged[1].visual.arrow_rotation_degrees(), Some(90.0));
+    }
+
+    #[test]
+    fn explicit_gateway_destination_can_change_buildings() {
+        let gateway: GateWay = serde_json::from_str(
+            r#"{
+                "id":"ardulin_portal",
+                "leading_to_building":"ardulin",
+                "leading_to_location":"courtyard",
+                "position":{"x":1.0,"y":2.0,"width":3.0,"height":4.0}
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(gateway.gateway_id(), "ardulin_portal");
+        assert_eq!(gateway.destination_building("mina_home"), "ardulin");
+        assert!(gateway.leads_to_another_building("mina_home"));
+    }
+
+    #[test]
+    fn nested_gateway_asset_discovers_its_destination_building() {
+        let unique = format!(
+            "game-gateway-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        let nested = root.join("ardulin");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("courtyard.webp"), []).unwrap();
+
+        let mut gateways = Vec::new();
+        assert!(discover_gateway_assets(&mut gateways, &root));
+        assert_eq!(gateways.len(), 1);
+        assert_eq!(gateways[0].gateway_id(), "courtyard");
+        assert_eq!(gateways[0].destination_building("mina_home"), "ardulin");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

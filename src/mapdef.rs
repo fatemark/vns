@@ -38,6 +38,12 @@ pub struct GatewaySpec {
     pub blocked_message: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+pub struct PurchaseMessageSpec {
+    pub sender: String,
+    pub message: String,
+}
+
 // Mirrors TileDevelopmentInfo but carries a position and omits the runtime `player_owned` field.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct DevelopmentSpec {
@@ -50,6 +56,19 @@ pub struct DevelopmentSpec {
     pub mandated_building: Option<String>,
     pub name: Option<String>,
     pub max_level: i32,
+    #[serde(default)]
+    pub allowed_actions: Vec<String>,
+    // Optional persistent dialogue/quest flag set to 1 when this tile is bought.
+    #[serde(default)]
+    pub purchase_variable: Option<String>,
+    // Optional story gate: the Buy action and sale marker stay hidden until this variable is 1.
+    #[serde(default)]
+    pub purchase_requires_variable: Option<String>,
+    #[serde(default)]
+    pub purchase_blocked_message: Option<String>,
+    // Optional phone message delivered immediately after a successful tile purchase.
+    #[serde(default)]
+    pub purchase_message: Option<PurchaseMessageSpec>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -133,8 +152,8 @@ impl MapDefinition {
 
 pub fn load_map_definition(name: &str) -> Result<MapDefinition, String> {
     let path = format!("resources/maps/{}.json", name);
-    let contents = std::fs::read_to_string(&path)
-        .map_err(|e| format!("failed to read {}: {}", path, e))?;
+    let contents =
+        std::fs::read_to_string(&path).map_err(|e| format!("failed to read {}: {}", path, e))?;
     let def: MapDefinition =
         serde_json::from_str(&contents).map_err(|e| format!("failed to parse {}: {}", path, e))?;
     // Validate eagerly so a malformed map fails loudly at load, not mid-draw.
@@ -142,6 +161,7 @@ pub fn load_map_definition(name: &str) -> Result<MapDefinition, String> {
     Ok(def)
 }
 
+#[allow(dead_code)] // Editor-facing API; the runtime currently only loads definitions.
 pub fn save_map_definition(def: &MapDefinition) -> Result<(), String> {
     let path = format!("resources/maps/{}.json", def.name);
     if let Some(dir) = std::path::Path::new(&path).parent() {

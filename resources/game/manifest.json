@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "ambience": "ambience.json",
+  "characters": "characters.json",
+  "new_game": "new_game.json",
+  "quests": ["quests/main.json"],
+  "phone": "phone.json",
+  "world_rules": "world_rules.json",
+  "presentation": "presentation.json",
+  "tuning": "tuning.json",
+  "minigames": ["minigames/traffic_runner.json", "minigames/crown_court.json"]
+}

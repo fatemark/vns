@@ -1,0 +1,934 @@
+//! Shared drawing primitives: the shader bundle every screen draws with, the panel/glass styles,
+//! and the stroked-text and image helpers the individual screens compose their UI from.
+
+use ggez::graphics::{self, Color, DrawParam, Drawable, Image, ShaderParams};
+use ggez::{Context, GameResult};
+
+use crevice::std140::{AsStd140, Vec4 as Std140Vec4};
+
+use crate::image_cache::ImageCache;
+use crate::locations::Location;
+use crate::movie::{movie_transform, MovieDisplayType, MovieViewport};
+use crate::{game_config, world};
+
+#[derive(AsStd140)]
+pub(crate) struct BlurUniforms {
+    pub(crate) blur_direction_x: f32,
+    pub(crate) blur_direction_y: f32,
+    pub(crate) resolution_x: f32,
+    pub(crate) resolution_y: f32,
+    pub(crate) blur_amount: f32,
+}
+
+// Group related controls into vec4s so the Rust and WGSL std140 layouts remain explicit and the
+// derive does not have to evaluate offsets for a long list of individual scalar fields.
+#[derive(AsStd140)]
+pub(crate) struct GlassUniforms {
+    pub(crate) resolution_rect: Std140Vec4,
+    pub(crate) tint_top: Std140Vec4,
+    pub(crate) tint_bottom: Std140Vec4,
+    pub(crate) geometry: Std140Vec4,
+    pub(crate) optics: Std140Vec4,
+    pub(crate) bevel: Std140Vec4,
+}
+
+pub struct Shaders {
+    pub glow_shader: graphics::Shader,
+    pub blur_shader: graphics::Shader,
+    pub grayscale_shader: graphics::Shader,
+    pub tile_night_shader: graphics::Shader,
+    pub erosion_shader: graphics::Shader,
+    pub glass_shader: graphics::Shader,
+    pub(crate) shader_params: ShaderParams<BlurUniforms>,
+    pub(crate) shader_params_second_pass: ShaderParams<BlurUniforms>,
+}
+
+// check if image is in cache, if not, add it
+pub fn check_image_cache<'a>(
+    image_cache: &'a mut ImageCache,
+    ctx: &Context,
+    path: &str,
+) -> GameResult<&'a Image> {
+    image_cache.get(ctx, path)
+}
+
+// Visual style for a raised UI panel. Composes a soft drop shadow, a base fill, a top gloss
+// sheen, a border, and a thin inner highlight so panels read as lit-from-above instead of flat.
+#[derive(Clone)]
+pub struct PanelStyle {
+    pub base_color: Color,
+    pub border_color: Color,
+    pub border_width: f32,
+    // Strength of the white sheen over the top of the panel (0.0 = none, ~0.18 = glossy).
+    pub gloss: f32,
+    // Opacity of the drop shadow (0.0 = no shadow).
+    pub shadow_alpha: f32,
+    // How far the drop shadow extends down/right, in pixels (scale this for large panels).
+    pub shadow_offset: f32,
+    // Thin bright line just inside the border, the glossy "lip".
+    pub highlight: bool,
+}
+
+// Optical controls for a backdrop-sampling glass panel. Clear and frosted glass use the same
+// rendering path; the presets only change how strongly the backdrop is blurred and treated.
+pub struct GlassStyle {
+    pub tint_top: Color,
+    pub tint_bottom: Color,
+    pub blur: f32,
+    pub refraction: f32,
+    pub saturation: f32,
+    pub grain: f32,
+    pub bevel_light: f32,
+    pub bevel_dark: f32,
+    pub sheen: f32,
+    // Final compositing opacity. Values below 1.0 make glass an optical overlay on an existing
+    // colored control instead of replacing that control's complete background.
+    pub opacity: f32,
+}
+
+impl GlassStyle {
+    pub fn clear(tint_top: Color, tint_bottom: Color) -> Self {
+        GlassStyle {
+            tint_top,
+            tint_bottom,
+            blur: 0.75,
+            refraction: 3.0,
+            saturation: 1.0,
+            grain: 0.001,
+            bevel_light: 0.16,
+            bevel_dark: 0.08,
+            sheen: 0.025,
+            opacity: 1.0,
+        }
+    }
+
+    pub fn frosted(tint_top: Color, tint_bottom: Color) -> Self {
+        GlassStyle {
+            tint_top,
+            tint_bottom,
+            blur: 12.0,
+            refraction: 16.0,
+            saturation: 1.18,
+            grain: 0.02,
+            bevel_light: 0.55,
+            bevel_dark: 0.30,
+            sheen: 0.06,
+            opacity: 1.0,
+        }
+    }
+}
+
+impl PanelStyle {
+    // A glossy raised panel with sensible defaults; tweak fields after if needed.
+    pub fn glossy(base_color: Color, border_color: Color) -> Self {
+        PanelStyle {
+            base_color,
+            border_color,
+            border_width: 4.0,
+            gloss: 0.16,
+            shadow_alpha: 0.32,
+            shadow_offset: 6.0,
+            highlight: true,
+        }
+    }
+}
+
+// Compact mobile-game resource bar: a transparent glass-like track, a colored capacity fill, a
+// small upper shine, and a crisp black outline. Icon and value are drawn on top by the caller.
+pub(crate) fn draw_resource_bar(
+    ctx: &mut Context,
+    canvas: &mut graphics::Canvas,
+    rect: graphics::Rect,
+    radius: f32,
+    fill_color: Color,
+    percentage: f32,
+) -> GameResult {
+    let outline_width = 3.0;
+    // Stroke geometry is centered on `rect`, so only half of its width lies inside the bar. Match
+    // that inner edge exactly; using the full width leaves a visible transparent seam.
+    let inset = outline_width * 0.5;
+    let inner_rect = graphics::Rect::new(
+        rect.x + inset,
+        rect.y + inset,
+        (rect.w - inset * 2.0).max(0.0),
+        (rect.h - inset * 2.0).max(0.0),
+    );
+    let inner_radius = (radius - inset)
+        .max(0.0)
+        .min(inner_rect.w * 0.5)
+        .min(inner_rect.h * 0.5);
+
+    let shadow = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::fill(),
+        graphics::Rect::new(rect.x + 3.0, rect.y + 4.0, rect.w, rect.h),
+        radius,
+        Color::new(0.0, 0.0, 0.0, 0.48),
+    )?;
+    canvas.draw(&shadow, DrawParam::default());
+
+    let track = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::fill(),
+        inner_rect,
+        inner_radius,
+        Color::new(0.70, 0.78, 0.88, 0.14),
+    )?;
+    canvas.draw(&track, DrawParam::default());
+
+    let track_shine = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::fill(),
+        graphics::Rect::new(
+            inner_rect.x,
+            inner_rect.y,
+            inner_rect.w,
+            inner_rect.h * 0.38,
+        ),
+        inner_radius.min(inner_rect.h * 0.19),
+        Color::new(1.0, 1.0, 1.0, 0.10),
+    )?;
+    canvas.draw(&track_shine, DrawParam::default());
+
+    let inner_w = inner_rect.w;
+    let inner_h = inner_rect.h;
+    let fill_w = inner_w * percentage.clamp(0.0, 1.0);
+    if fill_w > 0.0 && inner_h > 0.0 {
+        let fill_rect = graphics::Rect::new(inner_rect.x, inner_rect.y, fill_w, inner_h);
+        let fill_radius = (radius - inset)
+            .max(0.0)
+            .min(fill_w * 0.5)
+            .min(inner_h * 0.5);
+        let fill = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::fill(),
+            fill_rect,
+            fill_radius,
+            fill_color,
+        )?;
+        canvas.draw(&fill, DrawParam::default());
+
+        let shine_rect =
+            graphics::Rect::new(fill_rect.x, fill_rect.y, fill_rect.w, fill_rect.h * 0.42);
+        let shine = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::fill(),
+            shine_rect,
+            fill_radius.min(shine_rect.h * 0.5),
+            Color::new(1.0, 1.0, 1.0, 0.22),
+        )?;
+        canvas.draw(&shine, DrawParam::default());
+    }
+
+    let outline = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::Stroke(
+            graphics::StrokeOptions::default().with_line_width(outline_width),
+        ),
+        rect,
+        radius,
+        Color::BLACK,
+    )?;
+    canvas.draw(&outline, DrawParam::default());
+
+    Ok(())
+}
+
+// Draw a composed, glossy rounded panel. Replaces the flat fill+stroke pairs used across the UI.
+pub fn draw_panel(
+    ctx: &mut Context,
+    canvas: &mut graphics::Canvas,
+    rect: graphics::Rect,
+    radius: f32,
+    style: &PanelStyle,
+) -> GameResult {
+    // 1. Soft drop shadow: a few offset copies, nearest darkest, drawn back-to-front.
+    if style.shadow_alpha > 0.0 {
+        let layers = 4;
+        for i in (1..=layers).rev() {
+            let f = i as f32 / layers as f32;
+            let off = style.shadow_offset * f;
+            let alpha = style.shadow_alpha * (1.0 - (i as f32 - 1.0) / layers as f32);
+            let shadow_rect = graphics::Rect::new(rect.x + off, rect.y + off, rect.w, rect.h);
+            let mesh = graphics::Mesh::new_rounded_rectangle(
+                ctx,
+                graphics::DrawMode::fill(),
+                shadow_rect,
+                radius,
+                Color::new(0.0, 0.0, 0.0, alpha),
+            )?;
+            canvas.draw(&mesh, DrawParam::default());
+        }
+    }
+
+    // 2. Base fill.
+    let base = graphics::Mesh::new_rounded_rectangle(
+        ctx,
+        graphics::DrawMode::fill(),
+        rect,
+        radius,
+        style.base_color,
+    )?;
+    canvas.draw(&base, DrawParam::default());
+
+    // 3. Gloss sheen over the top ~55%, fading the panel from bright top to darker bottom.
+    if style.gloss > 0.0 {
+        let gloss_rect = graphics::Rect::new(rect.x, rect.y, rect.w, rect.h * 0.55);
+        let gloss = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::fill(),
+            gloss_rect,
+            radius,
+            Color::new(1.0, 1.0, 1.0, style.gloss),
+        )?;
+        canvas.draw(&gloss, DrawParam::default());
+    }
+
+    // 4. Border.
+    if style.border_width > 0.0 {
+        let border = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::Stroke(
+                graphics::StrokeOptions::default().with_line_width(style.border_width),
+            ),
+            rect,
+            radius,
+            style.border_color,
+        )?;
+        canvas.draw(&border, DrawParam::default());
+    }
+
+    // 5. Thin bright inner highlight line (the glossy lip).
+    if style.highlight {
+        let inset = style.border_width + 2.0;
+        let hl_rect = graphics::Rect::new(
+            rect.x + inset,
+            rect.y + inset,
+            (rect.w - 2.0 * inset).max(0.0),
+            (rect.h - 2.0 * inset).max(0.0),
+        );
+        let hl = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(1.5)),
+            hl_rect,
+            (radius - inset).max(0.0),
+            Color::new(1.0, 1.0, 1.0, 0.22),
+        )?;
+        canvas.draw(&hl, DrawParam::default());
+    }
+
+    Ok(())
+}
+
+// Draw a frosted-glass panel. `backdrop` must be a window-sized capture of everything behind the
+// panel (texel == screen pixel); the glass shader samples it at each fragment's screen position,
+// blurs and tints it, and masks the result to a rounded rectangle. `resolution` is the window size
+// the backdrop was captured at. Build a fresh ShaderParams per call so callers holding only an
+// immutable &Shaders can still use it.
+pub fn draw_glass_panel(
+    ctx: &mut Context,
+    canvas: &mut graphics::Canvas,
+    glass_shader: &graphics::Shader,
+    image_cache: &mut ImageCache,
+    backdrop: &Image,
+    resolution: (f32, f32),
+    rect: graphics::Rect,
+    radius: f32,
+    style: &GlassStyle,
+) -> GameResult {
+    let uniforms = GlassUniforms {
+        resolution_rect: Std140Vec4 {
+            x: resolution.0,
+            y: resolution.1,
+            z: rect.w,
+            w: rect.h,
+        },
+        tint_top: Std140Vec4 {
+            x: style.tint_top.r,
+            y: style.tint_top.g,
+            z: style.tint_top.b,
+            w: style.tint_top.a,
+        },
+        tint_bottom: Std140Vec4 {
+            x: style.tint_bottom.r,
+            y: style.tint_bottom.g,
+            z: style.tint_bottom.b,
+            w: style.tint_bottom.a,
+        },
+        geometry: Std140Vec4 {
+            x: radius,
+            y: style.blur,
+            z: rect.x,
+            w: rect.y,
+        },
+        optics: Std140Vec4 {
+            x: style.refraction,
+            y: style.saturation,
+            z: style.grain,
+            w: style.sheen,
+        },
+        bevel: Std140Vec4 {
+            x: style.bevel_light,
+            y: style.bevel_dark,
+            z: style.opacity,
+            w: 0.0,
+        },
+    };
+
+    // Render the panel into its own offscreen image, NOT straight onto `canvas`. The glass shader
+    // uses group(3) params, and ggez never unbinds params once set (set_default_shader only resets
+    // the shader) — so drawing glass directly on `canvas` leaves the GlassUniforms bind group at
+    // group 3, and the next default-shader draw (e.g. the menu video) trips a "bind group at index 3
+    // incompatible" validation crash. Compositing an offscreen image back with the default shader
+    // keeps the param state fully contained (same approach as draw_image_with_blur). The shader
+    // re-derives true screen position from origin_x/origin_y, so backdrop sampling stays correct.
+    // The target comes from the render-target pool: allocating a texture per panel per frame is
+    // what made dragging UI feel laggy.
+    let panel_w = rect.w.max(1.0).ceil() as u32;
+    let panel_h = rect.h.max(1.0).ceil() as u32;
+    let panel_img = image_cache.acquire_render_target(ctx, panel_w, panel_h);
+
+    // Params are rebuilt per call: ggez 0.9.3's ShaderParams::set_uniforms binds the whole arena
+    // buffer, so its dynamic offset overruns on the second update in a frame (validation crash).
+    // A small bind-group build per panel is cheap next to the texture allocations the pool avoids.
+    let params = graphics::ShaderParamsBuilder::new(&uniforms).build(ctx);
+    {
+        let mut panel_canvas = graphics::Canvas::from_image(
+            ctx,
+            panel_img.clone(),
+            Some(Color::new(0.0, 0.0, 0.0, 0.0)),
+        );
+        panel_canvas.set_shader(glass_shader);
+        panel_canvas.set_shader_params(&params);
+        panel_canvas.draw(
+            backdrop,
+            DrawParam::default().dest([0.0, 0.0]).scale([
+                rect.w / backdrop.width() as f32,
+                rect.h / backdrop.height() as f32,
+            ]),
+        );
+        panel_canvas.set_default_shader();
+        panel_canvas.finish(ctx)?;
+    }
+
+    canvas.draw(&panel_img, DrawParam::default().dest([rect.x, rect.y]));
+
+    Ok(())
+}
+
+pub(crate) fn transparent_placeholder_image(ctx: &mut Context) -> Image {
+    // 1x1 transparent pixel so gateway index alignment is preserved when hover art is absent.
+    Image::from_pixels(
+        ctx,
+        &[0, 0, 0, 0],
+        graphics::ImageFormat::Rgba8UnormSrgb,
+        1,
+        1,
+    )
+}
+
+pub(crate) fn get_gateway_hover_images(
+    image_cache: &mut ImageCache,
+    ctx: &mut Context,
+    building: &str,
+    location: &Location,
+    time: &u8,
+) -> GameResult<Vec<(Image, bool)>> {
+    let gateway_hover_images = if let Some(gateways) = &location.gateways {
+        let mut images = Vec::new();
+        for gateway in gateways {
+            let hover_path = world::gateway_hover_image_path(
+                building,
+                &location.name,
+                gateway,
+                game_config::is_day(*time),
+            );
+            // Missing hover art must not abort world entry (same philosophy as location BGs).
+            // Keep a placeholder so gateway indices still line up for hit-testing / hover flags.
+            match check_image_cache(image_cache, ctx, &hover_path) {
+                Ok(image) => {
+                    println!("added image to cache: {:?}", hover_path);
+                    images.push((image.clone(), false));
+                }
+                Err(error) => {
+                    eprintln!(
+                        "gateway hover missing (left gateway active): {} — {}",
+                        hover_path, error
+                    );
+                    images.push((transparent_placeholder_image(ctx), false));
+                }
+            }
+        }
+        images
+    } else {
+        Vec::new()
+    };
+    Ok(gateway_hover_images)
+}
+
+pub(crate) fn queue_gateway_hover_images(
+    image_cache: &mut ImageCache,
+    building: &str,
+    location: &Location,
+    time: &u8,
+) -> GameResult<()> {
+    if let Some(gateways) = &location.gateways {
+        for gateway in gateways {
+            let hover_path = world::gateway_hover_image_path(
+                building,
+                &location.name,
+                gateway,
+                game_config::is_day(*time),
+            );
+            image_cache.request(&hover_path);
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn calculate_movie_scale_and_position(
+    frame_width: f32,
+    frame_height: f32,
+    viewport_width: f32,
+    viewport_height: f32,
+    offset_x: f32,
+    offset_y: f32,
+    display_type: &MovieDisplayType,
+) -> (f32, f32, f32) {
+    let (dest, scale) = movie_transform(
+        frame_width,
+        frame_height,
+        MovieViewport::new(viewport_width, viewport_height, offset_x, offset_y),
+        display_type,
+    );
+    (scale[0], dest[0], dest[1])
+}
+
+pub(crate) fn draw_image_with_optional_hover(
+    canvas: &mut graphics::Canvas,
+    glow_shader: &graphics::Shader,
+    image: &Image,
+    scale_x: f32,
+    scale_y: f32,
+    x_pos: f32,
+    y_pos: f32,
+    hover: bool,
+    outer_glow_size: f32,
+    base_color: graphics::Color,
+    hover_color: graphics::Color,
+) {
+    if hover {
+        canvas.set_shader(glow_shader);
+        // canvas.draw(image, DrawParam::default()
+        //     .scale([scale_x * (1.0 + outer_glow_size), scale_y  * (1.0 + outer_glow_size)])
+        //     .dest([x_pos - (outer_glow_size * 0.5) * image.width() as f32 * scale_x, y_pos - (outer_glow_size * 0.5) * image.height() as f32 * scale_y])
+        //     .color([1.0, 1.0, 1.0, 1.0]));
+
+        canvas.draw(
+            image,
+            DrawParam::default()
+                .scale([
+                    scale_x + (outer_glow_size / image.width() as f32),
+                    scale_y + (outer_glow_size / image.height() as f32),
+                ])
+                .dest([x_pos - outer_glow_size * 0.5, y_pos - outer_glow_size * 0.5])
+                .color(base_color),
+        );
+
+        canvas.set_default_shader();
+    }
+
+    canvas.draw(
+        image,
+        DrawParam::default()
+            .scale([scale_x, scale_y])
+            .dest([x_pos, y_pos]) // fixed: was scale_y
+            .color(if hover { hover_color } else { base_color }),
+    );
+}
+
+pub fn draw_image_in_grayscale(
+    canvas: &mut graphics::Canvas,
+    grayscale_shader: &graphics::Shader,
+    image: &Image,
+    scale_x: f32,
+    scale_y: f32,
+    x_pos: f32,
+    y_pos: f32,
+) -> GameResult {
+    canvas.set_shader(grayscale_shader);
+    // canvas.draw(image, DrawParam::default()
+    //     .scale([scale_x * (1.0 + outer_glow_size), scale_y  * (1.0 + outer_glow_size)])
+    //     .dest([x_pos - (outer_glow_size * 0.5) * image.width() as f32 * scale_x, y_pos - (outer_glow_size * 0.5) * image.height() as f32 * scale_y])
+    //     .color([1.0, 1.0, 1.0, 1.0]));
+
+    canvas.draw(
+        image,
+        DrawParam::default()
+            .scale([scale_x, scale_y])
+            .dest([x_pos, y_pos])
+            .color([1.0, 1.0, 1.0, 1.0]),
+    );
+
+    canvas.set_default_shader();
+
+    Ok(())
+}
+
+pub(crate) fn draw_image_with_blur(
+    ctx: &mut Context,
+    canvas: &mut graphics::Canvas,
+    blur_shader: &graphics::Shader,
+    params: &ShaderParams<BlurUniforms>,
+    second_pass_params: &ShaderParams<BlurUniforms>,
+    image_cache: &mut ImageCache,
+    image: &Image,
+    scale_x: f32,
+    scale_y: f32,
+    x_pos: f32,
+    y_pos: f32,
+) -> GameResult {
+    // Pooled targets: this runs every dirty frame for dialogue backgrounds, and allocating two
+    // background-sized textures per frame was a major source of input lag.
+    let first_pass_image = image_cache.acquire_render_target(ctx, image.width(), image.height());
+    let mut first_pass_canvas = graphics::Canvas::from_image(
+        ctx,
+        first_pass_image.clone(),
+        Some(graphics::Color::new(0.0, 0.0, 0.0, 0.0)),
+    );
+
+    first_pass_canvas.set_shader(blur_shader);
+    first_pass_canvas.set_shader_params(params);
+    first_pass_canvas.draw(image, DrawParam::default().dest([0.0, 0.0]));
+    first_pass_canvas.set_default_shader();
+    first_pass_canvas.finish(ctx)?;
+
+    // Second pass (vertical blur)
+    let second_pass_image = image_cache.acquire_render_target(ctx, image.width(), image.height());
+    let mut second_pass_canvas = graphics::Canvas::from_image(
+        ctx,
+        second_pass_image.clone(),
+        Some(graphics::Color::new(0.0, 0.0, 0.0, 0.0)),
+    );
+
+    second_pass_canvas.set_shader(blur_shader);
+    second_pass_canvas.set_shader_params(second_pass_params);
+    second_pass_canvas.draw(&first_pass_image, DrawParam::default().dest([0.0, 0.0]));
+    second_pass_canvas.set_default_shader();
+    second_pass_canvas.finish(ctx)?;
+
+    // Draw the final blurred image to the main canvas
+    canvas.draw(
+        &second_pass_image,
+        DrawParam::default()
+            .scale([scale_x, scale_y])
+            .dest([x_pos, y_pos]),
+    );
+
+    Ok(())
+}
+
+// Char-aware truncation with an ellipsis; slicing by bytes would panic on multi-byte text.
+pub fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        text.chars().take(max_chars).collect::<String>() + "..."
+    }
+}
+
+// A filled circle with a white check mark, centered on (cx, cy). Used by the quest app to
+// mark finished quests and steps.
+pub fn draw_check_circle(
+    ctx: &mut Context,
+    canvas: &mut graphics::Canvas,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    color: Color,
+) -> GameResult {
+    let circle = graphics::Mesh::new_circle(
+        ctx,
+        graphics::DrawMode::fill(),
+        [cx, cy],
+        radius,
+        0.5,
+        color,
+    )?;
+    canvas.draw(&circle, DrawParam::default());
+
+    let stroke = (radius * 0.22).max(1.5);
+    let check = graphics::Mesh::new_polyline(
+        ctx,
+        graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(stroke)),
+        &[
+            [cx - radius * 0.45, cy + radius * 0.02],
+            [cx - radius * 0.12, cy + radius * 0.38],
+            [cx + radius * 0.48, cy - radius * 0.32],
+        ],
+        Color::WHITE,
+    )?;
+    canvas.draw(&check, DrawParam::default());
+    Ok(())
+}
+
+pub fn draw_text_with_stroke(
+    canvas: &mut graphics::Canvas,
+    text: &str,
+    font_name: &str,
+    font_size: f32,
+    stroke_size: f32,
+    x_pos: f32,
+    y_pos: f32,
+    text_inner_color: graphics::Color,
+    text_stroke_color: graphics::Color,
+) -> GameResult {
+    let name_text = graphics::Text::new(
+        graphics::TextFragment::new(text)
+            .scale(font_size)
+            .font(font_name),
+    );
+
+    // Draw black stroke for name (offset in 4 directions)
+    // Scale stroke size with font size
+    // let stroke_size = font_size * 0.05;
+
+    let stroke_offsets = [
+        (stroke_size, 0.0),
+        (-stroke_size, 0.0),
+        (0.0, stroke_size),
+        (0.0, -stroke_size),
+        (stroke_size, stroke_size),
+        (-stroke_size, stroke_size),
+        (stroke_size, -stroke_size),
+        (-stroke_size, -stroke_size),
+    ];
+
+    // Draw name stroke and name
+    for (dx, dy) in stroke_offsets.iter() {
+        canvas.draw(
+            &name_text,
+            DrawParam::default()
+                .dest([x_pos + dx, y_pos + dy])
+                .color(text_stroke_color),
+        );
+    }
+    canvas.draw(
+        &name_text,
+        DrawParam::default()
+            .dest([x_pos, y_pos])
+            .color(text_inner_color),
+    );
+
+    Ok(())
+}
+
+pub fn draw_centralized_text_with_stroke(
+    ctx: &Context,
+    canvas: &mut graphics::Canvas,
+    text: &str,
+    font_name: &str,
+    font_size: f32,
+    x_pos: f32,
+    y_pos: f32,
+    text_inner_color: graphics::Color,
+    text_stroke_color: graphics::Color,
+) -> GameResult {
+    let name_text = graphics::Text::new(
+        graphics::TextFragment::new(text)
+            .scale(font_size)
+            .font(font_name),
+    );
+    let text_width = name_text.dimensions(ctx).unwrap().w;
+    let centered_x_pos = x_pos - (text_width / 2.0);
+
+    // Draw black stroke for name (offset in 4 directions)
+    // Scale stroke size with font size
+    let stroke_size = font_size * 0.05;
+
+    let stroke_offsets = [
+        (stroke_size, 0.0),
+        (-stroke_size, 0.0),
+        (0.0, stroke_size),
+        (0.0, -stroke_size),
+        (stroke_size, stroke_size),
+        (-stroke_size, stroke_size),
+        (stroke_size, -stroke_size),
+        (-stroke_size, -stroke_size),
+    ];
+
+    // Draw name stroke and name
+    for (dx, dy) in stroke_offsets.iter() {
+        canvas.draw(
+            &name_text,
+            DrawParam::default()
+                .dest([centered_x_pos + dx, y_pos + dy])
+                .color(text_stroke_color),
+        );
+    }
+    canvas.draw(
+        &name_text,
+        DrawParam::default()
+            .dest([centered_x_pos, y_pos])
+            .color(text_inner_color),
+    );
+
+    Ok(())
+}
+
+pub fn draw_vertically_centralized_text_with_stroke(
+    ctx: &Context,
+    canvas: &mut graphics::Canvas,
+    text: &str,
+    font_name: &str,
+    font_size: f32,
+    stroke_size: f32,
+    x_pos: f32,
+    y_pos: f32,
+    text_inner_color: graphics::Color,
+    text_stroke_color: graphics::Color,
+) -> GameResult {
+    let name_text = graphics::Text::new(
+        graphics::TextFragment::new(text)
+            .scale(font_size)
+            .font(font_name),
+    );
+    let text_height = name_text.dimensions(ctx).unwrap().h;
+    let centered_y_pos = y_pos - (text_height / 2.0);
+
+    // Draw black stroke for name (offset in 4 directions)
+    // Scale stroke size with font size
+    // let stroke_size = font_size * 0.05;
+
+    let stroke_offsets = [
+        (stroke_size, 0.0),
+        (-stroke_size, 0.0),
+        (0.0, stroke_size),
+        (0.0, -stroke_size),
+        (stroke_size, stroke_size),
+        (-stroke_size, stroke_size),
+        (stroke_size, -stroke_size),
+        (-stroke_size, -stroke_size),
+    ];
+
+    // Draw name stroke and name
+    for (dx, dy) in stroke_offsets.iter() {
+        canvas.draw(
+            &name_text,
+            DrawParam::default()
+                .dest([x_pos + dx, centered_y_pos + dy])
+                .color(text_stroke_color),
+        );
+    }
+    canvas.draw(
+        &name_text,
+        DrawParam::default()
+            .dest([x_pos, centered_y_pos])
+            .color(text_inner_color),
+    );
+
+    Ok(())
+}
+
+// fn draw_glass(
+//     ctx: &mut Context,
+//     canvas: &mut graphics::Canvas,
+//     glass_shader: &graphics::Shader,
+//     glass_params: &ShaderParams<GlassUniforms>,
+//     mesh: &graphics::Mesh,
+//     x_pos: f32,
+//     y_pos: f32,
+//     width: u32,
+//     height: u32,
+// ) -> GameResult {
+//     let format = ctx.gfx.surface_format();
+
+//     let glass_image = graphics::Image::new_canvas_image(ctx, format, width, height, 1);
+//     let mut glass_canvas = graphics::Canvas::from_image(ctx, glass_image.clone(), Some(graphics::Color::new(0.0, 0.0, 0.0, 0.0)));
+
+//     glass_canvas.set_shader(glass_shader);
+//     glass_canvas.set_shader_params(glass_params);
+//     glass_canvas.draw(
+//         mesh,
+//         DrawParam::default().dest([0.0, 0.0]),
+//     );
+//     glass_canvas.set_default_shader();
+//     glass_canvas.finish(ctx)?;
+
+//     canvas.draw(
+//         &glass_image,
+//         DrawParam::default()
+//             .dest([x_pos, y_pos]),
+//     );
+
+//     Ok(())
+// }
+
+#[cfg(test)]
+mod movie_layout_tests {
+    use super::calculate_movie_scale_and_position;
+    use crate::main_state::embedded_movie_audio_for_video_boundary;
+    use crate::movie::{MovieAudioTrack, MovieDisplayType, MoviePlaying};
+
+    fn movie_with_audio(movie_audio: Option<MovieAudioTrack>) -> MoviePlaying {
+        let mut movie = MoviePlaying::legacy(vec!["/movies/test.webm".to_string()], true);
+        movie.set_audio(movie_audio);
+        movie
+    }
+
+    #[test]
+    fn fullscreen_movie_covers_and_centers_on_the_viewport() {
+        let (scale, x, y) = calculate_movie_scale_and_position(
+            1000.0,
+            1000.0,
+            1600.0,
+            900.0,
+            100.0,
+            50.0,
+            &MovieDisplayType::Fullscreen,
+        );
+
+        assert_eq!(scale, 1.6);
+        assert_eq!(x, 100.0);
+        assert_eq!(y, -300.0);
+    }
+
+    #[test]
+    fn right_movie_remains_aligned_to_the_viewport_edge() {
+        let (scale, x, y) = calculate_movie_scale_and_position(
+            900.0,
+            900.0,
+            1600.0,
+            900.0,
+            100.0,
+            50.0,
+            &MovieDisplayType::Right,
+        );
+
+        assert_eq!(scale, 1.0);
+        assert_eq!(x, 800.0);
+        assert_eq!(y, 50.0);
+    }
+
+    #[test]
+    fn external_movie_audio_is_not_restarted_at_video_loop_boundaries() {
+        let looping = movie_with_audio(Some(MovieAudioTrack {
+            path: "/sounds/effects/loop.wav".to_string(),
+            looped: true,
+        }));
+        let one_shot = movie_with_audio(Some(MovieAudioTrack {
+            path: "/sounds/effects/impact.wav".to_string(),
+            looped: false,
+        }));
+        let embedded = movie_with_audio(None);
+
+        assert_eq!(embedded_movie_audio_for_video_boundary(&looping, 0), None);
+        assert_eq!(embedded_movie_audio_for_video_boundary(&one_shot, 0), None);
+        assert_eq!(
+            embedded_movie_audio_for_video_boundary(&embedded, 0),
+            Some(("/movies/test.webm".to_string(), true))
+        );
+    }
+}

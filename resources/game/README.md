@@ -1,0 +1,332 @@
+# Game configuration
+
+`manifest.json` is the only entry point. Paths in it are relative to this directory and every
+referenced file participates in startup cache invalidation.
+
+- `characters.json` defines the cast, asset IDs, dialogue presentation, aliases, initial contact
+  state, default relationship stats, and named temporary height factors such as
+  `"kneeling_height": 0.5`.
+- `ambience.json` maps buildings and locations to looping sounds under `resources/sounds/`.
+  Each building can define a `default`, plus grouped `overrides` whose `locations` share one
+  `sound`. Paths are relative to `resources/sounds`, and a location override wins over its
+  building default. Both building entries and location overrides may define `time_overrides`
+  using keys `"0"` through `"3"`; a sound path replaces the base sound at that time, while
+  `null` explicitly selects silence.
+- `new_game.json` defines the initial player, location, quest dialogue, currencies, inventory,
+  names, variables, and enabled game modes.
+- `quests/*.json` defines quest and step IDs, requirements, locations, optional dialogue paths,
+  and completion messages.
+- `phone.json` defines locked apps, wallpapers, and initial message threads.
+- `world_rules.json` defines entrances, closures, day-background exceptions, and gateway locks.
+  Its `overworld_mode` is either `tilemap` (the overworld has no location assets) or `location`
+  (the overworld is loaded like an ordinary location).
+
+Gateway artwork lives under a source location's `gateways/` or `night_gateways/` directory.
+Existing same-building gateways remain flat (`gateways/<gateway>.webp`). A gateway into another
+building uses `gateways/<destination-building>/<gateway>.webp` (and the equivalent
+`night_gateways/` path) plus `leading_to_building` and `leading_to_location` in the source
+directory's `gateways_config.json`. An optional `id` separates the gateway/lock identity and
+artwork filename from its destination; without one, `leading_to_location` remains the gateway ID.
+The legacy `exit_building` gateway property is still accepted but does not control traversal.
+
+```json
+{
+  "id": "ardulin_portal",
+  "leading_to_building": "ardulin",
+  "leading_to_location": "courtyard",
+  "position": {"x": 1000.0, "y": 300.0, "width": 200.0, "height": 300.0}
+}
+```
+
+A gateway can instead use the shared visible arrow at `resources/ui/gateway_arrow.png`. Its
+`position` is the arrow's unrotated destination rectangle in background pixels, and rotation is
+clockwise in degrees around the rectangle's center. It otherwise has exactly the same destination,
+lock, quest, and interaction behavior as an artwork gateway:
+
+```json
+{
+  "id": "stairs_up",
+  "leading_to_location": "second_floor",
+  "position": {"x": 1720.0, "y": 760.0, "width": 180.0, "height": 180.0},
+  "visual": {"type": "arrow", "rotation_degrees": 90.0}
+}
+```
+
+In world dev mode, `G` adds an arrow at the mouse cursor, `Q`/`E` rotate the selected arrow by
+15 degrees, `Delete`/`Backspace` removes it, arrow keys move it, and `W`/`S`/`A`/`D` resize it
+(height/width). A new arrow initially points back to the current location; after `Ctrl+S`, edit
+its generated `leading_to_location` (and optional `leading_to_building`) in that location's day
+or night `gateways_config.json`. `Ctrl+S` saves only the current time-of-day's config;
+`Ctrl+Shift+S` additionally mirrors the arrow gateways into the other time's config (replacing
+its arrows, leaving its location-art gateways untouched) so shared cues like stairs only need
+authoring once.
+
+- `presentation.json` defines fonts, music, homepage buttons, dialogue boxes, themes and
+  toolbar, window identity, UI/app ordering, the inventory item catalog (names, descriptions,
+  and icons), resource and stat styling, editor positions, developer-action menus, localized UI
+  text, asset templates, ambience mixing, reward randomization and rarity tiers, and grid
+  layouts.
+- `tuning.json` defines engine-wide time rules, movement, preference bounds, and default messages.
+- `minigames/*.json` defines configured mini-game instances. Each file selects a registered Rust
+  implementation, owns all implementation-specific tuning, and maps named outcomes to generic
+  engine effects. `manifest.json` lists the enabled files.
+
+## Dialogue themes
+
+`presentation.json`'s `dialogue_themes` map defines named looks for the dialogue area. Scripts
+switch looks per line with `$dialogue_box <theme>`; the choice persists until the next
+`$dialogue_box` and never enters save files (saves replay scripts). Two built-ins always exist:
+`drawn` (the classic full-width rectangle, numbers taken from `developer_config.json`) and
+`custom` (the per-archetype images from `dialogue_boxes`). Defining a theme named `drawn` or
+`custom` replaces that built-in. Unknown theme names are reported as script errors by the lint
+pass.
+
+A theme has three independent parts plus an optional layout. Ratios are relative to the 16:9
+dialogue viewport, colors are 0..1 RGBA:
+
+```json
+"dialogue_themes": {
+  "cinematic": {
+    "background": {"scrim": {"height_ratio": 0.34}},
+    "name_style": {"underline": {"thickness_ratio": 0.07, "extend_ratio": 0.006}},
+    "text_style": {"shadow": {}}
+  }
+}
+```
+
+- `background` is one of: `"none"` (bare text over the scene); `{"rect": {...}}` with `color`,
+  `corner_radius_ratio` (relative to box height), `inset_x_ratio`, `bottom_margin_ratio`
+  (lifts box and text off the bottom edge), `full_window` (span letterbox bars like the drawn
+  built-in), and optional `top_border` (`height_ratio`, `color`); `{"image": {...}}` with an
+  explicit `path` or, when omitted, the per-archetype `dialogue_boxes` map, plus
+  `alpha`/`x_offset_ratio`/`y_offset_ratio`/`width_ratio`/`height_ratio`; or `{"scrim": {...}}`
+  (`color`, `height_ratio`, `curve`), a soft bottom gradient with no hard box edge — alpha
+  follows `t^curve` top to bottom, so higher `curve` values keep the top feathered while the
+  text zone turns solid sooner (default 1.6). An image theme whose asset fails to load falls
+  back to `drawn`.
+- `name_style` is one of `"stroked"` (classic 8-direction stroke), `"plain"`, `"hidden"` (no
+  speaker label, text keeps its position), `{"plate": {...}}` (rounded box behind the name:
+  `use_character_color` — the character's hue darkened for contrast with the plate's light
+  `text_color` — or a fixed `color`, whose alpha always applies; `corner_radius_ratio`
+  relative to plate height where 0.5 is a pill, `padding_x_ratio`, `padding_y_ratio`), or
+  `{"underline": {...}}` (stroked name plus a line: `use_character_color`, `color`,
+  `thickness_ratio` and `gap_ratio` relative to the name font size, `extend_ratio` widening
+  past the text). Plates and underlines read the name's position, so pair them with a `layout`
+  that raises the name (negative `name_top_offset_ratio`) to keep them clear of the text rows.
+  During `$change_name`/`$change_word` input, every theme (including `hidden` names) replaces
+  the name treatment with a bordered text field at the name position — stable minimum width,
+  dark backing, white text and cursor — so the player always sees where to type.
+- `text_style` is one of `"stroked"`, `"plain"`, or `{"shadow": {"offset_ratio": 0.06,
+  "alpha": 0.8}}` — a single drop shadow, which reads better than a stroke when there is no box
+  behind the text.
+- `layout`, when present, is a dialogue layout block (same fields as `developer_config.json`'s
+  `drawn_dialogue`/`custom_dialogue` layouts: fonts, size ratios, paddings, stroke ratios) and
+  stands on its own — fields left out of the block take engine defaults, so prefer shipping the
+  full block (start from a copy of your tuned `drawn_dialogue` values). A theme with **no**
+  `layout` inherits the live layout of its classic family — `drawn_dialogue` for
+  rect/scrim/none backgrounds, `custom_dialogue` for image backgrounds — so it automatically
+  tracks your tuned geometry. Precedence while tuning: `developer_config.json`'s
+  `theme_layouts` entry for the theme (written live by the in-game layout editor) beats the
+  theme's shipped `layout`, which beats the inherited family layout. `developer_config.json`
+  is not packaged, so copy finished values into the theme's `layout` before shipping.
+
+The repository ships `cinematic` (scrim, underlined name raised above the text, shadowed
+text), `floating` (inset rounded rectangle with the name on a colored plate tab overlapping
+its top edge), and `bare` (no box at all: stroked name and shadowed text over the scene) as
+working examples.
+
+## Startup splash screens
+
+`presentation.json`'s optional `splash.screens` list plays once at launch, before the home
+page. Leave it empty (or omit `splash` entirely) to boot straight to the home page. Each entry
+is either an `image` or a `movie`:
+
+```json
+"splash": {
+  "screens": [
+    {"image": {"path": "/ui/splash/studio.png", "duration_seconds": 3.0,
+               "fade_in_seconds": 0.5, "fade_out_seconds": 0.5}},
+    {"movie": {"path": "/movies/splash/intro.webm", "skippable": false}},
+    {"movie": {"path": "/movies/splash/ambient.webm", "loop_seconds": 6.0,
+               "fade_out_seconds": 1.0}}
+  ]
+}
+```
+
+- `image` shows the file letterboxed on black for `duration_seconds` in total.
+- `movie` plays fullscreen (cover-scaled) with its embedded audio. Without `loop_seconds` the
+  clip plays through once and the sequence advances; with it, the clip loops seamlessly and the
+  screen ends after that many seconds.
+- `fade_in_seconds` / `fade_out_seconds` (default 0) fade the screen from and to black, and
+  count as part of the screen's total time, so they must fit inside
+  `duration_seconds`/`loop_seconds`.
+- `skippable` (default true) decides per screen whether any key or click ends it early: the
+  first press starts the fade-out, a second press during the fade-out hard-cuts. Set it to
+  `false` for screens the player must sit through; all input is swallowed either way.
+
+Referenced files must exist — the config compiler fails startup otherwise — and
+`--export-assets` includes them in packaged builds automatically. For automated flows, the
+dev-api reports `state=splash i/n image|movie` and a skippable screen registers a full-window
+`splash:skip` owner.
+
+## Extending mini-games
+
+Dialogue launches a configured ID and never passes implementation-specific arguments:
+
+```text
+$minigame traffic_runner
+```
+
+Each entry in `manifest.json`'s `minigames` list points to one JSON object with these fields:
+
+- `id`: the ID dialogue uses. Multiple IDs may use the same Rust implementation, allowing an
+  easy/hard/story variant to differ entirely through configuration.
+- `implementation`: the Rust registry ID.
+- `settings`: an implementation-owned JSON object. The implementation deserializes and validates
+  it, so its tuning does not enlarge the engine's global configuration schema.
+- `outcomes`: optional mappings from implementation-defined outcome names to engine effects.
+
+The generic effects currently supported are `set_variable` and `add_item`. Effect values may be a
+fixed integer or an emitted metric, for example:
+
+```json
+{
+  "type": "set_variable",
+  "name": "traffic_runner_distance",
+  "value": { "metric": "distance" }
+}
+```
+
+Script variables written by outcomes must be declared in `new_game.json`, so dialogue can branch
+on them with the ordinary `$if var ...` syntax. Adding a configured variant requires only its JSON
+file and a manifest entry. Adding a new Rust implementation requires a module implementing
+`MiniGame` and one entry in `src/minigame/mod.rs`'s registry; it requires no changes to
+`dialogue.rs`, `script_ir.rs`, or `main.rs`.
+
+An implementation may also make dynamic changes that cannot be known in shared configuration.
+Every callback receives a `MiniGameContext`: it exposes the full `Player` immutably, plus validated
+commands for inventory, money/elixer, character stats, and script variables. Commands are committed
+by the engine after the callback. Its query helpers include changes already queued in that callback,
+so repeated spends cannot underflow.
+
+For example, a configured card game can define all opponents and their decks inside its private
+`settings`. The Rust implementation can inspect the player's card items, select a card from the
+current opponent at runtime, and award only the selected card after a win:
+
+```rust
+if self.player_won {
+    let won_card = self.opponent.deck[self.reward_index].id.clone();
+    player.give_item(won_card, 1)?;
+}
+Ok(MiniGameAction::Finish(MiniGameOutcome::new("match_finished")))
+```
+
+Nothing needs to predeclare the particular card reward. Likewise, entry costs can use
+`try_consume_item` or `try_change_resource`; they return `false` and queue no partial change when
+the player cannot afford the requested amount. A mini-game that needs to reflect queued changes
+immediately should use the context query helpers rather than the raw immutable `Player` view.
+
+### Crown & Court
+
+`minigames/crown_court.json` configures the card game exactly this way. Its `settings` own the
+whole card database (36 characters, 3 Harem Queens, the leader, opponents with themed decks at
+three difficulties), and the engine stays generic:
+
+- Cards are ordinary inventory items: the card `id` (`cc_sara`, `cc_joy`, ...) is the item id,
+  `presentation.json` supplies the inventory name/description/icon, and story scripts award
+  cards with the ordinary `$items cc_sara 1`. The player's deck is assembled automatically from
+  owned card items (best prestige first, copy limits and the 90-prestige cap enforced), padded
+  from the configured loaner `starter_deck` while the collection is small.
+- `$set crown_court_opponent N` selects the opponent before `$minigame crown_court`;
+  `$set crown_court_queen N` selects the Harem Queen (1-based; 0 keeps `default_queen`).
+- The configured outcomes write `crown_court_result` (1 victory, 2 defeat, 3 draw) for
+  `$if var` branching, with `player_rounds`/`opponent_rounds` available as metrics.
+- Opponents may define `reward_card` (granted once, on the first win, only while unowned) and
+  `reward_money`, both applied through the runtime command queue.
+
+Map development entries may set `allowed_actions` to any subset of `buy`, `travel`, `build`, and
+`sell`. Omitting it preserves the engine-derived actions for that tile type. Asset templates use an
+`{id}` placeholder and are checked after expansion for every configured app, stat, or control.
+
+A development may also set `purchase_variable` to a lowercase variable declared in
+`new_game.json`'s `script_variables`. Buying that tile sets the variable to `1`, making tile
+ownership available to both quest gates and dialogue. Existing saves backfill the variable from
+their owned tiles when loaded. `purchase_requires_variable` can keep the sale marker and Buy
+action hidden until another declared variable is `1`; `purchase_blocked_message` supplies the
+locked-state explanation. `purchase_message` can deliver a simple `{sender, message}` phone
+message immediately after a successful purchase. For example:
+
+```json
+{
+  "purchase_variable": "rose_house_bought",
+  "purchase_requires_variable": "ninei_first_job_paid",
+  "purchase_message": {
+    "sender": "veronique",
+    "message": "Payment received. The keys are ready."
+  }
+}
+```
+
+The resulting variable can be consumed by dialogue and quest gates:
+
+```text
+$new_quest_item "Meet the family" $building mina_home $location mc_bedroom $time 0 $requires var rose_house_bought == true
+$if var rose_house_bought == true jump family_has_a_home
+```
+
+Quest steps can require inventory directly with `$required_item "Item name" 1`. They can also use
+the general condition form for single-token item IDs, such as `$requires item rose >= 1`.
+
+Quest activators may be a single character or an underscore-separated cast. The first character is
+the click target; the remaining characters are staged around them with a slight overlap:
+
+```text
+$new_quest_item "Talk housing plans with Mom at Susie's" $building susie_home $location living_room $time 2 $activator rose_susie
+```
+
+Use `$at left`, `$at center`, or `$at right` to choose a named entry in
+`stage_positions.json`. Each entry's `mirrored` value supplies its default orientation; mirroring
+flips the whole cast arrangement, and the built-in `right` position faces left.
+
+At startup the engine validates these files and their cross-references. Valid data is compiled to
+`target/game_config.bin`. The cache is rebuilt only when a source file, schema version, or compiler
+version changes. It is safe to delete. Invalid configuration stops startup with diagnostics; the
+engine does not fall back to stale data or hidden Rust defaults.
+
+Configuration seeds new games. Existing save files retain their stored progress and continue to
+use the existing versioned save migration path.
+
+Automatic background music is enabled on the tile map (and the separately configured homepage),
+but not on ordinary world/location screens. Those screens resolve ambience from the live player
+building, location, and time. Dialogue `$music` directives remain explicit overrides.
+
+## Reward randomization and rarity
+
+Each entry in `presentation.json`'s `resources` and `stats` lists defines:
+
+- `random_by_default`: whether an unqualified dialogue reward rolls or stays exact.
+- `random_range`: the inclusive minimum and maximum multipliers applied to the dialogue value.
+- `chance_curve`: a positive curve exponent. A uniform `u` is transformed to `u^chance_curve`,
+  so values above `1` favor the low end and values below `1` favor the high end.
+
+The final multiplier is `min + (max - min) * u^chance_curve`. A negative dialogue value keeps
+its sign, so the same settings work for gains and losses. `rarity_tiers` maps the transformed
+`0..1` roll to the highest tier whose `minimum_roll` it reaches; a base tier at `0` is required.
+Rarity changes the outcome-card presentation and never changes the reward by itself.
+
+Dialogue may inherit the default, force an exact result, force configured randomness, or provide
+one-off roll settings:
+
+```text
+$stats money 100
+$stats money absolute 100
+$stats money random 100
+$stats money random 100 0.75 1.35 2.0
+```
+
+Choice consequences use the same mode immediately before the value:
+
+```text
+mina love random 5 0.8 1.4 1.8
+mina lust absolute -3
+```

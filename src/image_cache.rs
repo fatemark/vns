@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -98,10 +98,28 @@ impl ImageCache {
         image
     }
 
+    // Synchronous load used on cache misses. Paths that need an alpha mask are decoded by us
+    // (byte-identical to Image::from_path, see load_and_decode) so the mask gets built even
+    // when the image never went through the worker; everything else stays on the ggez path.
+    pub(crate) fn load_sync(ctx: &Context, path: &str) -> GameResult<Image> {
+        if wants_alpha_mask(path) {
+            if let Ok((pixels, width, height)) = load_and_decode(path) {
+                return Ok(Image::from_pixels(
+                    ctx,
+                    &pixels,
+                    ImageFormat::Rgba8UnormSrgb,
+                    width,
+                    height,
+                ));
+            }
+        }
+        Image::from_path(ctx, path)
+    }
+
     // check if image is in cache, if not, add it (synchronous fallback on miss)
     pub fn get<'a>(&'a mut self, ctx: &Context, path: &str) -> GameResult<&'a Image> {
         if !self.cache.contains_key(path) {
-            let image = Image::from_path(ctx, path)?;
+            let image = Self::load_sync(ctx, path)?;
             self.insert(path, image, false);
         }
         let draw_id = self.draw_id;
@@ -114,7 +132,7 @@ impl ImageCache {
     // like get, but returns None instead of an error when the file can't be loaded
     pub fn try_get_or_load(&mut self, ctx: &Context, path: &str) -> Option<&Image> {
         if !self.cache.contains_key(path) {
-            let image = Image::from_path(ctx, path).ok()?;
+            let image = Self::load_sync(ctx, path).ok()?;
             self.insert(path, image, false);
         }
         let draw_id = self.draw_id;
@@ -217,7 +235,11 @@ impl ImageCache {
 
         let removed = before.saturating_sub(self.cache.len());
         if removed > 0 {
-            println!("image cache: evicted {}, {} remaining", removed, self.cache.len());
+            println!(
+                "image cache: evicted {}, {} remaining",
+                removed,
+                self.cache.len()
+            );
         }
 
         // Drop pooled render targets once per eviction pass so stale sizes (window resizes,
@@ -260,5 +282,190 @@ fn load_and_decode(path: &str) -> Result<(Vec<u8>, u32, u32), String> {
     let decoded = image::load_from_memory(&encoded).map_err(|e| e.to_string())?;
     let rgba8 = decoded.to_rgba8();
     let (width, height) = (rgba8.width(), rgba8.height());
+    if wants_alpha_mask(path) {
+        store_alpha_mask(path, rgba8.as_raw(), width, height);
+    }
     Ok((rgba8.into_raw(), width, height))
+}
+
+// ---- alpha masks: pixel-accurate hit shapes for art with transparent backgrounds ----
+//
+// Characters and gateway hover overlays get a mask built from the decoded RGBA, on whatever
+// thread decodes the file. Masks live in a global registry keyed by resource path because the
+// input handlers that hit-test (world mouse events) have no ImageCache access. They are never
+// evicted: at 1 bit per 4x4 pixel block a mask is 1/512 the size of its RGBA image.
+
+const ALPHA_MASK_THRESHOLD: u8 = 24; // ~10% alpha: ignores antialiased fringes, faint shadows
+const ALPHA_MASK_DOWNSCALE: u32 = 4; // block size in pixels; a block is opaque if any pixel is
+
+static ALPHA_MASKS: LazyLock<Mutex<HashMap<String, Arc<AlphaMask>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub struct AlphaMask {
+    grid_width: u32,
+    grid_height: u32,
+    width: u32,
+    height: u32,
+    bits: Vec<u64>,
+    // An opaque point near the shape's centroid, in full-resolution pixel coords. Synthesized
+    // dev-api clicks land here; a bounding-box center may sit on transparent background.
+    anchor: (f32, f32),
+}
+
+impl AlphaMask {
+    // Image dimensions in full-resolution pixels.
+    pub fn size(&self) -> (f32, f32) {
+        (self.width as f32, self.height as f32)
+    }
+
+    pub fn anchor(&self) -> (f32, f32) {
+        self.anchor
+    }
+
+    // x/y in full-resolution image pixel coords; out-of-bounds points are transparent.
+    pub fn opaque_at(&self, x: f32, y: f32) -> bool {
+        if x < 0.0 || y < 0.0 {
+            return false;
+        }
+        let gx = x as u32 / ALPHA_MASK_DOWNSCALE;
+        let gy = y as u32 / ALPHA_MASK_DOWNSCALE;
+        if gx >= self.grid_width || gy >= self.grid_height {
+            return false;
+        }
+        let idx = (gy * self.grid_width + gx) as usize;
+        self.bits[idx / 64] & (1 << (idx % 64)) != 0
+    }
+
+    // None when the image is entirely transparent or entirely opaque: neither shape carries
+    // more information than the configured position box, so callers keep the box fallback.
+    fn build(rgba: &[u8], width: u32, height: u32) -> Option<AlphaMask> {
+        if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
+            return None;
+        }
+        let grid_width = width.div_ceil(ALPHA_MASK_DOWNSCALE);
+        let grid_height = height.div_ceil(ALPHA_MASK_DOWNSCALE);
+        let mut bits = vec![0u64; ((grid_width * grid_height) as usize).div_ceil(64)];
+        for y in 0..height {
+            let row = (y as usize) * (width as usize) * 4;
+            let gy = y / ALPHA_MASK_DOWNSCALE;
+            for x in 0..width {
+                if rgba[row + (x as usize) * 4 + 3] >= ALPHA_MASK_THRESHOLD {
+                    let idx = (gy * grid_width + x / ALPHA_MASK_DOWNSCALE) as usize;
+                    bits[idx / 64] |= 1 << (idx % 64);
+                }
+            }
+        }
+
+        let is_set = |gx: u32, gy: u32| {
+            let idx = (gy * grid_width + gx) as usize;
+            bits[idx / 64] & (1 << (idx % 64)) != 0
+        };
+        let mut count: u64 = 0;
+        let (mut sum_x, mut sum_y) = (0.0f64, 0.0f64);
+        for gy in 0..grid_height {
+            for gx in 0..grid_width {
+                if is_set(gx, gy) {
+                    count += 1;
+                    sum_x += gx as f64;
+                    sum_y += gy as f64;
+                }
+            }
+        }
+        if count == 0 || count == grid_width as u64 * grid_height as u64 {
+            return None;
+        }
+
+        // Anchor = the opaque block nearest the shape's centroid (the centroid itself can fall
+        // on transparent background for ring- or L-shaped art).
+        let (cx, cy) = (sum_x / count as f64, sum_y / count as f64);
+        let mut best = (f64::MAX, 0u32, 0u32);
+        for gy in 0..grid_height {
+            for gx in 0..grid_width {
+                if is_set(gx, gy) {
+                    let d = (gx as f64 - cx).powi(2) + (gy as f64 - cy).powi(2);
+                    if d < best.0 {
+                        best = (d, gx, gy);
+                    }
+                }
+            }
+        }
+        let anchor = (
+            ((best.1 as f32 + 0.5) * ALPHA_MASK_DOWNSCALE as f32).min(width as f32 - 0.5),
+            ((best.2 as f32 + 0.5) * ALPHA_MASK_DOWNSCALE as f32).min(height as f32 - 0.5),
+        );
+
+        Some(AlphaMask {
+            grid_width,
+            grid_height,
+            width,
+            height,
+            bits,
+            anchor,
+        })
+    }
+}
+
+pub fn alpha_mask(path: &str) -> Option<Arc<AlphaMask>> {
+    ALPHA_MASKS.lock().unwrap().get(path).cloned()
+}
+
+fn wants_alpha_mask(path: &str) -> bool {
+    path.starts_with("/characters/")
+        || path.contains("/gateways/")
+        || path.contains("/night_gateways/")
+        || path == crate::world::ARROW_GATEWAY_IMAGE_PATH
+}
+
+fn store_alpha_mask(path: &str, rgba: &[u8], width: u32, height: u32) {
+    // Build outside the lock (large images take a while); racing builds produce identical masks.
+    if ALPHA_MASKS.lock().unwrap().contains_key(path) {
+        return;
+    }
+    if let Some(mask) = AlphaMask::build(rgba, width, height) {
+        ALPHA_MASKS
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), Arc::new(mask));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AlphaMask, ALPHA_MASK_DOWNSCALE};
+
+    // 16x16 RGBA image, opaque only inside the given pixel rect.
+    fn image_with_opaque_rect(x0: u32, y0: u32, x1: u32, y1: u32) -> Vec<u8> {
+        let mut rgba = vec![0u8; 16 * 16 * 4];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                rgba[(y as usize * 16 + x as usize) * 4 + 3] = 255;
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn mask_hits_only_opaque_pixels() {
+        let mask = AlphaMask::build(&image_with_opaque_rect(8, 0, 16, 8), 16, 16).unwrap();
+        assert!(mask.opaque_at(12.0, 4.0));
+        assert!(!mask.opaque_at(2.0, 12.0));
+        assert!(!mask.opaque_at(-1.0, 4.0));
+        assert!(!mask.opaque_at(12.0, 400.0));
+    }
+
+    #[test]
+    fn empty_and_fully_opaque_images_get_no_mask() {
+        assert!(AlphaMask::build(&image_with_opaque_rect(0, 0, 0, 0), 16, 16).is_none());
+        assert!(AlphaMask::build(&image_with_opaque_rect(0, 0, 16, 16), 16, 16).is_none());
+    }
+
+    #[test]
+    fn anchor_lands_on_an_opaque_block() {
+        let mask = AlphaMask::build(&image_with_opaque_rect(8, 0, 16, 8), 16, 16).unwrap();
+        let (ax, ay) = mask.anchor();
+        assert!(mask.opaque_at(ax, ay));
+        // inside the opaque rect, with at most one block of quantization slack
+        let slack = ALPHA_MASK_DOWNSCALE as f32;
+        assert!(ax >= 8.0 - slack && ay <= 8.0 + slack);
+    }
 }

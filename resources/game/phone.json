@@ -1,0 +1,32 @@
+{
+  "locked_apps": {
+    "bank": "I should get a bank account",
+    "date_app": "Xes doesn't have a Meat Market yet",
+    "slave_tok": "I don't know how to sign up for Slave Tok"
+  },
+  "starting_wallpapers": ["stars"],
+  "active_wallpaper": "stars",
+  "initial_messages": [
+    {
+      "contact": "amy",
+      "text": "Hey [mc], how's it going? I just wanted to check in on you. We all miss you. [mom] is so busy now. I don't think\nshe can handle all this trouble much longer. I'm glad i'm not in her shoes. Banks really are the worst. I wish dad was still here to help 🥺",
+      "responses": [
+        {"text": "It's been tough, but I'm managing. How are you holding up?", "reply": "I'll never get over it, but life goes on 😪"},
+        {"text": "Don't worry, I'm your daddy now", "reply": "WTF, [mc]? Do you know what you're saying? 💀"},
+        {"text": "We'll get through this together, Amy", "reply": "Love you ❤️"}
+      ]
+    },
+    {"contact": "stella", "text": "I cannot find my ps5 anywhere. Did you take it?"},
+    {"contact": "stella", "text": "Still haven't found it. I bet you took it. Or Amy did."},
+    {"contact": "stella", "text": "I looked for it everywhere. Did you take it when you moved to California? 😡"},
+    {
+      "contact": "rose",
+      "text": "My dearest [mc], I hope this message finds you well. ~\nThese past few months since your father's passing have been difficult for all of us. \nI want you to know that letting you stay with Mina wasn't an easy decision, but with all these creditors and legal matters to deal with, I needed to ensure you had stability.  ~\nYour father was an extraordinary man, [mc]. The kind of man who could shoulder the weight of our entire family's future. \nI see so much of him in you - that same quiet strength, that same wonderfully strong energy that seems to flow through your veins. \nYou need to learn to harness that energy, just as he did. I know this might sound strange, but you'll understand in time. ~\n[mc], no matter how strong a woman might be, and heaven knows I've had to be strong, every family needs a man who can stand tall and proud at its head. \nIt's the natural order of things. Your father understood this, and I believe you will too. You're his [son], after all. His only [son]. \nI pray every day that you'll grow into the kind of man he was. The kind of man who can protect and lead his family. \nTake care of Mina, and take care of yourself. Remember who you are. You are your father's [son]. With all my love, [mom]"
+    },
+    {"contact": "mina", "text": "[mc], forgot to buy milk and i really want to make pancaks! Pretty please could you go by the store after school?"},
+    {"contact": "stella", "sent_by_player": true, "text": "I didn't take it. I swear. I'm not even sure who took it. You're being annoying"},
+    {"contact": "stella", "text": "I'm sorry [mc]. I'm sure someone else took it. Miss you xxx ❤️"},
+    {"contact": "trucy", "text": "I hear you're staying with my daughter now, [mc]. You should come by some time."},
+    {"contact": "trucy", "text": "Your father left me with such a big house. You're welcome to stay with us anytime."}
+  ]
+}

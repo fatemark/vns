@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -6,10 +7,13 @@ const SETTINGS_PATH: &str = "settings.json";
 const DEVELOPER_CONFIG_PATH: &str = "developer_config.json";
 
 fn default_volume() -> f32 {
-    0.0
+    1.0
 }
 fn default_true() -> bool {
     true
+}
+fn default_auto_advance_delay() -> f32 {
+    2.0
 }
 
 // Player-facing preferences, persisted to settings.json next to the executable's working dir
@@ -18,39 +22,68 @@ fn default_true() -> bool {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct GameSettings {
     #[serde(default = "default_volume")]
-    pub volume: f32,
+    pub master_volume: f32,
+    // `volume` was the original music-only setting. Keep it as an alias so existing player
+    // settings migrate without a one-time reset.
+    #[serde(default = "default_volume", alias = "volume")]
+    pub music_volume: f32,
+    #[serde(default = "default_volume")]
+    pub voice_volume: f32,
+    #[serde(default = "default_volume")]
+    pub sfx_volume: f32,
     // Skip button behavior: stop fast-forwarding when a choice menu is reached instead of
     // picking randomly, and/or when a dialogue line starts a movie scene.
     #[serde(default = "default_true")]
     pub skip_stops_at_choices: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub skip_stops_at_movies: bool,
+    // Stop fast-forwarding at the first line the player has never read (Ren'Py's "skip unseen
+    // text" off-mode). Seen lines persist across saves in seen_history.json.
+    #[serde(default)]
+    pub skip_stops_at_unseen: bool,
     #[serde(default)]
     pub fullscreen: bool,
+    // Auto-advance: move to the next dialogue line automatically once the text has fully
+    // appeared and `auto_advance_delay_seconds` have passed. Stops at choices and name input.
+    #[serde(default)]
+    pub auto_advance: bool,
+    #[serde(default = "default_auto_advance_delay")]
+    pub auto_advance_delay_seconds: f32,
+    // Typewriter text reveal speed in characters per second; 0 keeps the current instant
+    // display. {pause=..}/{speed=..} text tags only matter when this is on.
+    #[serde(default)]
+    pub text_speed: f32,
 }
 
-// Development-only switches live separately from player-facing preferences. This file is read
-// once at startup; restart the game after changing it.
+// Development-only switches live separately from player-facing preferences. External edits are
+// read at startup; the in-game dialogue layout editor updates this state and file live.
 #[derive(Clone, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct DeveloperConfig {
-    #[serde(default = "default_true")]
-    pub use_dialogue_box_images: bool,
     #[serde(default)]
-    pub dialogue: DialogueDeveloperConfig,
+    pub drawn_dialogue: DrawnDialogueDeveloperConfig,
+    #[serde(default)]
+    pub custom_dialogue: CustomDialogueDeveloperConfig,
+    // Layout overrides for named dialogue themes, keyed by theme name. The in-game layout
+    // editor writes tuned values here; a shipped game reads the theme's own `layout` block in
+    // presentation.json instead, so finished values should be copied there (this file is not
+    // packaged, same as the drawn/custom defaults synced into DialogueLayoutConfig::default).
+    #[serde(default)]
+    pub theme_layouts: HashMap<String, DialogueLayoutConfig>,
 }
 
 // Ratios are relative to the 16:9 dialogue viewport, so these values remain consistent at every
 // window size. `logical_x_offset` is the one exception and uses the game's 4000-wide design
 // coordinate system.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
-pub struct DialogueDeveloperConfig {
+pub struct DialogueLayoutConfig {
     pub dialogue_height_ratio: f32,
     pub logical_x_offset: f32,
     pub name_padding_left_ratio: f32,
     pub text_padding_left_ratio: f32,
-    pub image_name_top_offset_ratio: f32,
-    pub drawn_name_top_offset_ratio: f32,
+    pub centered_text_x_offset_ratio: f32,
+    pub name_top_offset_ratio: f32,
     pub text_top_offset_ratio: f32,
     pub name_font_size_ratio: f32,
     pub text_font_size_ratio: f32,
@@ -62,24 +95,39 @@ pub struct DialogueDeveloperConfig {
     pub name_font: String,
     pub text_font: String,
     pub thought_font: String,
-    pub image_x_offset_ratio: f32,
-    pub image_y_offset_ratio: f32,
-    pub image_width_ratio: f32,
-    pub image_height_ratio: f32,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DrawnDialogueDeveloperConfig {
+    #[serde(flatten)]
+    pub layout: DialogueLayoutConfig,
     pub drawn_top_border_height_ratio: f32,
     pub drawn_background_alpha: u8,
     pub drawn_border_alpha: u8,
 }
 
-impl Default for DialogueDeveloperConfig {
-    fn default() -> Self {
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomDialogueDeveloperConfig {
+    #[serde(flatten)]
+    pub layout: DialogueLayoutConfig,
+    pub image_x_offset_ratio: f32,
+    pub image_y_offset_ratio: f32,
+    pub image_width_ratio: f32,
+    pub image_height_ratio: f32,
+    pub dialogue_box_alpha: f32,
+}
+
+impl DialogueLayoutConfig {
+    pub(crate) fn original_custom_defaults() -> Self {
         Self {
             dialogue_height_ratio: 0.2,
             logical_x_offset: -30.0,
             name_padding_left_ratio: 0.08,
             text_padding_left_ratio: 0.08,
-            image_name_top_offset_ratio: -0.3,
-            drawn_name_top_offset_ratio: 0.0,
+            centered_text_x_offset_ratio: 0.0,
+            name_top_offset_ratio: -0.3,
             text_top_offset_ratio: 0.26,
             name_font_size_ratio: 0.05,
             text_font_size_ratio: 0.04,
@@ -91,10 +139,39 @@ impl Default for DialogueDeveloperConfig {
             name_font: "acme-regular".to_string(),
             text_font: "acme-regular".to_string(),
             thought_font: "HostGroteskLightItalic".to_string(),
-            image_x_offset_ratio: 0.0,
-            image_y_offset_ratio: 0.0,
-            image_width_ratio: 1.0,
-            image_height_ratio: 1.0,
+        }
+    }
+}
+
+impl Default for DialogueLayoutConfig {
+    fn default() -> Self {
+        // Preserve the values tuned in developer_config.json for the drawn rectangle.
+        Self {
+            dialogue_height_ratio: 0.2,
+            logical_x_offset: -30.0,
+            name_padding_left_ratio: 0.09249999,
+            text_padding_left_ratio: 0.09249999,
+            centered_text_x_offset_ratio: 0.0,
+            name_top_offset_ratio: 0.0,
+            text_top_offset_ratio: 0.07999993,
+            name_font_size_ratio: 0.044,
+            text_font_size_ratio: 0.04,
+            text_max_width_ratio: 0.95,
+            name_stroke_size_ratio: 0.05,
+            text_stroke_size_ratio: 0.05,
+            name_color_alpha: 100,
+            name_stroke_alpha: 0.8,
+            name_font: "acme-regular".to_string(),
+            text_font: "acme-regular".to_string(),
+            thought_font: "HostGroteskLightItalic".to_string(),
+        }
+    }
+}
+
+impl Default for DrawnDialogueDeveloperConfig {
+    fn default() -> Self {
+        Self {
+            layout: DialogueLayoutConfig::default(),
             drawn_top_border_height_ratio: 0.005,
             drawn_background_alpha: 175,
             drawn_border_alpha: 200,
@@ -102,32 +179,46 @@ impl Default for DialogueDeveloperConfig {
     }
 }
 
-impl Default for DeveloperConfig {
+impl Default for CustomDialogueDeveloperConfig {
     fn default() -> Self {
         Self {
-            use_dialogue_box_images: true,
-            dialogue: DialogueDeveloperConfig::default(),
+            layout: DialogueLayoutConfig::original_custom_defaults(),
+            image_x_offset_ratio: 0.0,
+            image_y_offset_ratio: 0.0,
+            image_width_ratio: 1.0,
+            image_height_ratio: 1.0,
+            dialogue_box_alpha: 1.0,
         }
     }
 }
 
+
 impl Default for GameSettings {
     fn default() -> Self {
         GameSettings {
-            volume: default_volume(),
+            master_volume: default_volume(),
+            music_volume: default_volume(),
+            voice_volume: default_volume(),
+            sfx_volume: default_volume(),
             skip_stops_at_choices: true,
-            skip_stops_at_movies: false,
+            skip_stops_at_movies: true,
+            skip_stops_at_unseen: false,
             fullscreen: false,
+            auto_advance: false,
+            auto_advance_delay_seconds: default_auto_advance_delay(),
+            text_speed: 0.0,
         }
     }
 }
 
 static SETTINGS: LazyLock<RwLock<GameSettings>> = LazyLock::new(|| RwLock::new(load_settings()));
-static DEVELOPER_CONFIG: LazyLock<DeveloperConfig> = LazyLock::new(|| {
-    std::fs::read_to_string(DEVELOPER_CONFIG_PATH)
-        .ok()
-        .and_then(|contents| serde_json::from_str(&contents).ok())
-        .unwrap_or_default()
+static DEVELOPER_CONFIG: LazyLock<RwLock<DeveloperConfig>> = LazyLock::new(|| {
+    RwLock::new(
+        std::fs::read_to_string(DEVELOPER_CONFIG_PATH)
+            .ok()
+            .and_then(|contents| serde_json::from_str(&contents).ok())
+            .unwrap_or_default(),
+    )
 });
 
 fn load_settings() -> GameSettings {
@@ -141,8 +232,29 @@ pub fn settings() -> GameSettings {
     SETTINGS.read().unwrap().clone()
 }
 
-pub fn developer_config() -> &'static DeveloperConfig {
-    &DEVELOPER_CONFIG
+pub fn developer_config() -> DeveloperConfig {
+    DEVELOPER_CONFIG.read().unwrap().clone()
+}
+
+pub fn update_developer_config(f: impl FnOnce(&mut DeveloperConfig)) {
+    let snapshot = {
+        let mut guard = DEVELOPER_CONFIG.write().unwrap();
+        f(&mut guard);
+        guard.clone()
+    };
+    let json = match serde_json::to_string_pretty(&snapshot) {
+        Ok(json) => json,
+        Err(err) => {
+            eprintln!("failed to serialize developer config: {}", err);
+            return;
+        }
+    };
+    let tmp_path = format!("{}.tmp", DEVELOPER_CONFIG_PATH);
+    if let Err(err) = std::fs::write(&tmp_path, &json)
+        .and_then(|_| std::fs::rename(&tmp_path, DEVELOPER_CONFIG_PATH))
+    {
+        eprintln!("failed to write developer config: {}", err);
+    }
 }
 
 // Mutate settings through a closure, then persist to disk (atomic write: temp + rename).
@@ -160,22 +272,85 @@ pub fn update_settings(f: impl FnOnce(&mut GameSettings)) {
         }
     };
     let tmp_path = format!("{}.tmp", SETTINGS_PATH);
-    if let Err(err) = std::fs::write(&tmp_path, &json).and_then(|_| std::fs::rename(&tmp_path, SETTINGS_PATH)) {
+    if let Err(err) =
+        std::fs::write(&tmp_path, &json).and_then(|_| std::fs::rename(&tmp_path, SETTINGS_PATH))
+    {
         eprintln!("failed to write settings: {}", err);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::DeveloperConfig;
+    use super::{DeveloperConfig, GameSettings};
+
+    #[test]
+    fn legacy_music_volume_migrates_to_the_music_bus() {
+        let settings: GameSettings = serde_json::from_str(r#"{"volume":0.35}"#).unwrap();
+        assert_eq!(settings.music_volume, 0.35);
+        assert_eq!(settings.master_volume, 1.0);
+        assert_eq!(settings.voice_volume, 1.0);
+        assert_eq!(settings.sfx_volume, 1.0);
+    }
+
+    #[test]
+    fn skipping_unseen_dialogue_is_opt_in() {
+        let defaults = GameSettings::default();
+        let migrated: GameSettings = serde_json::from_str("{}").unwrap();
+
+        assert!(defaults.skip_stops_at_choices);
+        assert!(defaults.skip_stops_at_movies);
+        assert!(!defaults.skip_stops_at_unseen);
+        assert!(migrated.skip_stops_at_choices);
+        assert!(migrated.skip_stops_at_movies);
+        assert!(!migrated.skip_stops_at_unseen);
+    }
 
     #[test]
     fn repository_developer_config_parses() {
         let config: DeveloperConfig =
             serde_json::from_str(include_str!("../developer_config.json")).unwrap();
-        assert!(config.dialogue.name_font_size_ratio > 0.0);
-        assert!(config.dialogue.text_font_size_ratio > 0.0);
-        assert!(config.dialogue.image_width_ratio > 0.0);
-        assert!(config.dialogue.image_height_ratio > 0.0);
+        assert!(config.drawn_dialogue.layout.name_font_size_ratio > 0.0);
+        assert!(config.custom_dialogue.layout.text_font_size_ratio > 0.0);
+        assert!(config.custom_dialogue.image_width_ratio > 0.0);
+        assert!(config.custom_dialogue.image_height_ratio > 0.0);
+    }
+
+    #[test]
+    fn developer_config_without_theme_layouts_migrates_to_an_empty_map() {
+        let config: DeveloperConfig = serde_json::from_str("{}").unwrap();
+        assert!(config.theme_layouts.is_empty());
+
+        let config: DeveloperConfig = serde_json::from_str(
+            r#"{"theme_layouts":{"cinematic":{"text_font_size_ratio":0.05}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.theme_layouts["cinematic"].text_font_size_ratio,
+            0.05
+        );
+        // Unset fields inside an override fall back to the drawn-family defaults.
+        assert_eq!(
+            config.theme_layouts["cinematic"].name_font,
+            super::DialogueLayoutConfig::default().name_font
+        );
+    }
+
+    #[test]
+    fn drawn_and_custom_dialogue_layouts_are_independent() {
+        let mut config = DeveloperConfig::default();
+        let custom_name_x = config.custom_dialogue.layout.name_padding_left_ratio;
+        let custom_text_size = config.custom_dialogue.layout.text_font_size_ratio;
+
+        config.drawn_dialogue.layout.name_padding_left_ratio += 0.25;
+        config.drawn_dialogue.layout.text_font_size_ratio += 0.01;
+
+        assert_eq!(
+            config.custom_dialogue.layout.name_padding_left_ratio,
+            custom_name_x
+        );
+        assert_eq!(
+            config.custom_dialogue.layout.text_font_size_ratio,
+            custom_text_size
+        );
     }
 }

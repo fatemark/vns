@@ -1,0 +1,106 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Game Dialogue Script",
+  "scopeName": "source.game-dialogue",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#flow-directive" },
+    { "include": "#directive" },
+    { "include": "#message-line" },
+    { "include": "#dialogue-line" }
+  ],
+  "repository": {
+    "comment": {
+      "match": "^\\s*//.*$",
+      "name": "comment.line.double-slash.game-dialogue"
+    },
+    "flow-directive": {
+      "comment": "Flow control gets keyword.control so branching stands out from stage directions",
+      "match": "^\\s*(\\$(?:if_locked|if|jump|call|return|label|set|random|choices|include|end))\\b(.*)$",
+      "captures": {
+        "1": { "name": "keyword.control.game-dialogue" },
+        "2": { "patterns": [
+          { "include": "#condition-words" },
+          { "include": "#string" },
+          { "include": "#number" }
+        ] }
+      }
+    },
+    "directive": {
+      "match": "^\\s*(\\$[a-z_]+)\\b(.*)$",
+      "captures": {
+        "1": { "name": "support.function.directive.game-dialogue" },
+        "2": { "patterns": [
+          { "include": "#string" },
+          { "include": "#inline-modifier" },
+          { "include": "#number" },
+          { "include": "#placeholder" }
+        ] }
+      }
+    },
+    "message-line": {
+      "comment": "phone message: sender \"text\" [image] [$jump label]",
+      "match": "^\\s*(\\[?mc\\]?|[A-Za-z_][A-Za-z0-9_]*)\\s+(\"(?:\\\\.|[^\"])*\")(.*)$",
+      "captures": {
+        "1": { "name": "entity.name.tag.speaker.game-dialogue" },
+        "2": { "name": "string.quoted.double.game-dialogue" },
+        "3": { "patterns": [
+          { "include": "#inline-modifier" },
+          { "include": "#placeholder" }
+        ] }
+      }
+    },
+    "dialogue-line": {
+      "comment": "speaker emotion \"text\" [params]",
+      "match": "^\\s*([A-Za-z_][A-Za-z0-9_]*)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b(.*)$",
+      "captures": {
+        "1": { "name": "entity.name.tag.speaker.game-dialogue" },
+        "2": { "name": "variable.parameter.emotion.game-dialogue" },
+        "3": { "patterns": [
+          { "include": "#string" },
+          { "include": "#number" },
+          { "include": "#audio-file" },
+          { "include": "#stat-change" }
+        ] }
+      }
+    },
+    "string": {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double.game-dialogue",
+      "patterns": [
+        { "match": "\\\\[\"\\\\]", "name": "constant.character.escape.game-dialogue" },
+        { "include": "#placeholder" },
+        { "include": "#text-tag" }
+      ]
+    },
+    "placeholder": {
+      "match": "\\[[A-Za-z_][A-Za-z0-9_-]*\\]",
+      "name": "variable.other.placeholder.game-dialogue"
+    },
+    "text-tag": {
+      "match": "\\{/?(?:color|shake|wave|pause|speed)(?:=[^}]*)?\\}",
+      "name": "entity.name.function.text-tag.game-dialogue"
+    },
+    "inline-modifier": {
+      "match": "\\$(?:limit|no_loop|loop|persistent|mirror|days|outfit|characters|jump|building|location|time)\\b",
+      "name": "storage.modifier.game-dialogue"
+    },
+    "number": {
+      "match": "(?<=\\s|^)[+-]?\\d+(?:\\.\\d+)?(?=\\s|$)",
+      "name": "constant.numeric.game-dialogue"
+    },
+    "audio-file": {
+      "match": "\\S+\\.(?:wav|mp3|webm|webp)\\b",
+      "name": "string.unquoted.path.game-dialogue"
+    },
+    "stat-change": {
+      "match": "\\b(love|lust|energy|submissiveness|money|elixer)\\b",
+      "name": "support.constant.stat.game-dialogue"
+    },
+    "condition-words": {
+      "match": "\\b(and|or|jump|var|item|progress|stat|money|elixer|chance|true|false)\\b",
+      "name": "keyword.operator.word.game-dialogue"
+    }
+  }
+}

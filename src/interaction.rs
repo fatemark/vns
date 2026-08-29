@@ -20,6 +20,10 @@ use ggez::graphics::Rect;
 pub struct ButtonActionOwner {
     pub id: String,
     pub rect: Rect,
+    // Where a synthesized dev-api click lands; defaults to the rect center. Owners with
+    // pixel-accurate hit shapes (world gateways/characters) point this at an opaque pixel,
+    // since their rect center can sit on transparent background.
+    pub click_point: Option<(f32, f32)>,
 }
 
 struct Registry {
@@ -55,6 +59,14 @@ static DEV_TEXT_QUEUE: LazyLock<Mutex<VecDeque<String>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 static DEV_KEY_QUEUE: LazyLock<Mutex<VecDeque<String>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
+// (from, to) owner-id pairs for synthesized drag & drop ("drag <from> <to>"), drained by
+// MainState::update: mouse-down at from's click point, mouse-up at to's.
+static DEV_DRAG_QUEUE: LazyLock<Mutex<VecDeque<(String, String)>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+// Owner ids for synthesized mouse motion ("hover <id>"), drained by MainState::update and
+// replayed as a mouse_motion_event at the owner's click point.
+static DEV_HOVER_QUEUE: LazyLock<Mutex<VecDeque<String>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
 
 // Call once at the END of each RENDERED frame (after canvas.finish), so the owners registered
 // during that frame become the committed set queries read. Committing at the *start* of a frame
@@ -77,6 +89,15 @@ pub fn register(id: impl Into<String>, rect: Rect) {
     REGISTRY.lock().unwrap().current.push(ButtonActionOwner {
         id: id.into(),
         rect,
+        click_point: None,
+    });
+}
+
+pub fn register_with_click_point(id: impl Into<String>, rect: Rect, click_point: (f32, f32)) {
+    REGISTRY.lock().unwrap().current.push(ButtonActionOwner {
+        id: id.into(),
+        rect,
+        click_point: Some(click_point),
     });
 }
 
@@ -119,7 +140,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<String> {
         .map(|owner| owner.id.clone())
 }
 
-// Center of the owner's rect — where the dev API synthesizes its click.
+// Where the dev API synthesizes the owner's click: its click_point if set, else the rect center.
 pub fn click_target(id: &str) -> Option<(f32, f32)> {
     REGISTRY
         .lock()
@@ -128,7 +149,12 @@ pub fn click_target(id: &str) -> Option<(f32, f32)> {
         .iter()
         .rev()
         .find(|owner| owner.id == id)
-        .map(|owner| (owner.rect.x + owner.rect.w * 0.5, owner.rect.y + owner.rect.h * 0.5))
+        .map(|owner| {
+            owner.click_point.unwrap_or((
+                owner.rect.x + owner.rect.w * 0.5,
+                owner.rect.y + owner.rect.h * 0.5,
+            ))
+        })
 }
 
 pub fn take_dev_clicks() -> Vec<String> {
@@ -143,9 +169,20 @@ pub fn take_dev_keys() -> Vec<String> {
     DEV_KEY_QUEUE.lock().unwrap().drain(..).collect()
 }
 
+pub fn take_dev_drags() -> Vec<(String, String)> {
+    DEV_DRAG_QUEUE.lock().unwrap().drain(..).collect()
+}
+
+pub fn take_dev_hovers() -> Vec<String> {
+    DEV_HOVER_QUEUE.lock().unwrap().drain(..).collect()
+}
+
 // Dev automation server, enabled with --dev-api. Plain line protocol for nc/scripts/agents:
 //   list            -> one "id x y w h" line per registered owner, then "ok"
 //   click <id>      -> queues a synthesized click at the owner's center, "ok"
+//   drag <id> <id>  -> queues mouse-down at the first owner and mouse-up at the second,
+//                      for drag & drop UIs (e.g. crown court: "drag cc:hand_0 cc:row_inner")
+//   hover <id>      -> queues a synthesized mouse motion to the owner's click point
 //   type <text>     -> queues text typed through text_input_event (one char at a time)
 //   key <name>      -> queues a key press (enter, escape, space, backspace, f5, f9)
 //   hover           -> currently hovered id or "none"
@@ -192,19 +229,38 @@ pub fn start_dev_api() {
                 } else if let Some(id) = command.strip_prefix("click ") {
                     DEV_CLICK_QUEUE.lock().unwrap().push_back(id.to_string());
                     "ok\n".to_string()
+                } else if let Some(pair) = command.strip_prefix("drag ") {
+                    match pair.split_once(' ') {
+                        Some((from, to)) => {
+                            DEV_DRAG_QUEUE
+                                .lock()
+                                .unwrap()
+                                .push_back((from.to_string(), to.trim().to_string()));
+                            "ok\n".to_string()
+                        }
+                        None => "err drag needs two owner ids\n".to_string(),
+                    }
                 } else if let Some(text) = command.strip_prefix("type ") {
                     DEV_TEXT_QUEUE.lock().unwrap().push_back(text.to_string());
                     "ok\n".to_string()
                 } else if let Some(key) = command.strip_prefix("key ") {
                     DEV_KEY_QUEUE.lock().unwrap().push_back(key.to_lowercase());
                     "ok\n".to_string()
+                } else if let Some(id) = command.strip_prefix("hover ") {
+                    DEV_HOVER_QUEUE.lock().unwrap().push_back(id.to_string());
+                    "ok\n".to_string()
                 } else if command == "hover" {
                     format!("{}\n", hovered_id().unwrap_or_else(|| "none".to_string()))
                 } else if command == "state" {
                     let registry = REGISTRY.lock().unwrap();
-                    format!("state={} owners={} frames={}\n", registry.state_label, registry.committed.len(), registry.frames_drawn)
+                    format!(
+                        "state={} owners={} frames={}\n",
+                        registry.state_label,
+                        registry.committed.len(),
+                        registry.frames_drawn
+                    )
                 } else {
-                    "err unknown command (list | click <id> | type <text> | key <name> | hover | state)\n".to_string()
+                    "err unknown command (list | click <id> | drag <id> <id> | hover <id> | type <text> | key <name> | hover | state)\n".to_string()
                 };
                 if stream.write_all(response.as_bytes()).is_err() {
                     break;

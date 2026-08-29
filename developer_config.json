@@ -1,12 +1,33 @@
 {
-  "use_dialogue_box_images": true,
-  "dialogue": {
+  "drawn_dialogue": {
+    "dialogue_height_ratio": 0.2,
+    "logical_x_offset": -30.0,
+    "name_padding_left_ratio": 0.062500015,
+    "text_padding_left_ratio": 0.062500015,
+    "centered_text_x_offset_ratio": 0.0,
+    "name_top_offset_ratio": 0.03,
+    "text_top_offset_ratio": 0.22999997,
+    "name_font_size_ratio": 0.044,
+    "text_font_size_ratio": 0.042,
+    "text_max_width_ratio": 0.95,
+    "name_stroke_size_ratio": 0.05,
+    "text_stroke_size_ratio": 0.05,
+    "name_color_alpha": 100,
+    "name_stroke_alpha": 0.8,
+    "name_font": "acme-regular",
+    "text_font": "acme-regular",
+    "thought_font": "HostGroteskLightItalic",
+    "drawn_top_border_height_ratio": 0.005,
+    "drawn_background_alpha": 175,
+    "drawn_border_alpha": 200
+  },
+  "custom_dialogue": {
     "dialogue_height_ratio": 0.2,
     "logical_x_offset": -30.0,
     "name_padding_left_ratio": 0.08,
     "text_padding_left_ratio": 0.08,
-    "image_name_top_offset_ratio": -0.3,
-    "drawn_name_top_offset_ratio": 0.0,
+    "centered_text_x_offset_ratio": 0.0,
+    "name_top_offset_ratio": -0.3,
     "text_top_offset_ratio": 0.26,
     "name_font_size_ratio": 0.05,
     "text_font_size_ratio": 0.04,
@@ -22,8 +43,6 @@
     "image_y_offset_ratio": 0.0,
     "image_width_ratio": 1.0,
     "image_height_ratio": 1.0,
-    "drawn_top_border_height_ratio": 0.005,
-    "drawn_background_alpha": 175,
-    "drawn_border_alpha": 200
+    "dialogue_box_alpha": 1.0
   }
 }

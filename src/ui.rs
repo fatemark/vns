@@ -8,6 +8,7 @@ use ggez::{Context, GameResult};
 #[derive(Clone, Copy, PartialEq)]
 pub enum SliderOrientation {
     Horizontal,
+    #[allow(dead_code)] // The reusable slider supports vertical layouts not used by the stock UI.
     Vertical,
 }
 
@@ -48,6 +49,7 @@ impl Slider {
         self.value = value.clamp(0.0, 1.0);
     }
 
+    #[allow(dead_code)] // Exposed for front ends that need to coordinate drag capture.
     pub fn is_dragging(&self) -> bool {
         self.dragging
     }
@@ -102,7 +104,12 @@ impl Slider {
                 let knob_x = self.rect.x + self.rect.w * self.value;
                 (
                     graphics::Rect::new(self.rect.x, track_y, self.rect.w, track_h),
-                    graphics::Rect::new(self.rect.x, track_y, (self.rect.w * self.value).max(track_h), track_h),
+                    graphics::Rect::new(
+                        self.rect.x,
+                        track_y,
+                        (self.rect.w * self.value).max(track_h),
+                        track_h,
+                    ),
                     [knob_x, self.rect.y + self.rect.h * 0.5],
                     knob_radius,
                 )
@@ -116,7 +123,12 @@ impl Slider {
                 (
                     graphics::Rect::new(track_x, self.rect.y, track_w, self.rect.h),
                     // Fill grows upward from the bottom.
-                    graphics::Rect::new(track_x, self.rect.y + self.rect.h - fill_h, track_w, fill_h),
+                    graphics::Rect::new(
+                        track_x,
+                        self.rect.y + self.rect.h - fill_h,
+                        track_w,
+                        fill_h,
+                    ),
                     [self.rect.x + self.rect.w * 0.5, knob_y],
                     knob_radius,
                 )
@@ -129,12 +141,20 @@ impl Slider {
         };
 
         let track = graphics::Mesh::new_rounded_rectangle(
-            ctx, graphics::DrawMode::fill(), track_rect, corner, self.track_color,
+            ctx,
+            graphics::DrawMode::fill(),
+            track_rect,
+            corner,
+            self.track_color,
         )?;
         canvas.draw(&track, DrawParam::default());
 
         let fill = graphics::Mesh::new_rounded_rectangle(
-            ctx, graphics::DrawMode::fill(), fill_rect, corner, self.fill_color,
+            ctx,
+            graphics::DrawMode::fill(),
+            fill_rect,
+            corner,
+            self.fill_color,
         )?;
         canvas.draw(&fill, DrawParam::default());
 

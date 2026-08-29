@@ -1,0 +1,33 @@
+{
+  "id": "traffic_runner",
+  "implementation": "traffic_runner",
+  "settings": {
+    "logical_width": 1600.0,
+    "logical_height": 900.0,
+    "road_left": 410.0,
+    "road_width": 780.0,
+    "player_y": 720.0,
+    "player_width": 78.0,
+    "player_height": 116.0,
+    "car_width": 122.0,
+    "car_height": 186.0,
+    "start_speed": 360.0,
+    "max_speed": 900.0,
+    "speed_gain_per_second": 12.0,
+    "start_spawn_interval": 0.85,
+    "min_spawn_interval": 0.35,
+    "spawn_interval_gain": 0.01,
+    "reaction_band_bottom": 430.0
+  },
+  "outcomes": {
+    "game_over": {
+      "effects": [
+        {
+          "type": "set_variable",
+          "name": "traffic_runner_distance",
+          "value": { "metric": "distance" }
+        }
+      ]
+    }
+  }
+}

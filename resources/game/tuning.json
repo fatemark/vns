@@ -1,0 +1,17 @@
+{
+  "night_time": 3,
+  "time_period_count": 4,
+  "world_move_speed": 5.0,
+  "sleep_earliest_time": 3,
+  "sleep_too_early_message": "It's too early to go to bed",
+  "exit_locked_message": "You can't leave yet",
+  "auto_delay_min": 0.5,
+  "auto_delay_max": 6.0,
+  "text_speed_max": 120.0,
+  "character_blend": {
+    "tint_strength": 0.35,
+    "exposure_strength": 0.35,
+    "shadow_alpha": 0.28,
+    "shadow_width": 0.62
+  }
+}
