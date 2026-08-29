@@ -3,7 +3,7 @@
 $location cottage den
 $music happy
 $outfits mc default
-$dialogue_box drawn
+$dialogue_box bare
 
 mc_thoughts neutral "Boxes everywhere. One lamp, one kettle, and a window full of ocean."
 mc_thoughts smiling "My cottage. My island. Well — mine and the two people who actually live here."
