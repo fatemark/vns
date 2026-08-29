@@ -131,7 +131,7 @@
       "layout": {
         "dialogue_height_ratio": 0.2, "logical_x_offset": -30.0,
         "name_padding_left_ratio": 0.0625, "text_padding_left_ratio": 0.0625, "centered_text_x_offset_ratio": 0.0,
-        "name_top_offset_ratio": -0.12, "text_top_offset_ratio": 0.23,
+        "name_top_offset_ratio": 0.12, "text_top_offset_ratio": 0.23,
         "name_font_size_ratio": 0.044, "text_font_size_ratio": 0.042, "text_max_width_ratio": 0.9,
         "name_stroke_size_ratio": 0.05, "text_stroke_size_ratio": 0.05,
         "name_color_alpha": 100, "name_stroke_alpha": 0.8,

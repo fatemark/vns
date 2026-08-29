@@ -2,6 +2,9 @@ assets_not_resources/
 saves/
 target/
 /resources/
+# Local agent instructions (see CLAUDE.md) — owner tooling, not part of the engine.
+/CLAUDE.md
+/AGENTS.md
 /.DS_STORE
 .DS_Store
 src/characters
