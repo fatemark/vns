@@ -1,0 +1,145 @@
+{
+  "logical_width": 4000.0,
+  "logical_height": 2250.0,
+  "fonts": {
+    "MeowScript":"/fonts/MeowScript-Regular.ttf",
+    "HostGroteskBold":"/fonts/Host_Grotesk/static/HostGrotesk-Bold.ttf",
+    "HostGroteskBoldExtra":"/fonts/Host_Grotesk/static/HostGrotesk-ExtraBold.ttf",
+    "HostGroteskBoldLight":"/fonts/Host_Grotesk/static/HostGrotesk-Light.ttf",
+    "HostGroteskBoldRegular":"/fonts/Host_Grotesk/static/HostGrotesk-Regular.ttf",
+    "HostGroteskLightItalic":"/fonts/Host_Grotesk/static/HostGrotesk-LightItalic.ttf",
+    "acme-regular":"/fonts/acme-regular.ttf",
+    "EmojiFont":"/fonts/Noto_Color_Emoji/NotoColorEmoji-Regular.ttf",
+    "CrownSerif":"/fonts/RobotoSerif-Medium.ttf"
+  },
+  "stats_font": "MeowScript",
+  "homepage": {
+    "background":"/ui/homepage/home_page.png","overlay":"/ui/homepage/home_page_ui.png","button":"/ui/homepage/home_page_button.png",
+    "videos_path":"/movies/homepage","videos_count":5,
+    "buttons":[
+      {"id":"continue","label":"","action":"continue"},{"id":"load","label":"","action":"load"},
+      {"id":"scenes","label":"","action":"none"},{"id":"patreon","label":"","action":"none"},
+      {"id":"subscribestar","label":"","action":"none"},{"id":"quit","label":"","action":"quit"}
+    ],
+    "button_layout":[80.0,410.0,1510.0,240.0,305.0],
+    "corner_radius":34.0
+  },
+  "splash": {
+    "screens": [
+      {"movie": {"path": "/movies/splash/milkermom.mp4", "skippable": false}},
+      {"movie": {"path": "/movies/splash/milkermom2.mp4", "skippable": true}}
+    ]
+  },
+  "music": {
+    "default":"happy",
+    "tracks":{"happy":"/sounds/music/happy-Blue-Ribbons-TrackTribe.mp3","energetic":"/sounds/music/energetic_Blue_Danube_by_Strauss_Strauss.mp3","excited":"/sounds/music/excited_Messiah_by_Handel.mp3","sad":"/sounds/music/sad_Fur_Elise_by_Beethoven_Beethoven.mp3","dark":"/sounds/music/dark_Moonlight_Sonata_by_Beethoven.mp3"},
+    "movie": {
+      "fullscreen_volume": 0.0,
+      "inline_volume": 0.38,
+      "homepage_volume": 1.0,
+      "fade_out_seconds": 0.4,
+      "fade_in_seconds": 0.7
+    }
+  },
+  "ambience": {
+    "volume": 0.65,
+    "fade_seconds": 0.7,
+    "fade_music_when_present": true,
+    "music_fade_seconds": 0.7,
+    "volume_under_dialogue_music": 0.35
+  },
+  "cutaway": {
+    "hold_seconds": 1.4,
+    "fade_out_seconds": 0.35,
+    "fade_in_seconds": 0.55,
+    "facade_zoom": 1.03,
+    "overlay_alpha": 0.3
+  },
+  "resources": [
+    {"id":"money","icon":"/ui/icons/xes_gold.png","primary_color":[0.9647,0.8745,0.5647,0.8],"secondary_color":[0.9647,0.7961,0.3686,1.0],"random_by_default":false,"random_range":[0.75,1.35],"chance_curve":1.8},
+    {"id":"elixer","icon":"/phone_ui/icons/elixer.png","primary_color":[0.83,0.0,0.0,0.8],"secondary_color":[0.9,0.7,0.7,1.0],"random_by_default":true,"random_range":[0.8,1.25],"chance_curve":1.5}
+  ],
+  "rarity_tiers": [
+    {"id":"common","minimum_roll":0.0,"color":[0.72,0.74,0.78,1.0]},
+    {"id":"uncommon","minimum_roll":0.55,"color":[0.36,0.82,0.52,1.0]},
+    {"id":"rare","minimum_roll":0.8,"color":[0.32,0.62,1.0,1.0]},
+    {"id":"epic","minimum_roll":0.94,"color":[0.75,0.38,1.0,1.0]},
+    {"id":"legendary","minimum_roll":0.99,"color":[1.0,0.72,0.2,1.0]}
+  ],
+  "inventory_items": [
+    {"id":"apple","name":"Apple","description":"A crisp, sweet snack for the road.","icon":"/items/apple.png"},
+    {"id":"phone","name":"Phone","description":"Your everyday link to friends and the city.","icon":"/items/phone.png"},
+    {"id":"camera","name":"Camera","description":"A compact camera for capturing special moments.","icon":"/items/camera.png"}
+  ],
+  "top_right_ui": ["bag","settings","map","time"],
+  "time_period_icons": ["morning","afternoon","evening","night"],
+  "phone_apps": ["bank","messages","calling","gallery","save","progress","date_app","slave_tok"],
+  "phonebook_grid": [2,3],
+  "stats": [
+    {"id":"Love","color":[1.0,0.5,0.9,0.4],"random_by_default":false,"random_range":[0.8,1.4],"chance_curve":1.8},
+    {"id":"Submissiveness","color":[0.5,0.8,1.0,0.4],"random_by_default":false,"random_range":[0.8,1.3],"chance_curve":1.7},
+    {"id":"Lust","color":[1.0,0.7,0.3,0.4],"random_by_default":false,"random_range":[0.75,1.5],"chance_curve":2.0},
+    {"id":"Energy","color":[0.3,1.0,0.5,0.4],"random_by_default":false,"random_range":[0.8,1.2],"chance_curve":1.4}
+  ],
+  "save_grid": [3,2],
+  "assets": {
+    "pinned_tile":"/tiles/grass.png","phone_quick_save":"/phone_ui/quick_save.png","phone_frame":"/phone_ui/phone.png",
+    "phone_money":"/phone_ui/icons/money.png","phone_home_button":"/phone_ui/physical_phone_buttons/home.png",
+    "phone_forward_button":"/phone_ui/physical_phone_buttons/forward.png","phone_back_button":"/phone_ui/physical_phone_buttons/back.png",
+    "tile_sale":"/ui/icons/sale.png","tile_quest":"/ui/icons/quest.png",
+    "stat_icon_template":"/phone_ui/icons/{id}.png","phone_app_icon_template":"/phone_ui/home_icons/{id}.png",
+    "phone_contact_icon_template":"/phone_ui/calling/icons/{id}.png","phone_small_icon_template":"/phone_ui/small_icons/{id}.webp",
+    "phone_background_template":"/phone_ui/backgrounds/{id}.png","top_right_icon_template":"/ui/topright_icons/{id}.png"
+  },
+  "dialogue_toolbar":[
+    {"id":"back","label":"Back"},{"id":"save","label":"Save"},{"id":"quick_save","label":"Quick Save"},
+    {"id":"load","label":"Load"},{"id":"quick_load","label":"Quick Load"},{"id":"menu","label":"Menu"},
+    {"id":"skip","label":"Skip"},{"id":"auto","label":"Auto"},{"id":"log","label":"Log"}
+  ],
+  "dialogue_boxes":{"mc":"/dialogue_boxes/mc.png","girl":"/dialogue_boxes/girl.png","boy":"/dialogue_boxes/ boy.png","milf":"/dialogue_boxes/milf.png","draconis":"/dialogue_boxes/draconis.png","serpentis":"/dialogue_boxes/serpentis.png","leonis":"/dialogue_boxes/leonis.png","ursus":"/dialogue_boxes/ursus.png"},
+  "dialogue_themes":{
+    "cinematic":{
+      "background":{"scrim":{"height_ratio":0.38,"color":[0.0,0.0,0.0,0.92]}},
+      "name_style":{"underline":{"thickness_ratio":0.07,"extend_ratio":0.006}},
+      "text_style":{"shadow":{}},
+      "layout":{
+        "dialogue_height_ratio":0.2,"logical_x_offset":-30.0,
+        "name_padding_left_ratio":0.0625,"text_padding_left_ratio":0.0625,"centered_text_x_offset_ratio":0.0,
+        "name_top_offset_ratio":-0.12,"text_top_offset_ratio":0.23,
+        "name_font_size_ratio":0.044,"text_font_size_ratio":0.042,"text_max_width_ratio":0.9,
+        "name_stroke_size_ratio":0.05,"text_stroke_size_ratio":0.05,
+        "name_color_alpha":100,"name_stroke_alpha":0.8,
+        "name_font":"acme-regular","text_font":"acme-regular","thought_font":"HostGroteskLightItalic"
+      }
+    },
+    "floating":{
+      "background":{"rect":{"color":[0.02,0.03,0.06,0.82],"corner_radius_ratio":0.14,"inset_x_ratio":0.04,"bottom_margin_ratio":0.03}},
+      "name_style":{"plate":{}},
+      "layout":{
+        "dialogue_height_ratio":0.2,"logical_x_offset":0.0,
+        "name_padding_left_ratio":0.07,"text_padding_left_ratio":0.07,"centered_text_x_offset_ratio":0.0,
+        "name_top_offset_ratio":-0.22,"text_top_offset_ratio":0.28,
+        "name_font_size_ratio":0.044,"text_font_size_ratio":0.04,"text_max_width_ratio":0.85,
+        "name_stroke_size_ratio":0.05,"text_stroke_size_ratio":0.05,
+        "name_color_alpha":100,"name_stroke_alpha":0.8,
+        "name_font":"acme-regular","text_font":"acme-regular","thought_font":"HostGroteskLightItalic"
+      }
+    },
+    "bare":{
+      "background":"none",
+      "name_style":"stroked",
+      "text_style":{"shadow":{}}
+    }
+  },
+  "development_actions":[
+    {"id":"buy","label_prefix":"Buy ","label":"Buy","icon":"/phone_ui/icons/for_sale.png"},
+    {"id":"travel","label_prefix":"Travel to ","label":"Travel","icon":"/phone_ui/icons/travel.png"},
+    {"id":"build","label_prefix":"Build ","label":"Build","icon":"/phone_ui/icons/build.png"},
+    {"id":"sell","label_prefix":"Sell ","label":"Sell","icon":"/phone_ui/icons/for_sale.png"}
+  ],
+  "editor_defaults":{"character_position":[1200.0,800.0,1500.0,900.0],"gateway_position":[1000.0,300.0,200.0,300.0],"phone_position":[1000.0,300.0,100.0,100.0]},
+  "world_menu":{"menu_height":80.0,"exit_button_width":200.0,"exit_button_height":50.0},
+  "text":{"history":"History","exit":"Exit","not_working":"Not Working","empty_land":"empty land","saved_status":"Saved \"{name}\"",
+    "job":"Job","story_progress":"Story progress","quests_title":"Quests","no_active_quests":"No active quests.","quest_next":"Next","more_quests":"+{n} more","no_notes":"You haven't learned much about them yet."},
+  "window":{"id":"slave_harem","author":"Stunning Kitty","title":"Slave Harem","icon":"/phone_ui/icons/lust.png","width":1920.0,"height":1080.0,"min_width":854.0,"min_height":480.0}
+}

@@ -8,5 +8,5 @@
   "world_rules": "world_rules.json",
   "presentation": "presentation.json",
   "tuning": "tuning.json",
-  "minigames": ["minigames/traffic_runner.json", "minigames/crown_court.json"]
+  "minigames": ["minigames/traffic_runner.json"]
 }

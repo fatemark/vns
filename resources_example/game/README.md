@@ -226,24 +226,6 @@ Nothing needs to predeclare the particular card reward. Likewise, entry costs ca
 the player cannot afford the requested amount. A mini-game that needs to reflect queued changes
 immediately should use the context query helpers rather than the raw immutable `Player` view.
 
-### Crown & Court
-
-`minigames/crown_court.json` configures the card game exactly this way. Its `settings` own the
-whole card database (36 characters, 3 Harem Queens, the leader, opponents with themed decks at
-three difficulties), and the engine stays generic:
-
-- Cards are ordinary inventory items: the card `id` (`cc_sara`, `cc_joy`, ...) is the item id,
-  `presentation.json` supplies the inventory name/description/icon, and story scripts award
-  cards with the ordinary `$items cc_sara 1`. The player's deck is assembled automatically from
-  owned card items (best prestige first, copy limits and the 90-prestige cap enforced), padded
-  from the configured loaner `starter_deck` while the collection is small.
-- `$set crown_court_opponent N` selects the opponent before `$minigame crown_court`;
-  `$set crown_court_queen N` selects the Harem Queen (1-based; 0 keeps `default_queen`).
-- The configured outcomes write `crown_court_result` (1 victory, 2 defeat, 3 draw) for
-  `$if var` branching, with `player_rounds`/`opponent_rounds` available as metrics.
-- Opponents may define `reward_card` (granted once, on the first win, only while unowned) and
-  `reward_money`, both applied through the runtime command queue.
-
 Map development entries may set `allowed_actions` to any subset of `buy`, `travel`, `build`, and
 `sell`. Omitting it preserves the engine-derived actions for that tile type. Asset templates use an
 `{id}` placeholder and are checked after expansion for every configured app, stat, or control.

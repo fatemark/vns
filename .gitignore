@@ -1,14 +1,11 @@
 assets_not_resources/
 saves/
 target/
-resources/*
-!resources/game/
-!resources/game/**
-!resources/ui/
-resources/ui/*
-!resources/ui/gateway_arrow.png
+/resources/
 /.DS_STORE
 .DS_Store
 src/characters
 seen_history.json
 src/minigame/crown_court
+crown_court_plan.md
+missing_dialogue_assets.log

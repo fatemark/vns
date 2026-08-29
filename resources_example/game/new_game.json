@@ -29,10 +29,7 @@
   "script_variables": {
     "rose_house_bought": 0,
     "ninei_first_job_paid": 0,
-    "traffic_runner_distance": 0,
-    "crown_court_opponent": 0,
-    "crown_court_queen": 0,
-    "crown_court_result": 0
+    "traffic_runner_distance": 0
   },
-  "enabled_game_modes": ["crown_court", "traffic_runner"]
+  "enabled_game_modes": ["traffic_runner"]
 }
