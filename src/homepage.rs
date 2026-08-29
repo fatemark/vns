@@ -57,52 +57,84 @@ impl GameState for HomePageState {
         let scale_x = viewport_width / background_width();
         let scale_y = viewport_height / background_height();
 
-        // Capture the background into a window-sized image so the glass buttons can sample it.
+        // Capture the backdrop into a window-sized image so the glass buttons can sample it.
+        // Every layer is optional: a configured background image, otherwise the flat
+        // background_color — unless videos are configured, whose frames (drawn to the window
+        // before this state) must stay visible, so the capture stays transparent there.
         let presentation = &crate::game_config::get().presentation.homepage;
-        let home_page = check_image_cache(image_cache, ctx, &presentation.background)?.clone();
-        let bg_scale = viewport_height / home_page.height() as f32;
+        let has_videos = presentation.videos_count > 0 && presentation.videos_path.is_some();
 
         let scene_img =
             image_cache.acquire_render_target(ctx, window_size.width, window_size.height);
         {
-            // Clear to transparent, not opaque black: the home-screen video is drawn to the frame
-            // before this state, and an opaque capture blitted over it would hide it. Transparent
-            // keeps the video visible wherever the background image doesn't cover it.
             let mut scene_canvas = graphics::Canvas::from_image(
                 ctx,
                 scene_img.clone(),
                 Some(graphics::Color::new(0.0, 0.0, 0.0, 0.0)),
             );
-            scene_canvas.draw(
-                &home_page,
-                DrawParam::default()
-                    .scale([bg_scale, bg_scale])
-                    .dest([offset_x, offset_y])
-                    .color([1.0, 1.0, 1.0, 1.0]),
-            );
+            match &presentation.background {
+                Some(background) => {
+                    let home_page = check_image_cache(image_cache, ctx, background)?.clone();
+                    let bg_scale = viewport_height / home_page.height() as f32;
+                    scene_canvas.draw(
+                        &home_page,
+                        DrawParam::default()
+                            .scale([bg_scale, bg_scale])
+                            .dest([offset_x, offset_y])
+                            .color([1.0, 1.0, 1.0, 1.0]),
+                    );
+                }
+                None if !has_videos => {
+                    scene_canvas.draw(
+                        &graphics::Quad,
+                        DrawParam::default()
+                            .dest([offset_x, offset_y])
+                            .scale([viewport_width, viewport_height])
+                            .color(presentation.background_color),
+                    );
+                }
+                None => {}
+            }
             scene_canvas.finish(ctx)?;
         }
 
-        // Blit the captured background as the visible layer.
+        // Blit the captured backdrop as the visible layer.
         canvas.draw(&scene_img, DrawParam::default().dest([0.0, 0.0]));
 
-        // Glass menu buttons over the background, sampling the captured scene.
+        // Optional drawn title, positioned in the same logical space as the buttons.
+        if let Some(title) = &presentation.title {
+            let text = graphics::Text::new(
+                graphics::TextFragment::new(title.text.clone())
+                    .font(title.font.clone())
+                    .scale(title.size * scale_y),
+            );
+            let dimensions = text.measure(ctx)?;
+            let dest = [
+                offset_x + title.position[0] * scale_x - dimensions.x * 0.5,
+                offset_y + title.position[1] * scale_y - dimensions.y * 0.5,
+            ];
+            if title.shadow {
+                let shadow_offset = title.size * scale_y * 0.045;
+                canvas.draw(
+                    &text,
+                    DrawParam::default()
+                        .dest([dest[0] + shadow_offset, dest[1] + shadow_offset])
+                        .color([0.0, 0.0, 0.0, 0.55]),
+                );
+            }
+            canvas.draw(&text, DrawParam::default().dest(dest).color(title.color));
+        }
+
+        // Menu buttons: a configured button image, or the drawn glass look by default.
+        // (`presentation.button` is a parsed-but-inert legacy field; see game_config.rs.)
+        let button_image = match &presentation.button_image {
+            Some(path) => Some(check_image_cache(image_cache, ctx, path)?.clone()),
+            None => None,
+        };
         let [button_x, button_y, button_width, button_height, button_step_y] =
             presentation.button_layout;
         for i in 0..presentation.buttons.len() {
             let hovered = self.hover_home_button == Some(i as i8);
-
-            let (tint_top, tint_bottom) = if hovered {
-                (
-                    graphics::Color::new(1.0, 1.0, 1.0, 0.10),
-                    graphics::Color::new(0.85, 0.9, 1.0, 0.12),
-                )
-            } else {
-                (
-                    graphics::Color::new(1.0, 1.0, 1.0, 0.045),
-                    graphics::Color::new(0.72, 0.78, 0.95, 0.065),
-                )
-            };
 
             let rect = graphics::Rect::new(
                 offset_x + button_x * scale_x,
@@ -112,46 +144,78 @@ impl GameState for HomePageState {
             );
             crate::interaction::register(format!("home:button_{}", i), rect);
 
-            let glass_style = GlassStyle::clear(tint_top, tint_bottom);
-            draw_glass_panel(
-                ctx,
-                canvas,
-                &shaders.glass_shader,
-                image_cache,
-                &scene_img,
-                (window_width, window_height),
-                rect,
-                presentation.corner_radius * scale_y,
-                &glass_style,
-            )?;
+            match &button_image {
+                Some(image) => {
+                    let brightness = if hovered { 1.15 } else { 1.0 };
+                    canvas.draw(
+                        image,
+                        DrawParam::default()
+                            .dest([rect.x, rect.y])
+                            .scale([
+                                rect.w / image.width() as f32,
+                                rect.h / image.height() as f32,
+                            ])
+                            .color([brightness, brightness, brightness, 1.0]),
+                    );
+                }
+                None => {
+                    let (tint_top, tint_bottom) = if hovered {
+                        (
+                            graphics::Color::new(1.0, 1.0, 1.0, 0.10),
+                            graphics::Color::new(0.85, 0.9, 1.0, 0.12),
+                        )
+                    } else {
+                        (
+                            graphics::Color::new(1.0, 1.0, 1.0, 0.045),
+                            graphics::Color::new(0.72, 0.78, 0.95, 0.065),
+                        )
+                    };
+                    let glass_style = GlassStyle::clear(tint_top, tint_bottom);
+                    draw_glass_panel(
+                        ctx,
+                        canvas,
+                        &shaders.glass_shader,
+                        image_cache,
+                        &scene_img,
+                        (window_width, window_height),
+                        rect,
+                        presentation.corner_radius * scale_y,
+                        &glass_style,
+                    )?;
+                }
+            }
+
             let label = &presentation.buttons[i].label;
             if !label.is_empty() {
                 let text = graphics::Text::new(
                     graphics::TextFragment::new(label.clone())
-                        .font("HostGroteskBoldExtra")
-                        .scale(92.0 * scale_y),
+                        .font(presentation.button_font.clone())
+                        .scale(presentation.button_text_size * scale_y),
                 );
                 let dimensions = text.measure(ctx)?;
                 canvas.draw(
                     &text,
-                    DrawParam::default().dest([
-                        rect.x + (rect.w - dimensions.x) * 0.5,
-                        rect.y + (rect.h - dimensions.y) * 0.5,
-                    ]),
+                    DrawParam::default()
+                        .dest([
+                            rect.x + (rect.w - dimensions.x) * 0.5,
+                            rect.y + (rect.h - dimensions.y) * 0.5,
+                        ])
+                        .color(presentation.button_text_color),
                 );
             }
         }
 
-        // UI overlay (labels/frame) on top of the glass.
-        let home_page_ui = check_image_cache(image_cache, ctx, &presentation.overlay)?;
-
-        canvas.draw(
-            home_page_ui,
-            DrawParam::default()
-                .scale([scale_x, scale_y])
-                .dest([offset_x, offset_y])
-                .color([1.0, 1.0, 1.0, 1.0]),
-        );
+        // Optional UI overlay (labels/frame) on top of everything.
+        if let Some(overlay) = &presentation.overlay {
+            let home_page_ui = check_image_cache(image_cache, ctx, overlay)?;
+            canvas.draw(
+                home_page_ui,
+                DrawParam::default()
+                    .scale([scale_x, scale_y])
+                    .dest([offset_x, offset_y])
+                    .color([1.0, 1.0, 1.0, 1.0]),
+            );
+        }
 
         Ok(())
     }

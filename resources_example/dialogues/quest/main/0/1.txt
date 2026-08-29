@@ -1,0 +1,53 @@
+// Step created by the intro script's $new_quest_item: talking to Ava outside the cottage.
+$location cottage facade
+$music happy
+$outfits ava default mc default
+$characters ava $mirror mc
+$dialogue_box cinematic
+
+ava smiling "There you are! Sleep through the gulls alright?"
+mc neutral "Mostly. The lighthouse beam swept my window all night."
+ava pensive "That's the house special. You'll stop noticing in a week, promise."
+
+$label ask_around
+$choices 2
+
+$if item seashell >= 1
+mc smiling "Did Finn leave a seashell in my boxes?"
+ava smiling "Ha! He does that to every newcomer. Consider yourself officially welcomed."
+ava love +3 $jump about_finn
+
+mc pensive "So... what does one do on this island?"
+ava smiling "Walk the shore, mind the light, and outrun the delivery cart. Want to try that last one?"
+none $jump offer_game
+
+$label about_finn
+ava neutral "He runs the supply boat. You'll hear his whistle before you see him."
+$jump offer_game
+
+$label offer_game
+$choices 2
+
+mc smiling "Race the delivery cart? You're on."
+ava smiling "Don't say I didn't warn you!"
+none $jump play_minigame
+
+mc neutral "Maybe later. I'd rather just walk for now."
+ava neutral "Suit yourself. The shore path loops right around."
+none $jump take_walk
+
+$label play_minigame
+$minigame traffic_runner
+ava smiling "Not bad for a mainlander!"
+$stats money 15
+$jump wrap_up
+
+$label take_walk
+$scene island/sunrise ava neutral "See? Best view for miles, and it's free."
+$set walked_shore true
+$jump wrap_up
+
+$label wrap_up
+$dialogue_box drawn
+ava smiling "That's the tour, [mc]. Make yourself at home."
+mc_thoughts smiling "Home. It's starting to sound believable."

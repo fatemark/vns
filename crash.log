@@ -1,3 +1,0 @@
-panicked at src/movie.rs:1227:49:
-Failed to open video file for metadata: ffmpeg::Error(2: No such file or directory)
-<disabled>

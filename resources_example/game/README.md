@@ -61,11 +61,30 @@ or night `gateways_config.json`. `Ctrl+S` saves only the current time-of-day's c
 its arrows, leaving its location-art gateways untouched) so shared cues like stairs only need
 authoring once.
 
-- `presentation.json` defines fonts, music, homepage buttons, dialogue boxes, themes and
+- `presentation.json` defines fonts, music, the home page, dialogue boxes, themes and
   toolbar, window identity, UI/app ordering, the inventory item catalog (names, descriptions,
   and icons), resource and stat styling, editor positions, developer-action menus, localized UI
   text, asset templates, ambience mixing, reward randomization and rarity tiers, and grid
   layouts.
+
+## Home page
+
+Every visual layer of the home page is optional; only the `buttons` list is required, and it
+must include one button with the `continue` action (actions are `continue`, `load`, `quit`,
+and `none`). Optional layers, all under `presentation.json`'s `homepage`:
+
+- `background` — an image drawn full-height. Omit it for a flat `background_color` fill, or
+  leave transparent regions in it to let the videos show through.
+- `videos_path` + `videos_count` — a directory of `.webm` clips; `videos_count` of them are
+  picked at random and looped full-height on the right. With a count of `0` (or no path) the
+  home page is fully static. When a count is set, startup validation requires the directory to
+  contain at least one `.webm`.
+- `title` — a drawn text line: `text`, `font` (a key from `fonts`), `position` (center point in
+  the same logical space as `button_layout`), `size`, `color`, and `shadow` (default true).
+- `overlay` — an image drawn on top of everything.
+- `button_image` — an image used for each button; omitted, buttons render as glass panels using
+  `corner_radius`. Labels use `button_font`, `button_text_size`, and `button_text_color`. (A
+  legacy `button` key is still parsed for compatibility with old configs but is never rendered.)
 - `tuning.json` defines engine-wide time rules, movement, preference bounds, and default messages.
 - `minigames/*.json` defines configured mini-game instances. Each file selects a registered Rust
   implementation, owns all implementation-specific tuning, and maps named outcomes to generic

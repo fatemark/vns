@@ -1,50 +1,12 @@
 {
   "buildings": {
-    "school": {
-      "default": "ambient/school/inside_school.wav",
+    "cottage": {
+      "default": "ambient/room.wav",
       "time_overrides": {},
       "overrides": [
         {
           "locations": ["facade"],
-          "sound": "ambient/outside_quiet_crowd_car_doors.wav",
-          "time_overrides": {}
-        },
-          {
-          "locations": ["sophia_classroom", "ada_classroom", "kira_classroom", "music_classroom"],
-          "sound": "ambient/school/inside_classroom.wav",
-          "time_overrides": {}
-        }
-      ]
-    }
-    ,"mina_home": {
-      "default": "ambient/interior_house_quiet.wav",
-      "time_overrides": {},
-      "overrides": [
-        {
-          "locations": ["facade"],
-          "sound": "ambient/outside_day.wav",
-          "time_overrides": {}
-        }
-      ]
-    }
-    ,"ardulin": {
-      "default": "ambient/ardulin/ardulin_interior.wav",
-      "time_overrides": {},
-      "overrides": [
-        {
-          "locations": ["facade"],
-          "sound": "ambient/outside_day.wav",
-          "time_overrides": {}
-        }
-      ]
-    }
-    ,"hospital": {
-      "default": "ambient/hospital/hospital.wav",
-      "time_overrides": {},
-      "overrides": [
-        {
-          "locations": ["facade"],
-          "sound": "ambient/outside_quiet_crowd_car_doors.wav",
+          "sound": "ambient/waves.wav",
           "time_overrides": {}
         }
       ]

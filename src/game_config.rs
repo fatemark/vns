@@ -8,7 +8,7 @@ use crate::minigame::{MiniGameDefinition, MiniGameDefinitions};
 const MANIFEST_PATH: &str = "resources/game/manifest.json";
 const CACHE_PATH: &str = "target/game_config.bin";
 // Bump whenever the compiled representation or compiler semantics change.
-const COMPILER_VERSION: u32 = 15;
+const COMPILER_VERSION: u32 = 17;
 
 static GAME_CONFIG: OnceLock<GameConfig> = OnceLock::new();
 
@@ -384,17 +384,78 @@ pub struct InventoryItemPresentation {
     pub icon: String,
 }
 
+// Every visual layer of the home page is optional: omit `background` for a flat
+// `background_color` fill (or the videos, when configured), omit `button` for the drawn glass
+// look, omit `overlay`/`title`/videos entirely. Only the button list itself is mandatory, and it
+// must contain a `continue` action so a new game can always be started.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HomepagePresentation {
-    pub background: String,
-    pub overlay: String,
-    pub button: String,
-    pub videos_path: String,
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default = "default_home_background_color")]
+    pub background_color: [f32; 4],
+    #[serde(default)]
+    pub overlay: Option<String>,
+    // Legacy field: old configs shipped a `button` image that stopped being drawn when the
+    // glass buttons landed. It stays accepted so those configs keep parsing — and keep their
+    // glass look — but it is never rendered. `button_image` below is the field that actually
+    // switches buttons to image rendering.
+    #[serde(default)]
+    pub button: Option<String>,
+    #[serde(default)]
+    pub button_image: Option<String>,
+    #[serde(default)]
+    pub title: Option<HomepageTitle>,
+    #[serde(default)]
+    pub videos_path: Option<String>,
+    #[serde(default)]
     pub videos_count: usize,
     pub buttons: Vec<HomepageButtonPresentation>,
     pub button_layout: [f32; 5],
+    #[serde(default = "default_home_corner_radius")]
     pub corner_radius: f32,
+    #[serde(default = "default_home_button_font")]
+    pub button_font: String,
+    #[serde(default = "default_home_button_text_size")]
+    pub button_text_size: f32,
+    #[serde(default = "default_home_button_text_color")]
+    pub button_text_color: [f32; 4],
+}
+
+// A drawn title line, positioned in the same logical space as `button_layout`
+// (`position` is the text's center point).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomepageTitle {
+    pub text: String,
+    #[serde(default = "default_home_button_font")]
+    pub font: String,
+    pub position: [f32; 2],
+    pub size: f32,
+    #[serde(default = "default_home_title_color")]
+    pub color: [f32; 4],
+    #[serde(default = "default_true")]
+    pub shadow: bool,
+}
+
+fn default_home_background_color() -> [f32; 4] {
+    [0.07, 0.09, 0.12, 1.0]
+}
+fn default_home_corner_radius() -> f32 {
+    34.0
+}
+fn default_home_button_font() -> String {
+    "HostGroteskBoldExtra".to_string()
+}
+fn default_home_button_text_size() -> f32 {
+    92.0
+}
+fn default_home_button_text_color() -> [f32; 4] {
+    [1.0, 1.0, 1.0, 1.0]
+}
+fn default_home_title_color() -> [f32; 4] {
+    [1.0, 1.0, 1.0, 1.0]
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1689,21 +1750,101 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             }
         }
     }
-    validate_asset(
-        &config.presentation.homepage.background,
-        "presentation.json",
+    let homepage = &config.presentation.homepage;
+    // The legacy `button` field is deliberately not validated: it is parsed for compatibility
+    // but never rendered, so a stale path in an old config must not block startup.
+    for asset in [
+        &homepage.background,
+        &homepage.overlay,
+        &homepage.button_image,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        validate_asset(asset, "presentation.json", &mut errors);
+    }
+    validate_color(
+        homepage.background_color,
+        "presentation.json: homepage background_color",
         &mut errors,
     );
-    validate_asset(
-        &config.presentation.homepage.overlay,
-        "presentation.json",
+    if !config.presentation.fonts.contains_key(&homepage.button_font) {
+        errors.push(format!(
+            "presentation.json: homepage button_font references unknown font '{}'",
+            homepage.button_font
+        ));
+    }
+    if !homepage.button_text_size.is_finite() || homepage.button_text_size <= 0.0 {
+        errors.push("presentation.json: homepage button_text_size must be positive".into());
+    }
+    validate_color(
+        homepage.button_text_color,
+        "presentation.json: homepage button_text_color",
         &mut errors,
     );
-    validate_asset(
-        &config.presentation.homepage.button,
-        "presentation.json",
-        &mut errors,
-    );
+    if let Some(title) = &homepage.title {
+        if title.text.trim().is_empty() {
+            errors.push("presentation.json: homepage title text must not be empty".into());
+        }
+        if !config.presentation.fonts.contains_key(&title.font) {
+            errors.push(format!(
+                "presentation.json: homepage title references unknown font '{}'",
+                title.font
+            ));
+        }
+        if !title.size.is_finite() || title.size <= 0.0 {
+            errors.push("presentation.json: homepage title size must be positive".into());
+        }
+        if title.position.iter().any(|value| !value.is_finite()) {
+            errors.push("presentation.json: homepage title position must be finite".into());
+        }
+        validate_color(
+            title.color,
+            "presentation.json: homepage title",
+            &mut errors,
+        );
+    }
+    // A requested video rotation must be resolvable at startup: the directory has to exist and
+    // hold at least one .webm, otherwise the home page would have nothing to play.
+    if homepage.videos_count > 0 {
+        match &homepage.videos_path {
+            None => errors.push(
+                "presentation.json: homepage videos_count > 0 requires videos_path".into(),
+            ),
+            Some(path) => {
+                let directory = Path::new("resources").join(path.trim_start_matches('/'));
+                let webm_count = std::fs::read_dir(&directory)
+                    .map(|entries| {
+                        entries
+                            .flatten()
+                            .filter(|entry| {
+                                entry
+                                    .path()
+                                    .extension()
+                                    .and_then(|extension| extension.to_str())
+                                    == Some("webm")
+                            })
+                            .count()
+                    })
+                    .unwrap_or(0);
+                if webm_count == 0 {
+                    errors.push(format!(
+                        "presentation.json: homepage videos_path must contain at least one .webm: {}",
+                        directory.display()
+                    ));
+                }
+            }
+        }
+    }
+    if !homepage
+        .buttons
+        .iter()
+        .any(|button| button.action == "continue")
+    {
+        errors.push(
+            "presentation.json: homepage buttons must include a 'continue' action".into(),
+        );
+    }
     for (index, screen) in config.presentation.splash.screens.iter().enumerate() {
         let source = format!("presentation.json: splash.screens[{}]", index);
         if screen.path().trim().is_empty() {

@@ -262,17 +262,26 @@ impl MainState {
         let mut image_cache = ImageCache::new();
 
         let homepage = &game_config::get().presentation.homepage;
-        image_cache.pin(ctx, &homepage.button)?;
-        image_cache.pin(ctx, &homepage.background)?;
+        for asset in [&homepage.button_image, &homepage.background]
+            .into_iter()
+            .flatten()
+        {
+            image_cache.pin(ctx, asset)?;
+        }
 
         image_cache.pin(ctx, &game_config::get().presentation.assets.pinned_tile)?;
 
         let in_dialogue = player.in_dialogue;
 
         // The tile-map overworld intentionally has no regular location directory. Keep a valid
-        // placeholder for shared rendering until the first gameplay state is selected.
+        // placeholder for shared rendering until the first gameplay state is selected; the window
+        // icon is the one image every game is guaranteed to ship.
         let (location, bg_path) = if game_config::is_tilemap_overworld(&player.building) {
-            (None, homepage.background.clone())
+            let placeholder = homepage
+                .background
+                .clone()
+                .unwrap_or_else(|| game_config::get().presentation.window.icon.clone());
+            (None, placeholder)
         } else {
             let location = get_location(&player);
             let bg_path = if game_config::is_day(player.time)
@@ -409,46 +418,50 @@ impl MainState {
         let mut movies = HashMap::new();
         let mut home_page_screen_movies = Vec::new();
 
+        // Home-page videos are optional: with a count of zero (or no configured directory) the
+        // home page simply draws its static layers.
         let homepage_videos_path = game_config::get()
             .presentation
             .homepage
             .videos_path
-            .as_str();
-        // Load all extra small icon images from the directory
-        let homepage_videos_path_entries = ctx.fs.read_dir(homepage_videos_path)?;
-        let mut home_page_videos = Vec::new();
+            .as_deref();
+        if let Some(homepage_videos_path) =
+            homepage_videos_path.filter(|_| home_page_videos_count > 0)
+        {
+            let homepage_videos_path_entries = ctx.fs.read_dir(homepage_videos_path)?;
+            let mut home_page_videos = Vec::new();
 
-        for entry in homepage_videos_path_entries {
-            if entry.to_string_lossy().ends_with(".mp4") {
-                continue;
-            }
-            if let Some(name) = entry.file_stem() {
-                if let Some(name_str) = name.to_str() {
-                    if name_str != ".DS_Store" {
-                        home_page_videos.push(name_str.to_string());
+            for entry in homepage_videos_path_entries {
+                if entry.to_string_lossy().ends_with(".mp4") {
+                    continue;
+                }
+                if let Some(name) = entry.file_stem() {
+                    if let Some(name_str) = name.to_str() {
+                        if name_str != ".DS_Store" {
+                            home_page_videos.push(name_str.to_string());
+                        }
                     }
                 }
             }
-        }
 
-        // let mut home_page_videos = vec!["stella", "susie", "livia", "sophia", "mina", "mina1", "grandma_trudy", "grandma_trudy1", "rose", "jackie", "elanor"];
-        home_page_videos.shuffle(&mut thread_rng());
-        home_page_videos.truncate(home_page_videos_count); // Select 5 random videos
+            home_page_videos.shuffle(&mut thread_rng());
+            home_page_videos.truncate(home_page_videos_count);
 
-        for video_name in home_page_videos {
-            let path = format!(
-                "{}/{}.webm",
-                homepage_videos_path.trim_end_matches('/'),
-                video_name
-            );
-            if splash.is_none() {
-                let video_decoder = create_video_decoder();
-                movies.insert(
-                    path.clone(),
-                    start_decoding_video_threaded(&path, video_decoder, false, None),
+            for video_name in home_page_videos {
+                let path = format!(
+                    "{}/{}.webm",
+                    homepage_videos_path.trim_end_matches('/'),
+                    video_name
                 );
+                if splash.is_none() {
+                    let video_decoder = create_video_decoder();
+                    movies.insert(
+                        path.clone(),
+                        start_decoding_video_threaded(&path, video_decoder, false, None),
+                    );
+                }
+                home_page_screen_movies.push(path);
             }
-            home_page_screen_movies.push(path);
         }
 
         // With a splash sequence the home-page videos start when it ends (finish_splash calls
@@ -474,6 +487,7 @@ impl MainState {
                 }
                 (None, false, None)
             }
+            None if home_page_screen_movies.is_empty() => (None, false, None),
             None => {
                 let movie_playing = MoviePlayer::new(
                     home_page_screen_movies.clone(),
@@ -483,7 +497,7 @@ impl MainState {
                         ..MovieOptions::default()
                     },
                 )
-                .expect("home page movie list must not be empty");
+                .map_err(ggez::GameError::CustomError)?;
 
                 let pending_movie_audio =
                     movie_playing.paths().first().map(|path| PendingMovieAudio {

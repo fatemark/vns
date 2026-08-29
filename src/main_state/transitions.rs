@@ -102,6 +102,10 @@ impl MainState {
     }
 
     pub(crate) fn start_home_page_movies(&mut self, ctx: &mut Context) -> GameResult {
+        // A home page without configured videos has nothing to start.
+        if self.movie_playing_state.home_page_screen_movies.is_empty() {
+            return Ok(());
+        }
         for path in &self.movie_playing_state.home_page_screen_movies {
             let video_decoder = create_video_decoder();
             self.movie_playing_state.movies.insert(

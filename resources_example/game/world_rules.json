@@ -1,53 +1,13 @@
 {
-  "dev_preview_character": "mina",
+  "dev_preview_character": "ava",
   "dev_preview_outfit": "default",
   "overworld_mode": "tilemap",
-  "world_building": "world",
-  "world_location": "city",
+  "world_building": "island",
+  "world_location": "island",
   "default_entry_location": "facade",
-  "facade_exit": {"building":"*","location":"facade","exit_building":"world","exit_location":"city"},
-  "disabled_gateways": [
-    
-    {"building":"police","location":"cell_block","gateway":"prison","message":"The prison is under lockdown"},
-   
-    {"building":"trucy_home","location":"upstairs_hallway","gateway":"mirror_magic","message":"This isn't an ordinary mirror"},
-    {"building":"trucy_home","location":"upstairs_hallway","gateway":"home_cinema","message":"Aunt Trucy has a home cinema. We should watch a movie together sometime"},
-       {"building":"trucy_home","location":"red_hallway","gateway":"blue_theta","message":"What is this?","unlockable_by_item":{"item":"susie_home_theta_key","amount":1}},
-    {"building":"trucy_home","location":"red_hallway","gateway":"cinema","message":"The door is locked. Is something playing inside?","unlockable_by_item":{"item":"susie_home_cinema_key","amount":1}},
-    {"building":"trucy_home","location":"red_hallway","gateway":"red_temple","message":"The door is locked. It feels wrong.","unlockable_by_item":{"item":"susie_red_temple_key","amount":1}},
-    
-    {"building":"mall","location":"facade","gateway":"parking_lot","message":"I don't have a car yet"},
-    {"building":"mall","location":"main_floor","gateway":"secret_ardulin_shop","message":"Who are you, boy without the password?"},
-    {"building":"mall","location":"second_floor","gateway":"computer_store","message":"Wish I could afford a new computer..."},
-    
-    {"building":"rose_home","location":"amy_bedroom","gateway":"papers","message":"It's some kind of essay..."},
-    {"building":"rose_home","location":"hallway","gateway":"rose_bedroom","message":"Mom's door is locked..."},
-    {"building":"rose_home","location":"sara_bedroom","gateway":"wardrobe","message":"Sara locked it..."},
-    {"building":"rose_home","location":"stella_bedroom","gateway":"diary","message":"Is this her diary?"},
-    {"building":"rose_home","location":"bedroom_hallway","time":3,"gateway":"amy_bedroom","any_time_disabled":false,"message":"Amy's room is locked"},
-    {"building":"rose_home","location":"hallway","time":3,"gateway":"stella_bedroom","any_time_disabled":false,"message":"Stella's room is locked"},
-    {"building":"rose_home","location":"hallway","gateway":"rose_bedroom","message":"Mom would be mad if I went in her room"},
-    {"building":"rose_home","location":"basement","gateway":"bdsm_chest","message":"It's locked","unlockable_by_item":{"item":"rose_bdsm_chest_key","amount":1}},
-
-    
-    {"building":"mina_home","location":"kitchen","gateway":"basement","message":"It's locked","unlockable_by_item":{"item":"mina_basement_key","amount":1}},
-    {"building":"mina_home","location":"bathroom","gateway":"drawer","message":"It's locked","unlockable_by_item":{"item":"mina_bathroom_drawer_key","amount":1}},
-    {"building":"mina_home","location":"basement","gateway":"chest","message":"The chest is locked","unlockable_by_item":{"item":"mina_basement_chest_key","amount":1}},
-    {"building":"mina_home","location":"mc_bedroom","gateway":"altar","message":"Mom would want me to pray","unlockable_by_item":{"item":"altar_praying","amount":1}},
-    {"building":"mina_home","location":"mina_bedroom","gateway":"mina_drawer","message":"Mina's drawer is locked","unlockable_by_item":{"item":"mina_bedroom_drawer_key","amount":1}},
-    {"building":"mina_home","location":"upstairs_hallway","time":3,"gateway":"mina_bedroom","any_time_disabled":false,"message":"Mina is asleep"},
-
-
-    {"building":"susie_home","location":"basement","gateway":"dungeon","message":"This door is stuck","unlockable_by_item":{"item":"susie_dungeon_opened","amount":1}},
-    {"building":"susie_home","location":"basement","gateway":"broken_door","message":"The handle is broken","unlockable_by_item":{"item":"susie_broken_door_fixed","amount":1}},
-    {"building":"susie_home","location":"basement","gateway":"catacombs","message":"This gate is locked","unlockable_by_item":{"item":"susie_catacombs_key","amount":1}},
-    {"building":"susie_home","location":"living_room","gateway":"tv","message":"This isn't the time to watch tv"}
-
-
-
-
-  ],
+  "facade_exit": {"building": "*", "location": "facade", "exit_building": "island", "exit_location": "island"},
+  "disabled_gateways": [],
   "special_exits": [],
-  "day_background_buildings": ["nightclub"],
-  "building_closures": [{"building":"school","times":[3],"message":"School is closed at night"}]
+  "day_background_buildings": [],
+  "building_closures": []
 }

@@ -1,0 +1,8 @@
+[
+  {
+    "id": "front_door",
+    "leading_to_location": "facade",
+    "position": {"x": 1650.0, "y": 620.0, "width": 170.0, "height": 170.0},
+    "visual": {"type": "arrow", "rotation_degrees": 90.0}
+  }
+]

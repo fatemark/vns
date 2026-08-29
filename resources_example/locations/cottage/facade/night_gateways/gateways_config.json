@@ -1,0 +1,8 @@
+[
+  {
+    "id": "inside",
+    "leading_to_location": "den",
+    "position": {"x": 1140.0, "y": 600.0, "width": 170.0, "height": 170.0},
+    "visual": {"type": "arrow", "rotation_degrees": 270.0}
+  }
+]

@@ -1,0 +1,19 @@
+{
+  "name": "island",
+  "grid": {"x_start": 0, "x_end": 4, "y_start": 0, "y_end": 3},
+  "fit_cols": 5,
+  "fit_rows": 4,
+  "draw_order": ["water", "grass", "path", "cottage"],
+  "legend": {"w": "water", "g": "grass", "p": "path", "c": "cottage"},
+  "rows": [
+    "w w w w w",
+    "w g c g w",
+    "w p g g w",
+    "w w w w w"
+  ],
+  "gateways": {
+    "cottage": {}
+  },
+  "developments": [],
+  "tile_settings": {}
+}

@@ -1,0 +1,39 @@
+// Example project — introduction script.
+// Runs automatically at the start of a new game (quest main/0, step 0, initiator "auto").
+$location cottage den
+$music happy
+$outfits mc default
+$dialogue_box drawn
+
+mc_thoughts neutral "Boxes everywhere. One lamp, one kettle, and a window full of ocean."
+mc_thoughts smiling "My cottage. My island. Well — mine and the two people who actually live here."
+
+$change_name island/sunrise mc "The movers keep asking who all these boxes belong to. What is my name?"
+
+$scene island/sunrise mc_thoughts pensive "The sun clears the water like it's been waiting for me to notice."
+
+// A scripted phone message lands in the messages app.
+$receive_message ava "Saw your light on, [mc]! I'm out front by the path whenever you're ready."
+
+$label morning_choice
+$choices 2
+
+mc smiling "Head out and meet Ava right away."
+mc_thoughts smiling "No point unpacking in the dark anyway. The lantern can wait."
+none $jump go_outside
+
+mc pensive "Poke through the boxes first."
+mc_thoughts pensive "Kettle, books, the old lantern... and something rattling at the bottom."
+none $jump find_shell
+
+$label find_shell
+$items seashell 1
+$sound chime.wav
+mc_thoughts surprised "A seashell? Finn must have slipped it into the moving boxes as a welcome gift."
+$jump go_outside
+
+$label go_outside
+mc_thoughts neutral "Time to see the island properly."
+$set greeted_ava true
+$new_quest_item "Meet Ava outside the cottage" $building cottage $location facade $time 0 $activator ava
+$time 0 sticky

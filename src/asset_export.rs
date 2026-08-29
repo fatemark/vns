@@ -148,8 +148,11 @@ fn collect_config_assets(collector: &mut Collector, config: &GameConfig) {
     for path in [
         &presentation.homepage.background,
         &presentation.homepage.overlay,
-        &presentation.homepage.button,
-    ] {
+        &presentation.homepage.button_image,
+    ]
+    .into_iter()
+    .flatten()
+    {
         collector.add_runtime(path, "presentation.homepage");
     }
     for screen in &presentation.splash.screens {
@@ -257,10 +260,14 @@ fn collect_config_assets(collector: &mut Collector, config: &GameConfig) {
     }
 
     // Homepage screen videos: the runtime lists this directory and plays .webm files from it.
-    let videos_directory = runtime_disk_path(&presentation.homepage.videos_path);
-    collector.add_tree(&videos_directory.to_string_lossy(), |path| {
-        extension_is(path, &["webm"])
-    });
+    if presentation.homepage.videos_count > 0 {
+        if let Some(videos_path) = &presentation.homepage.videos_path {
+            let videos_directory = runtime_disk_path(videos_path);
+            collector.add_tree(&videos_directory.to_string_lossy(), |path| {
+                extension_is(path, &["webm"])
+            });
+        }
+    }
 }
 
 // "/phone_ui/small_icons/{id}.webp" -> "resources/phone_ui/small_icons"

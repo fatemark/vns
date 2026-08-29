@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::player::{add_player_items, Player};
 use crate::quests::Item;
 
+#[cfg(has_crown_court)]
 pub(crate) mod crown_court;
 pub(crate) mod traffic_runner;
 
@@ -646,8 +647,11 @@ pub(crate) struct MiniGameRegistration {
 }
 
 /// This is the only list a new Rust implementation joins. Configured variants need no Rust edits.
+#[cfg(has_crown_court)]
 const REGISTRATIONS: &[MiniGameRegistration] =
     &[traffic_runner::REGISTRATION, crown_court::REGISTRATION];
+#[cfg(not(has_crown_court))]
+const REGISTRATIONS: &[MiniGameRegistration] = &[traffic_runner::REGISTRATION];
 
 fn registration(implementation: &str) -> Option<&'static MiniGameRegistration> {
     REGISTRATIONS

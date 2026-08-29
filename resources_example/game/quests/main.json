@@ -2,17 +2,21 @@
   {
     "id": 0,
     "owner": "main",
-    "name": "A new life",
+    "name": "Settling In",
     "main_story_progress_required": 0,
     "steps": [
       {
         "id": 0,
-        "name": "A new life",
-        "building": "school",
-        "location": "sophia_classroom",
+        "name": "Wake up in the cottage",
+        "building": "cottage",
+        "location": "den",
         "time": 0,
         "initiator": "auto"
       }
-    ]
+    ],
+    "completion_message": {
+      "contact": "ava",
+      "text": "That's the whole tour! Poke around the island, or open the example configs and start making this game your own."
+    }
   }
 ]
