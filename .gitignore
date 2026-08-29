@@ -11,3 +11,4 @@ resources/ui/*
 .DS_Store
 src/characters
 seen_history.json
+src/minigame/crown_court
