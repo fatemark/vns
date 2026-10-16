@@ -4,6 +4,7 @@
 #   scripts/package_macos.sh [--zip]
 #
 # Output goes to target/package/macos/<Title>.app (change the base with PACKAGE_OUT=/path).
+# The game is read from resources/ unless GAME_ROOT=/path/to/game says otherwise.
 # The development tree is read, never modified: the bundle is built entirely from copies, and
 # only the files the game actually uses (game --export-assets) are staged.
 set -euo pipefail
@@ -12,6 +13,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 OUT_BASE="${PACKAGE_OUT:-$REPO_ROOT/target/package}"
+GAME_ROOT="${GAME_ROOT:-resources}"
 MAKE_ZIP=0
 if [[ "${1:-}" == "--zip" ]]; then
     MAKE_ZIP=1
@@ -21,14 +23,14 @@ echo "==> building release binary"
 cargo build --release
 
 echo "==> exporting used-asset manifest"
-./target/release/game --export-assets "$OUT_BASE/used_assets.json"
+./target/release/game --game "$GAME_ROOT" --export-assets "$OUT_BASE/used_assets.json"
 
 # App metadata comes from the game's own window config.
-TITLE=$(python3 -c "import json; print(json.load(open('resources/game/presentation.json'))['window']['title'])")
-ICON_RUNTIME=$(python3 -c "import json; print(json.load(open('resources/game/presentation.json'))['window']['icon'])")
-BUNDLE_ID=$(python3 - <<'PYEOF'
-import json, re
-window = json.load(open("resources/game/presentation.json"))["window"]
+TITLE=$(python3 -c "import json; print(json.load(open('$GAME_ROOT/game/presentation.json'))['window']['title'])")
+ICON_RUNTIME=$(python3 -c "import json; print(json.load(open('$GAME_ROOT/game/presentation.json'))['window']['icon'])")
+BUNDLE_ID=$(GAME_ROOT="$GAME_ROOT" python3 - <<'PYEOF'
+import json, os, re
+window = json.load(open(os.path.join(os.environ["GAME_ROOT"], "game/presentation.json")))["window"]
 clean = lambda value: re.sub(r"[^A-Za-z0-9-]+", "-", value).strip("-").lower() or "game"
 print(f"com.{clean(window['author'])}.{clean(window['id'])}")
 PYEOF
@@ -42,7 +44,7 @@ case "$APP" in
     *) echo "refusing to stage outside $OUT_BASE" >&2; exit 1 ;;
 esac
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/resources" "$APP/Contents/Frameworks"
 
 echo "==> staging binary and $(python3 -c "import json; print(json.load(open('$OUT_BASE/used_assets.json'))['file_count'])") asset files into $APP"
 cp target/release/game "$APP/Contents/MacOS/game"
@@ -51,9 +53,10 @@ import json
 manifest = json.load(open('$OUT_BASE/used_assets.json'))
 print('\n'.join(manifest['files']))
 " > "$OUT_BASE/staged_files.txt"
-# Assets live under Contents/Resources (main() makes that the CWD inside a bundle); codesign
-# rejects data files placed next to the executable in Contents/MacOS.
-tar -cf - -T "$OUT_BASE/staged_files.txt" | tar -xf - -C "$APP/Contents/Resources"
+# Assets live under Contents/Resources/resources (main() makes Contents/Resources the CWD inside
+# a bundle); codesign rejects data files placed next to the executable in Contents/MacOS.
+# Manifest paths are relative to the game root.
+tar -C "$GAME_ROOT" -cf - -T "$OUT_BASE/staged_files.txt" | tar -xf - -C "$APP/Contents/Resources/resources"
 
 echo "==> writing Info.plist"
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -99,7 +102,7 @@ python3 scripts/macos_bundle_dylibs.py "$APP/Contents/MacOS/game" "$APP/Contents
 echo "==> verifying the staged bundle is complete (lint inside the bundle)"
 # The dev tree legitimately references some not-yet-authored art; only a file that lint could
 # find in the dev tree but not in the bundle is a packaging failure.
-./target/release/game --lint | sed -n 's/.* file //p' | sort -u > "$OUT_BASE/lint_missing_dev.txt"
+./target/release/game --game "$GAME_ROOT" --lint | sed -n 's/.* file //p' | sort -u > "$OUT_BASE/lint_missing_dev.txt"
 (
     cd "$APP/Contents/Resources"
     ../MacOS/game --lint | sed -n 's/.* file //p' | sort -u > "$OUT_BASE/lint_missing_staged.txt"

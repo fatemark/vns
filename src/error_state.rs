@@ -1,4 +1,3 @@
-use std::any::Any;
 
 use ggez::event::MouseButton;
 use ggez::graphics::{self, Color, DrawParam, Text, TextFragment};
@@ -55,11 +54,11 @@ impl ErrorDisplayState {
             String::new(),
             format!("Load error: {}", error),
             String::new(),
-            "The game stayed open instead of crashing.".to_string(),
+            crate::ui_text::get("error_stayed_open"),
             "Fix or add the asset, then Retry — or leave via Home.".to_string(),
         ];
         Self::new(
-            "Missing location background",
+            crate::ui_text::get("error_missing_background"),
             details,
             GameStateType::World,
             GameStateType::HomePageState,
@@ -215,12 +214,8 @@ impl GameState for ErrorDisplayState {
         self.requested.clone()
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+    fn label(&self) -> String {
+        "resource_error".to_string()
     }
 
     fn request_ui_change(&mut self) -> Option<crate::UIChange> {

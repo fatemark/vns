@@ -49,8 +49,15 @@ pub struct PurchaseMessageSpec {
 pub struct DevelopmentSpec {
     pub x: i32,
     pub y: i32,
+    // What buying the tile costs, by resource id.
+    #[serde(default)]
+    pub costs: HashMap<String, i64>,
+    // Older spellings of `costs` for the money/elixer resources.
+    #[serde(default)]
     pub money_cost: i64,
+    #[serde(default)]
     pub elixer_cost: i64,
+    #[serde(default)]
     pub upkeep: (i64, i64),
     pub development_time_seconds: f32,
     pub mandated_building: Option<String>,
@@ -69,6 +76,25 @@ pub struct DevelopmentSpec {
     // Optional phone message delivered immediately after a successful tile purchase.
     #[serde(default)]
     pub purchase_message: Option<PurchaseMessageSpec>,
+}
+
+impl DevelopmentSpec {
+    /// The purchase cost per resource, with the legacy money/elixer fields folded in, in a
+    /// stable (sorted) order.
+    pub fn costs(&self) -> Vec<(String, i64)> {
+        let mut costs: std::collections::BTreeMap<String, i64> = self
+            .costs
+            .iter()
+            .map(|(id, amount)| (id.to_ascii_lowercase(), *amount))
+            .collect();
+        if self.money_cost != 0 {
+            costs.entry("money".to_string()).or_insert(self.money_cost);
+        }
+        if self.elixer_cost != 0 {
+            costs.entry("elixer".to_string()).or_insert(self.elixer_cost);
+        }
+        costs.into_iter().filter(|(_, amount)| *amount != 0).collect()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -151,7 +177,7 @@ impl MapDefinition {
 }
 
 pub fn load_map_definition(name: &str) -> Result<MapDefinition, String> {
-    let path = format!("resources/maps/{}.json", name);
+    let path = crate::paths::game_path_string(format!("maps/{}.json", name));
     let contents =
         std::fs::read_to_string(&path).map_err(|e| format!("failed to read {}: {}", path, e))?;
     let def: MapDefinition =
@@ -163,12 +189,12 @@ pub fn load_map_definition(name: &str) -> Result<MapDefinition, String> {
 
 #[allow(dead_code)] // Editor-facing API; the runtime currently only loads definitions.
 pub fn save_map_definition(def: &MapDefinition) -> Result<(), String> {
-    let path = format!("resources/maps/{}.json", def.name);
+    let path = crate::paths::game_path_string(format!("maps/{}.json", def.name));
     if let Some(dir) = std::path::Path::new(&path).parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let json = serde_json::to_string_pretty(def).map_err(|e| e.to_string())?;
     std::fs::write(&path, json).map_err(|e| format!("failed to write {}: {}", path, e))?;
-    println!("Saved map definition to {}", path);
+    log::info!("Saved map definition to {}", path);
     Ok(())
 }

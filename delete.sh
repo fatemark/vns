@@ -1,1 +1,0 @@
-rm saves/*.save

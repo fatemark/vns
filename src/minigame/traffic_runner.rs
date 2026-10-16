@@ -32,6 +32,14 @@ struct TrafficRunnerSettings {
     reaction_band_bottom: f32,
 }
 
+// A line of text in the game's logical coordinates; `centered` centers it on `at`.
+struct Label {
+    text: String,
+    at: [f32; 2],
+    size: f32,
+    centered: bool,
+}
+
 pub(super) const REGISTRATION: MiniGameRegistration = MiniGameRegistration {
     implementation: "traffic_runner",
     outcomes: &["game_over"],
@@ -278,20 +286,16 @@ impl TrafficRunner {
         ctx: &mut Context,
         canvas: &mut graphics::Canvas,
         viewport: MiniGameViewport,
-        value: impl Into<String>,
-        x: f32,
-        y: f32,
-        logical_size: f32,
-        centered: bool,
+        label: Label,
     ) -> GameResult {
         let scale = viewport.height / self.settings.logical_height;
         let text = Text::new(
-            TextFragment::new(value.into())
+            TextFragment::new(label.text)
                 .color(Color::WHITE)
-                .scale(logical_size * scale),
+                .scale(label.size * scale),
         );
-        let mut point = self.screen_point(viewport, x, y);
-        if centered {
+        let mut point = self.screen_point(viewport, label.at[0], label.at[1]);
+        if label.centered {
             let measured = text.measure(ctx)?;
             point[0] -= measured.x / 2.0;
         }
@@ -465,21 +469,23 @@ impl MiniGame for TrafficRunner {
             ctx,
             canvas,
             viewport,
-            format!("Distance  {:05.0} m", self.distance),
-            55.0,
-            38.0,
-            34.0,
-            false,
+            Label {
+                text: format!("Distance  {:05.0} m", self.distance),
+                at: [55.0, 38.0],
+                size: 34.0,
+                centered: false,
+            },
         )?;
         self.draw_text(
             ctx,
             canvas,
             viewport,
-            "A/D or arrows to change lanes",
-            55.0,
-            84.0,
-            22.0,
-            false,
+            Label {
+                text: "A/D or arrows to change lanes".into(),
+                at: [55.0, 84.0],
+                size: 22.0,
+                centered: false,
+            },
         )?;
 
         if self.game_over {
@@ -490,26 +496,38 @@ impl MiniGame for TrafficRunner {
                 Rect::new(350.0, 280.0, 900.0, 340.0),
                 Color::new(0.02, 0.02, 0.03, 0.92),
             )?;
-            self.draw_text(ctx, canvas, viewport, "RUN OVER", 800.0, 330.0, 62.0, true)?;
             self.draw_text(
                 ctx,
                 canvas,
                 viewport,
-                format!("Final distance: {:.0} m", self.distance),
-                800.0,
-                430.0,
-                38.0,
-                true,
+                Label {
+                    text: crate::ui_text::get("minigame_run_over"),
+                    at: [800.0, 330.0],
+                    size: 62.0,
+                    centered: true,
+                },
             )?;
             self.draw_text(
                 ctx,
                 canvas,
                 viewport,
-                "Press Enter or Space to return",
-                800.0,
-                525.0,
-                28.0,
-                true,
+                Label {
+                    text: format!("Final distance: {:.0} m", self.distance),
+                    at: [800.0, 430.0],
+                    size: 38.0,
+                    centered: true,
+                },
+            )?;
+            self.draw_text(
+                ctx,
+                canvas,
+                viewport,
+                Label {
+                    text: crate::ui_text::get("minigame_return_hint"),
+                    at: [800.0, 525.0],
+                    size: 28.0,
+                    centered: true,
+                },
             )?;
         }
 

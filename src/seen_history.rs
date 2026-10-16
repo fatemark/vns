@@ -1,6 +1,6 @@
 // Persistent, cross-save record of which dialogue lines the player has read and which choice
 // options they have picked. Backs "skip stops at unseen text" and the seen markers on choices.
-// Lives in seen_history.json next to settings.json, deliberately outside any save file: like
+// Lives in seen_history.json in the user directory next to settings.json, deliberately outside any save file: like
 // Ren'Py's persistent seen data, it belongs to the player, not to one playthrough.
 //
 // Line identity survives script edits the same way save anchors do: a line is keyed by its
@@ -11,7 +11,9 @@
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
-const SEEN_HISTORY_PATH: &str = "seen_history.json";
+fn seen_history_path() -> std::path::PathBuf {
+    crate::paths::user_path("seen_history.json")
+}
 // Batch line marks so normal reading doesn't write a file on every advance. Choice picks are
 // rare and meaningful, so they flush immediately.
 const SAVE_EVERY_MARKS: usize = 25;
@@ -30,7 +32,7 @@ struct Store {
 }
 
 static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
-    let history = std::fs::read_to_string(SEEN_HISTORY_PATH)
+    let history = std::fs::read_to_string(seen_history_path())
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
@@ -55,9 +57,12 @@ fn fnv1a(parts: &[&str]) -> u64 {
     hash
 }
 
+// Script paths are hashed in their root-independent spelling, so running the game from another
+// folder (`--game <dir>`) keeps every line the player has already read marked as seen.
 pub fn line_id(script: &str, label: Option<&str>, offset: usize, speaker: &str, text: &str) -> u64 {
+    let script = crate::paths::canonical_game_path(script);
     fnv1a(&[
-        script,
+        &script,
         label.unwrap_or(""),
         &offset.to_string(),
         speaker,
@@ -66,7 +71,8 @@ pub fn line_id(script: &str, label: Option<&str>, offset: usize, speaker: &str, 
 }
 
 pub fn choice_id(script: &str, choice_text: &str) -> u64 {
-    fnv1a(&["choice", script, choice_text])
+    let script = crate::paths::canonical_game_path(script);
+    fnv1a(&["choice", &script, choice_text])
 }
 
 pub fn is_line_seen(id: u64) -> bool {
@@ -113,13 +119,13 @@ fn save(store: &mut Store) {
     #[allow(unreachable_code)]
     match serde_json::to_string(&store.history) {
         Ok(json) => {
-            if let Err(error) = std::fs::write(SEEN_HISTORY_PATH, json) {
-                eprintln!("failed to write {}: {}", SEEN_HISTORY_PATH, error);
+            if let Err(error) = std::fs::write(seen_history_path(), json) {
+                log::warn!("failed to write {}: {}", seen_history_path().display(), error);
             } else {
                 store.unsaved = 0;
             }
         }
-        Err(error) => eprintln!("failed to serialize seen history: {}", error),
+        Err(error) => log::warn!("failed to serialize seen history: {}", error),
     }
 }
 

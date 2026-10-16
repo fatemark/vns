@@ -22,7 +22,9 @@ pub struct LintReport {
 }
 
 pub const MISSING_DIALOGUE_ASSETS_REPORT: &str = "missing_dialogue_assets.log";
-pub const AVAILABLE_CHARACTERS_REPORT: &str = "resources/dialogues/available_characters.md";
+pub fn available_characters_report() -> std::path::PathBuf {
+    crate::paths::game_path("dialogues/available_characters.md")
+}
 
 /// Counts returned after the two `--check-dialogue` asset reports have been written.
 pub struct DialogueAssetReportSummary {
@@ -81,12 +83,6 @@ pub(crate) fn collect_dialogue_asset_references(
                 .entry(requested_character_image_path(character))
                 .or_default()
                 .insert(source.to_string());
-        }
-    }
-    if let Some(menu) = &dialogue.choice_menu {
-        for option in &menu.choices {
-            collect_dialogue_asset_references(&option.choice_dialogue, source, references);
-            collect_dialogue_asset_references(&option.response_dialogue, source, references);
         }
     }
 }
@@ -341,10 +337,10 @@ pub fn write_dialogue_asset_reports(
     for path in dialogue_script_paths(dialogue_root) {
         let source = path.to_string_lossy().to_string();
         let mut movies = Vec::new();
-        let Ok((sequence, ..)) = DialogueSequence::from_file(&source, player, &mut movies) else {
+        let Ok(sequence) = DialogueSequence::from_file(&source, player, &mut movies) else {
             continue;
         };
-        for dialogue in &sequence.initial_dialogues {
+        for dialogue in &sequence.dialogues {
             collect_dialogue_asset_references(dialogue, &source, &mut references);
         }
         for movie in movies {
@@ -364,7 +360,7 @@ pub fn write_dialogue_asset_reports(
 
     let characters = scan_character_assets(&resources_root.join("characters"))?;
     std::fs::write(
-        AVAILABLE_CHARACTERS_REPORT,
+        available_characters_report(),
         render_character_catalog(&characters),
     )?;
 
@@ -416,23 +412,17 @@ pub(crate) fn collect_runtime_asset_paths(
                 found.push(requested_character_image_path(character));
             }
         }
-        if let Some(menu) = &dialogue.choice_menu {
-            for option in &menu.choices {
-                walk(&option.choice_dialogue, found);
-                walk(&option.response_dialogue, found);
-            }
-        }
     }
 
     let mut references = std::collections::BTreeMap::new();
     for path in dialogue_script_paths(root) {
         let source = path.to_string_lossy().to_string();
         let mut movies = Vec::new();
-        let Ok((sequence, ..)) = DialogueSequence::from_file(&source, player, &mut movies) else {
+        let Ok(sequence) = DialogueSequence::from_file(&source, player, &mut movies) else {
             continue;
         };
         let mut found = Vec::new();
-        for dialogue in &sequence.initial_dialogues {
+        for dialogue in &sequence.dialogues {
             walk(dialogue, &mut found);
         }
         for movie in &movies {
@@ -464,7 +454,7 @@ pub fn lint_dialogue_scripts(root: impl AsRef<Path>, player: &Player) -> LintRep
     for path in &paths {
         let path_text = path.to_string_lossy();
         let mut movies = Vec::new();
-        let (sequence, ..) = match DialogueSequence::from_file(&path_text, player, &mut movies) {
+        let sequence = match DialogueSequence::from_file(&path_text, player, &mut movies) {
             Ok(parsed) => parsed,
             Err(error) => {
                 report.errors.push(error.to_string());
@@ -474,7 +464,7 @@ pub fn lint_dialogue_scripts(root: impl AsRef<Path>, player: &Player) -> LintRep
 
         // Labels and jumps.
         let mut labels = std::collections::HashSet::new();
-        for dialogue in &sequence.initial_dialogues {
+        for dialogue in &sequence.dialogues {
             if let Some(label) = &dialogue.label {
                 if !labels.insert(label.clone()) {
                     report
@@ -483,8 +473,8 @@ pub fn lint_dialogue_scripts(root: impl AsRef<Path>, player: &Player) -> LintRep
                 }
             }
         }
-        for dialogue in &sequence.initial_dialogues {
-            for jump in &dialogue.jumps {
+        for dialogue in &sequence.dialogues {
+            for jump in line_jumps(dialogue) {
                 if let Some(target) = jump.target.label() {
                     if !labels.contains(target) {
                         report.errors.push(format!(
@@ -495,19 +485,20 @@ pub fn lint_dialogue_scripts(root: impl AsRef<Path>, player: &Player) -> LintRep
                     }
                 }
             }
-            // Per-option $jump targets never appear in `jumps` until the option is picked.
-            if let Some(menu) = &dialogue.choice_menu {
-                for option in &menu.choices {
-                    if let Some(target) = &option.jump {
-                        if !labels.contains(target) {
-                            report.errors.push(format!(
-                                "{}: choice jump target '{}' does not exist",
-                                path.display(),
-                                target
-                            ));
-                        }
-                    }
-                }
+            // An unconditional jump followed by more directives on the same line: those
+            // directives still run (everything written after a line runs when leaving it,
+            // before its jumps are taken), which is rarely what the order on the page suggests.
+            if dialogue.jumps.len() > 1
+                && dialogue.jumps[..dialogue.jumps.len() - 1]
+                    .iter()
+                    .any(|jump| jump.condition.is_none())
+                && dialogue.option_of.is_none()
+            {
+                report.warnings.push(format!(
+                    "{}: line \"{}\" has a $jump that can never be reached after an unconditional $jump",
+                    path.display(),
+                    dialogue.text
+                ));
             }
         }
 
@@ -515,7 +506,7 @@ pub fn lint_dialogue_scripts(root: impl AsRef<Path>, player: &Player) -> LintRep
         // vocabulary silently fall back to neutral at runtime — almost always a typo in the
         // script ("seriosu"). Emotions merely missing for one character are intentional (the
         // fallback system exists for exactly that) and stay quiet.
-        for dialogue in &sequence.initial_dialogues {
+        for dialogue in &sequence.dialogues {
             let raw = dialogue.character_emotion.to_lowercase();
             if raw.is_empty() || raw == "none" || raw == "neutral" || raw == "speaking" {
                 continue;
@@ -540,8 +531,7 @@ pub fn lint_dialogue_scripts(root: impl AsRef<Path>, player: &Player) -> LintRep
             }
         }
 
-        // Referenced assets. Choice branches are walked too — their lines never appear in the
-        // main vector until picked.
+        // Referenced assets (choice option lines are ordinary lines of the compiled script).
         let mut asset_paths: std::collections::BTreeSet<(String, String)> =
             std::collections::BTreeSet::new();
         let mut collect = |dialogue: &Dialogue| {
@@ -581,14 +571,8 @@ pub fn lint_dialogue_scripts(root: impl AsRef<Path>, player: &Player) -> LintRep
                 }
             }
         };
-        for dialogue in &sequence.initial_dialogues {
+        for dialogue in &sequence.dialogues {
             collect(dialogue);
-            if let Some(menu) = &dialogue.choice_menu {
-                for option in &menu.choices {
-                    collect(&option.choice_dialogue);
-                    collect(&option.response_dialogue);
-                }
-            }
         }
         for movie in &movies {
             for movie_path in movie.paths() {
@@ -599,19 +583,20 @@ pub fn lint_dialogue_scripts(root: impl AsRef<Path>, player: &Player) -> LintRep
             }
         }
         for (asset, kind) in asset_paths {
-            let on_disk = format!("resources{}", asset);
-            if !Path::new(&on_disk).exists() {
+            // Reported as the runtime path so the message reads the same whichever folder the
+            // game runs from (the packaging scripts diff these lines across two layouts).
+            if !crate::paths::game_path(&asset).exists() {
                 report.warnings.push(format!(
                     "{}: missing {} file {}",
                     path.display(),
                     kind,
-                    on_disk
+                    asset
                 ));
             }
         }
 
         // Speakers without a configured height render at the default — usually a typo'd name.
-        for dialogue in &sequence.initial_dialogues {
+        for dialogue in &sequence.dialogues {
             if let Some(characters) = &dialogue.displayed_characters {
                 for character in characters {
                     let name = character.name.to_lowercase();
@@ -662,14 +647,14 @@ pub fn headless_playthrough(root: impl AsRef<Path>, player: &Player) -> Playthro
         }
         let path_text = path.to_string_lossy();
         let mut movies = Vec::new();
-        let (sequence, ..) = match DialogueSequence::from_file(&path_text, player, &mut movies) {
+        let sequence = match DialogueSequence::from_file(&path_text, player, &mut movies) {
             Ok(parsed) => parsed,
             Err(error) => {
                 report.errors.push(error.to_string());
                 continue;
             }
         };
-        if sequence.initial_dialogues.is_empty() {
+        if sequence.dialogues.is_empty() {
             report.errors.push(format!(
                 "{}: contains no dialogue instructions",
                 path.display()
@@ -677,24 +662,41 @@ pub fn headless_playthrough(root: impl AsRef<Path>, player: &Player) -> Playthro
             continue;
         }
 
-        // DFS over choice branches; each stack entry is a full (spliced) dialogue vector, the
-        // index to continue from, the player as mutated by $set so far, and the $call stack.
-        let mut stack: Vec<(Vec<Dialogue>, usize, Player, Vec<usize>)> = vec![(
-            sequence.initial_dialogues.clone(),
-            0,
-            player.clone(),
-            Vec::new(),
-        )];
+        // DFS over choice branches; each stack entry is where a walk continues (a line, entered
+        // or not yet entered), the player as changed by `$set`s and effects so far, and the $call
+        // stack.
+        let dialogues = &sequence.dialogues;
+        let mut stack: Vec<(CallFrame, Player, Vec<CallFrame>)> =
+            vec![(CallFrame::line(0), player.clone(), Vec::new())];
         let mut file_paths = 0usize;
         let mut budget_exhausted = false;
 
-        while let Some((mut dialogues, mut index, mut walk_player, mut call_stack)) = stack.pop() {
+        // Scripts under dialogues/quest/<owner>/<quest id>/ run as that quest's steps.
+        let quest = quest_context_for(path);
+        while let Some((start, mut walk_player, mut call_stack)) = stack.pop() {
             if file_paths >= MAX_PATHS_PER_FILE {
                 budget_exhausted = true;
                 break;
             }
+            let mut apply = |effect: &ScriptEffect, player: &mut Player| {
+                let mut outcome = PendingOutcome::default();
+                let mut flow = FlowOutcome::default();
+                let mut cx = EffectContext {
+                    quest: quest.as_ref().map(|(owner, id)| (owner.as_str(), *id)),
+                    outcome: &mut outcome,
+                    flow: &mut flow,
+                };
+                effect.apply(player, &mut cx);
+            };
+            let mut current = arrive(
+                dialogues,
+                start,
+                &mut walk_player,
+                &mut call_stack,
+                &mut apply,
+            );
             let mut steps = 0usize;
-            loop {
+            while let Some(index) = current {
                 steps += 1;
                 if steps > MAX_STEPS_PER_PATH {
                     report.errors.push(format!(
@@ -719,31 +721,45 @@ pub fn headless_playthrough(root: impl AsRef<Path>, player: &Player) -> Playthro
                     }
                 }
 
-                if let Some(menu) = &dialogues[index].choice_menu {
-                    // Fork: continue this walk with option 0, queue the rest. Every option is
-                    // walked, even ones a $if gate would currently hide — hidden branches still
-                    // deserve asset/flow coverage.
-                    let option_count = menu.choices.len();
-                    for option in 1..option_count {
-                        let mut fork = dialogues.clone();
-                        splice_choice(&mut fork, index, option);
-                        stack.push((fork, index, walk_player.clone(), call_stack.clone()));
+                if let Some(menu) = &dialogue.choice_menu {
+                    // Fork: every option is walked, even ones a $if gate would currently hide —
+                    // hidden branches still deserve asset/flow coverage.
+                    for option in menu.choices.iter().skip(1) {
+                        stack.push((
+                            CallFrame::line(option.line),
+                            walk_player.clone(),
+                            call_stack.clone(),
+                        ));
                     }
-                    splice_choice(&mut dialogues, index, 0);
-                    // The spliced-in choice line replaces the menu at the same index; the walk
-                    // continues from it like the runtime does.
+                    let Some(first) = menu.choices.first() else {
+                        break;
+                    };
+                    current = arrive(
+                        dialogues,
+                        CallFrame::line(first.line),
+                        &mut walk_player,
+                        &mut call_stack,
+                        &mut apply,
+                    );
+                    continue;
                 }
 
-                apply_variable_sets(&dialogues[index].variable_sets, &mut walk_player);
-                match evaluate_flow(&dialogues, index, &walk_player, &mut call_stack) {
-                    Some(target) => index = target,
-                    None => index += 1,
-                }
-                if index >= dialogues.len() {
-                    file_paths += 1;
-                    break;
-                }
+                let destination = leave_line(
+                    dialogues,
+                    index,
+                    &mut walk_player,
+                    &mut call_stack,
+                    &mut apply,
+                );
+                current = arrive(
+                    dialogues,
+                    destination,
+                    &mut walk_player,
+                    &mut call_stack,
+                    &mut apply,
+                );
             }
+            file_paths += 1;
         }
 
         if budget_exhausted {
@@ -758,6 +774,22 @@ pub fn headless_playthrough(root: impl AsRef<Path>, player: &Player) -> Playthro
     }
 
     report
+}
+
+// (owner, quest id) of a script stored as a quest step: dialogues/quest/<owner>/<id>/<step>.txt.
+fn quest_context_for(path: &Path) -> Option<(String, i32)> {
+    let relative = path
+        .strip_prefix(crate::paths::game_path("dialogues"))
+        .ok()?;
+    let mut components = relative
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy());
+    if components.next()? != "quest" {
+        return None;
+    }
+    let owner = components.next()?.to_string();
+    let id = components.next()?.parse().ok()?;
+    Some((owner, id))
 }
 
 /// Parse every dialogue source without starting the graphics runtime. This is intentionally usable
@@ -788,9 +820,9 @@ pub fn validate_dialogue_scripts(
         let path_text = path.to_string_lossy();
         let mut movies = Vec::new();
         match DialogueSequence::from_file(&path_text, player, &mut movies) {
-            Ok((sequence, ..)) => {
+            Ok(sequence) => {
                 let mut labels = std::collections::HashSet::new();
-                for dialogue in &sequence.initial_dialogues {
+                for dialogue in &sequence.dialogues {
                     if let Some(label) = &dialogue.label {
                         if !labels.insert(label.clone()) {
                             errors.push(format!("{}: duplicate label '{}'", path.display(), label));
@@ -819,32 +851,40 @@ pub fn validate_dialogue_scripts(
                         }
                     }
                 }
-                collect_sets(
-                    &sequence.initial_variable_sets,
-                    path,
-                    &mut variables_written,
-                    &mut variables_read,
-                );
-                for quest_item in &sequence.new_quest_items {
-                    if let Some(condition) = &quest_item.activation_condition {
-                        collect_condition_reads(condition, path, &mut variables_read);
-                    }
-                }
-                if let Some(new_quests) = &sequence.new_quests {
-                    for quest in new_quests {
-                        if let Some(condition) = &quest.activation_condition {
-                            collect_condition_reads(condition, path, &mut variables_read);
+                for dialogue in &sequence.dialogues {
+                    for op in line_ops(dialogue) {
+                        match op {
+                            LineOp::Set(set) => collect_sets(
+                                std::slice::from_ref(set),
+                                path,
+                                &mut variables_written,
+                                &mut variables_read,
+                            ),
+                            LineOp::Effect(effect) => match effect.as_ref() {
+                                ScriptEffect::NewQuestItem(quest_item) => {
+                                    if let Some(condition) = &quest_item.activation_condition {
+                                        collect_condition_reads(
+                                            condition,
+                                            path,
+                                            &mut variables_read,
+                                        );
+                                    }
+                                }
+                                ScriptEffect::NewQuest(quest) => {
+                                    if let Some(condition) = &quest.activation_condition {
+                                        collect_condition_reads(
+                                            condition,
+                                            path,
+                                            &mut variables_read,
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            },
+                            LineOp::Jump(_) => {}
                         }
                     }
-                }
-                for dialogue in &sequence.initial_dialogues {
-                    collect_sets(
-                        &dialogue.variable_sets,
-                        path,
-                        &mut variables_written,
-                        &mut variables_read,
-                    );
-                    for jump in &dialogue.jumps {
+                    for jump in line_jumps(dialogue) {
                         if let Some(condition) = &jump.condition {
                             collect_condition_reads(condition, path, &mut variables_read);
                         }
@@ -859,8 +899,6 @@ pub fn validate_dialogue_scripts(
                             ));
                         }
                     }
-                    // Choice-option jumps and visibility gates never appear in `jumps` until
-                    // the option is picked, so they need their own walk.
                     if let Some(menu) = &dialogue.choice_menu {
                         for option in &menu.choices {
                             if let Some(condition) = &option.condition {
@@ -868,27 +906,6 @@ pub fn validate_dialogue_scripts(
                             }
                             if let Some(condition) = &option.locked_condition {
                                 collect_condition_reads(condition, path, &mut variables_read);
-                            }
-                            collect_sets(
-                                &option.choice_dialogue.variable_sets,
-                                path,
-                                &mut variables_written,
-                                &mut variables_read,
-                            );
-                            collect_sets(
-                                &option.response_dialogue.variable_sets,
-                                path,
-                                &mut variables_written,
-                                &mut variables_read,
-                            );
-                            if let Some(target) = &option.jump {
-                                if !labels.contains(target) {
-                                    errors.push(format!(
-                                        "{}: choice jump target '{}' does not exist",
-                                        path.display(),
-                                        target
-                                    ));
-                                }
                             }
                         }
                     }

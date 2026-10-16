@@ -8,25 +8,24 @@ impl MainState {
         let movie_music = &game_config::get().presentation.music.movie;
         // The homepage mix only applies once the homepage is actually visible — the splash
         // sequence sits over it at startup and its movies duck music like any fullscreen movie.
-        let target_music_volume = if self.splash.is_none()
-            && self.current_state.as_any().is::<HomePageState>()
-        {
-            movie_music.homepage_volume
-        } else {
-            match self
-                .movie_playing_state
-                .current_movie
-                .as_ref()
-                .map(MoviePlaying::layout)
-            {
-                Some(MovieDisplayType::Fullscreen) => movie_music.fullscreen_volume,
-                Some(
-                    MovieDisplayType::Right | MovieDisplayType::Left | MovieDisplayType::Phone,
-                )
-                | Some(MovieDisplayType::Custom { .. })
-                | None => movie_music.inline_volume,
-            }
-        };
+        let target_music_volume =
+            if self.splash.is_none() && self.current_state.traits().title_screen {
+                movie_music.homepage_volume
+            } else {
+                match self
+                    .movie_playing_state
+                    .current_movie
+                    .as_ref()
+                    .map(MoviePlaying::layout)
+                {
+                    Some(MovieDisplayType::Fullscreen) => movie_music.fullscreen_volume,
+                    Some(
+                        MovieDisplayType::Right | MovieDisplayType::Left | MovieDisplayType::Phone,
+                    )
+                    | Some(MovieDisplayType::Custom { .. })
+                    | None => movie_music.inline_volume,
+                }
+            };
         self.audio_manager
             .begin_movie_music_mix(target_music_volume);
     }
@@ -40,7 +39,7 @@ impl MainState {
         self.begin_movie_music_mix();
 
         if let Err(error) = self.audio_manager.stop_video_audio(ctx) {
-            eprintln!("could not stop previous movie audio: {}", error);
+            log::warn!("could not stop previous movie audio: {}", error);
         }
         self.pending_movie_audio = Some(PendingMovieAudio {
             path: path.to_string(),
@@ -61,9 +60,10 @@ impl MainState {
             self.audio_manager
                 .play_external_video_audio(ctx, &track.path, track.looped)
         {
-            eprintln!(
+            log::warn!(
                 "could not play external movie audio '{}': {}",
-                track.path, error
+                track.path,
+                error
             );
         }
     }
@@ -91,9 +91,10 @@ impl MainState {
                     pending.looped,
                     pending.requested_at.elapsed(),
                 ) {
-                    eprintln!(
+                    log::warn!(
                         "could not play embedded audio for video '{}': {}",
-                        pending.path, error
+                        pending.path,
+                        error
                     );
                 }
             }
@@ -148,14 +149,14 @@ impl MainState {
         ctx: &mut Context,
         mut state_type: GameStateType,
     ) -> GameResult {
-        if self.current_state.as_any().is::<DialogueState>()
+        if self.current_state.staging().is_some()
             && !matches!(
                 &state_type,
                 GameStateType::Dialogue | GameStateType::DialogueLaunch(_)
             )
         {
             if let Err(error) = self.audio_manager.stop_dialogue_audio(ctx) {
-                eprintln!(
+                log::warn!(
                     "failed to stop dialogue audio during state transition: {}",
                     error
                 );
@@ -180,7 +181,7 @@ impl MainState {
                     };
                 }
                 None => {
-                    eprintln!("could not read save file {:?}", path);
+                    log::warn!("could not read save file {:?}", path);
                     state_type = GameStateType::HomePageState;
                 }
             }
@@ -189,58 +190,71 @@ impl MainState {
         // Remember which gameplay screen opened the browser so Back can restore it. This must be
         // captured before current_state is replaced by SaveMenuState.
         if matches!(state_type, GameStateType::SaveLoadMenu { .. }) {
-            self.save_menu_return_state = if self.current_state.as_any().is::<DialogueState>() {
-                GameStateType::Dialogue
-            } else if self.current_state.as_any().is::<TileMapState>() {
-                GameStateType::TileMapState
-            } else if self.current_state.as_any().is::<WorldState>() {
-                GameStateType::World
-            } else {
-                GameStateType::HomePageState
-            };
+            self.save_menu_return_state = self
+                .current_state
+                .resume_state()
+                .unwrap_or(GameStateType::HomePageState);
         }
 
         // Opening the save/load browser must not trigger the homepage "continue latest save"
         // shortcut or the post-dialogue time advance below.
         let opening_save_menu = matches!(state_type, GameStateType::SaveLoadMenu { .. });
-        let opening_dialogue_minigame = matches!(
+        // A dialogue handing the reader to a minigame or a registered screen (`$minigame`,
+        // `$screen`) is suspended, not finished: remember where to resume, and keep the clock.
+        let dialogue_snapshot = self.current_state.dialogue_snapshot();
+        let opening_handoff = dialogue_snapshot.is_some()
+            && match &state_type {
+                GameStateType::MiniGame { options, .. } => {
+                    options.return_to == MiniGameReturnTarget::Dialogue
+                }
+                GameStateType::Custom(_) => true,
+                _ => false,
+            };
+        if opening_handoff {
+            self.dialogue_resume = dialogue_snapshot;
+            self.dialogue_handoff = true;
+        } else if self.dialogue_handoff
+            && !matches!(
+                &state_type,
+                GameStateType::Dialogue
+                    | GameStateType::SaveLoadMenu { .. }
+                    | GameStateType::LoadSave(_)
+            )
+        {
+            // The handed-off screen went somewhere other than back to its dialogue: that scene
+            // is abandoned, and its snapshot must not resume a later, unrelated dialogue.
+            self.dialogue_resume = None;
+            self.dialogue_handoff = false;
+        }
+        if matches!(
             &state_type,
-            GameStateType::MiniGame { options, .. }
-                if options.return_to == MiniGameReturnTarget::Dialogue
-        );
-        if opening_dialogue_minigame {
-            if let Some(dialogue) = self.current_state.as_any().downcast_ref::<DialogueState>() {
-                self.dialogue_resume = Some(dialogue.to_saved_dialogue());
-            }
+            GameStateType::Dialogue | GameStateType::LoadSave(_)
+        ) {
+            self.dialogue_handoff = false;
         }
 
         // Get updated player state
-        let was_in_homepage = self
-            .current_state
-            .as_any()
-            .downcast_ref::<HomePageState>()
-            .is_some()
-            && !opening_save_menu;
+        let was_in_homepage = self.current_state.traits().title_screen && !opening_save_menu;
         let mut cached_dialogue_state = None;
         if was_in_homepage {
             let dev_mode = self.player.dev_mode;
-            println!("Transitioning from homepage to other state.");
+            log::debug!("Transitioning from homepage to other state.");
             let save = read_player(None);
             self.player = save.player;
             self.player.dev_mode = dev_mode;
             self.time = self.player.time;
             cached_dialogue_state = save.cached_dialogue_state;
             if cached_dialogue_state.is_some() {
-                println!("Cached dialogue state found during homepage transition.");
+                log::debug!("Cached dialogue state found during homepage transition.");
                 state_type = GameStateType::Dialogue;
             } else {
-                println!("No cached dialogue state found during homepage transition.");
+                log::debug!("No cached dialogue state found during homepage transition.");
             }
         }
-        println!("Transitioning to state:");
+        log::debug!("Transitioning to state:");
 
         if let Err(error) = self.audio_manager.stop_video_audio(ctx) {
-            eprintln!(
+            log::warn!(
                 "could not stop movie audio during state transition: {}",
                 error
             );
@@ -253,26 +267,23 @@ impl MainState {
         self.movie_playing_state.movie_playback_speed = 1.0;
         self.movie_playing_state.cached_movies.clear();
 
-        if let Some(dialogue_state) = self
-            .current_state
-            .as_any()
-            .downcast_ref::<dialogue::DialogueState>()
-            .filter(|_| !opening_save_menu && !opening_dialogue_minigame)
-        {
+        if self.current_state.staging().is_some() && !opening_save_menu && !opening_handoff {
             self.time = self.player.time;
-            if !dialogue_state.sticky_time_on_exit() {
+            if self.current_state.advances_clock_on_exit() {
                 self.time += 1;
+                // Past the last period of the day is the first period of the next day.
                 if self.time >= game_config::get().tuning.time_period_count {
                     self.time = 0;
+                    self.player.advance_day();
                 }
             }
         }
 
         // location changes are handled in the world state or dialogue state
-        if game_config::is_tilemap_overworld(&self.player.building)
+        if game_config::is_overworld_screen(&self.player.building)
             && matches!(state_type, GameStateType::World)
         {
-            state_type = GameStateType::TileMapState;
+            state_type = GameStateType::Overworld;
         }
 
         if self
@@ -280,13 +291,13 @@ impl MainState {
             .character_stats
             .characters
             .iter()
-            .filter(|(name, character)| {
+            .filter(|(_, character)| {
                 character.phone_number
                     && !self
                         .phone_book_images
                         .values()
                         .flatten()
-                        .any(|pbi| pbi.name.to_lowercase() == name.to_lowercase())
+                        .any(|pbi| pbi.name.eq_ignore_ascii_case(&character.character))
             })
             .count()
             > 0
@@ -329,33 +340,27 @@ impl MainState {
             let mut activated_characters = Vec::new();
             activated_characters_check(&location, &mut activated_characters);
 
-            let bg_path = if game_config::is_day(self.player.time)
-                || self
-                    .player
-                    .day_background_overrides
-                    .contains(&self.player.building.to_string())
-            {
-                format!(
-                    "/locations/{}/{}/default.webp",
-                    &self.player.building.to_lowercase(),
-                    location.name.to_lowercase()
-                )
-            } else {
-                format!(
-                    "/locations/{}/{}/night.webp",
-                    &self.player.building.to_lowercase(),
-                    location.name.to_lowercase()
-                )
-            };
+            let bg_path = game_config::location_background(
+                &self.player.building,
+                &location.name,
+                game_config::art_variant(
+                    self.player.time,
+                    &self.player.building,
+                    &self.player.day_background_overrides,
+                ),
+            );
 
             // Required for room rendering. Missing assets must not panic — show diagnostics and
             // let the player retry or return home. Gateways are left in place even if incomplete.
             let new_background = match check_image_cache(&mut self.image_cache, ctx, &bg_path) {
                 Ok(image) => image,
                 Err(error) => {
-                    eprintln!(
+                    log::warn!(
                         "location background failed to load ({} / {}): {} — {}",
-                        self.player.building, location.name, bg_path, error
+                        self.player.building,
+                        location.name,
+                        bg_path,
+                        error
                     );
                     self.background = bg_path.clone();
                     self.activated_characters = activated_characters;
@@ -421,7 +426,6 @@ impl MainState {
                 // backing out of the save/load menu into the dialogue it was opened from.
                 let resume = cached_dialogue_state.or_else(|| self.dialogue_resume.take());
                 let dialogue_state = DialogueState::new_with_launch(
-                    ctx,
                     &mut self.player,
                     resume,
                     requested_dialogue_launch,
@@ -486,24 +490,19 @@ impl MainState {
             GameStateType::LoadSave(_) => {
                 unreachable!("LoadSave is resolved at the top of transition_state")
             }
-            GameStateType::TileMapState => {
-                tilemapstate::prefetch_tile_images(&mut self.image_cache);
-                Box::new(TileMapState::new(ctx, &self.player)?)
+            GameStateType::Overworld => {
+                crate::overworld::create(ctx, &mut self.image_cache, &self.player)?
             }
             GameStateType::MiniGame { game, options } => {
                 Box::new(MiniGameState::new(game, options)?)
             }
             GameStateType::Custom(name) => {
-                let factory = self
-                    .custom_state_factories
-                    .get(&name)
-                    .copied()
-                    .ok_or_else(|| {
-                        ggez::GameError::CustomError(format!(
-                            "custom game state '{}' is not registered",
-                            name
-                        ))
-                    })?;
+                let factory = crate::game_state::screen_factory(&name).ok_or_else(|| {
+                    ggez::GameError::CustomError(format!(
+                        "custom game state '{}' is not registered",
+                        name
+                    ))
+                })?;
                 factory(ctx, &mut self.player)?
             }
         };

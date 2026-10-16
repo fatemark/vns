@@ -60,24 +60,32 @@ pub(crate) fn draw_phone_message_notifications(
             ctx,
             canvas,
             "New Message",
-            "HostGroteskBoldExtra",
-            75.0 * icon_scale,
-            phone_x + phone_width * 0.5,
-            phone_top_y + padding + icon_width,
-            graphics::Color::new(1.0, 1.0, 1.0, opacity),
-            graphics::Color::new(0.0, 0.0, 0.0, opacity),
+            StrokedText::new(
+                "HostGroteskBoldExtra",
+                75.0 * icon_scale,
+                graphics::Color::new(1.0, 1.0, 1.0, opacity),
+                graphics::Color::new(0.0, 0.0, 0.0, opacity),
+            ),
+            [
+                phone_x + phone_width * 0.5,
+                phone_top_y + padding + icon_width,
+            ],
         )?;
 
         draw_centralized_text_with_stroke(
             ctx,
             canvas,
             sender_as_string,
-            "HostGroteskBoldExtra",
-            100.0 * icon_scale,
-            phone_x + phone_width * 0.5,
-            phone_top_y + padding * 3.8 + icon_width,
-            graphics::Color::new(1.0, 1.0, 1.0, opacity),
-            graphics::Color::new(0.0, 0.0, 0.0, opacity),
+            StrokedText::new(
+                "HostGroteskBoldExtra",
+                100.0 * icon_scale,
+                graphics::Color::new(1.0, 1.0, 1.0, opacity),
+                graphics::Color::new(0.0, 0.0, 0.0, opacity),
+            ),
+            [
+                phone_x + phone_width * 0.5,
+                phone_top_y + padding * 3.8 + icon_width,
+            ],
         )?;
     }
 
@@ -120,9 +128,10 @@ impl MainState {
                     graphics::Color::new(0.05, 0.05, 0.08, 1.0),
                 )?;
                 canvas.draw(&fill, DrawParam::default());
-                eprintln!(
+                log::warn!(
                     "draw_shared_elements: background missing, path={} — {}",
-                    self.background, error
+                    self.background,
+                    error
                 );
                 return Ok(());
             }
@@ -138,25 +147,23 @@ impl MainState {
             self.offsets = (0.0, 0.0);
         }
 
-        // Draw background
-        // If in dialogue, create blur effect using multiple semi-transparent overlays
-        if self
-            .current_state
-            .as_any()
-            .downcast_ref::<WorldState>().is_none()
-        {
+        // The background is blurred behind screens that sit on top of a location (dialogue,
+        // menus) and drawn sharp for screens that show the location itself.
+        if !self.current_state.traits().sharp_background {
             draw_image_with_blur(
                 ctx,
                 canvas,
-                &self.shaders.blur_shader,
-                &self.shaders.shader_params,
-                &self.shaders.shader_params_second_pass,
+                &mut self.shaders,
                 &mut self.image_cache,
                 &background_image,
-                viewport_width / background_width,
-                viewport_height / background_height,
-                offset_x + self.offsets.0 * scale_x,
-                offset_y + self.offsets.1 * scale_y,
+                [
+                    viewport_width / background_width,
+                    viewport_height / background_height,
+                ],
+                [
+                    offset_x + self.offsets.0 * scale_x,
+                    offset_y + self.offsets.1 * scale_y,
+                ],
             )?;
         } else {
             canvas.draw(
@@ -178,37 +185,6 @@ impl MainState {
             );
         }
 
-        //if let Some(world_state) = self.current_state.as_any().downcast_ref::<WorldState>() {
-        // if world_state.is_hovering.is_some() {
-        //     if let Some(character_name) = world_state.is_hovering.as_ref() {
-        //         if let Some(character_image) = self.character_images.get(character_name) {
-        //             // Glow effect parameters
-        //             let glow_layers = 6;
-        //             let glow_spread: f32 = 1.015;
-        //             let base_opacity: f32 = 0.15;
-        //             let glow_color = [1.0, 0.95, 0.8, 1.0]; // Warm glow color
-
-        //             // Draw outer glow layers
-        //             for i in (0..glow_layers).rev() {
-        //                 let scale_factor = glow_spread.powf(i as f32);
-        //                 let layer_opacity = base_opacity / ((i as f32 * 0.7) + 1.0);
-
-        //                 canvas.draw(character_image, DrawParam::default()
-        //                     .scale([scale_x * scale_factor, scale_y * scale_factor])
-        //                     .offset([
-        //                         (scale_factor - 1.0) / 2.0,
-        //                         (scale_factor - 1.0) / 2.0
-        //                     ])
-        //                     .dest([offset_x, offset_y])
-        //                     .color([glow_color[0], glow_color[1], glow_color[2], layer_opacity]));
-        //             }
-        //         }
-        //     }
-        // }
-
-        // Draw all character images (moved to WorldState::draw)
-        //}
-
         Ok(())
     }
 
@@ -224,12 +200,6 @@ impl MainState {
             .current_state
             .get_scaled_dimensions(window_size.width as f32, window_height);
 
-        let dollar_image = check_image_cache(
-            &mut self.image_cache,
-            ctx,
-            &game_config::resource("money").icon,
-        )?
-        .clone();
         let rect_x = offset_x + viewport_width * 0.007;
         let rect_y = offset_y + viewport_height * 0.02;
         let rect_width = viewport_width * 0.12;
@@ -238,111 +208,70 @@ impl MainState {
         let rect_height = viewport_height * 0.05;
         let bar_gap: f32 = rect_height * 0.18;
         let icon_height = rect_height * 0.8;
-        let dollar_scale = icon_height / dollar_image.height() as f32;
-        let dollar_image_x = rect_x + rect_height * 0.05;
-        let dollar_image_y = rect_y + (rect_height - icon_height) * 0.5;
         let text_size = rect_height * 0.62;
         let text_start_x = rect_x + rect_height * 0.92;
         let text_y_offset = rect_height * 0.16;
+        let font = game_config::get().presentation.stats_font.clone();
 
-        let dollar_rect = graphics::Rect::new(rect_x, rect_y, rect_width, rect_height);
-        let money_percentage = if self.player.player_stats.max_money > 0 {
-            self.player.player_stats.money as f32 / self.player.player_stats.max_money as f32
-        } else {
-            0.0
-        };
-        draw_resource_bar(
-            ctx,
-            canvas,
-            dollar_rect,
-            rect_height * 0.38,
-            graphics::Color::new(0.9, 0.65, 0.0, 1.0),
-            money_percentage,
-        )?;
+        // One bar per resource marked `hud` in presentation.json, in declaration order. A bar
+        // fills toward the resource's maximum; unbounded resources show an empty bar.
+        let hud_resources: Vec<&game_config::ResourcePresentation> = game_config::get()
+            .presentation
+            .resources
+            .iter()
+            .filter(|resource| resource.hud)
+            .collect();
+        for (row, resource) in hud_resources.into_iter().enumerate() {
+            let bar = graphics::Rect::new(
+                rect_x,
+                rect_y + row as f32 * (rect_height + bar_gap),
+                rect_width,
+                rect_height,
+            );
+            let amount = self.player.resource(&resource.id);
+            let (minimum, maximum) = game_config::resource_limits(&resource.id);
+            let fill = if maximum != i64::MAX && maximum > minimum {
+                ((amount - minimum) as f64 / (maximum - minimum) as f64).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            let color = resource.primary_color;
+            draw_resource_bar(
+                ctx,
+                canvas,
+                bar,
+                rect_height * 0.38,
+                graphics::Color::new(color[0], color[1], color[2], 1.0),
+                fill,
+            )?;
 
-        let elixer_rect = graphics::Rect::new(
-            rect_x,
-            rect_y + rect_height + bar_gap,
-            rect_width,
-            rect_height,
-        );
-        let elixer_percentage = if self.player.player_stats.max_elixer > 0 {
-            self.player.player_stats.elixer as f32 / self.player.player_stats.max_elixer as f32
-        } else {
-            0.0
-        };
-        draw_resource_bar(
-            ctx,
-            canvas,
-            elixer_rect,
-            rect_height * 0.38,
-            {
-                let color = game_config::resource("elixer").primary_color;
-                graphics::Color::new(color[0], color[1], color[2], 1.0)
-            },
-            elixer_percentage,
-        )?;
+            let icon = check_image_cache(&mut self.image_cache, ctx, &resource.icon)?.clone();
+            let icon_scale = icon_height / icon.height() as f32;
+            let icon_x = rect_x
+                + (icon_height - icon.width() as f32 * icon_scale) * 0.5
+                + rect_height * 0.05;
+            let icon_y = bar.y + (rect_height - icon_height) * 0.5;
+            canvas.draw(
+                &icon,
+                DrawParam::default()
+                    .scale([icon_scale, icon_scale])
+                    .dest([icon_x, icon_y])
+                    .color([1.0, 1.0, 1.0, 1.0]),
+            );
 
-        canvas.draw(
-            &dollar_image,
-            DrawParam::default()
-                .scale([dollar_scale, dollar_scale])
-                .dest([dollar_image_x, dollar_image_y])
-                .color([1.0, 1.0, 1.0, 1.0]),
-        );
-
-        let elixer_image = check_image_cache(
-            &mut self.image_cache,
-            ctx,
-            &game_config::resource("elixer").icon,
-        )?
-        .clone();
-        let elixer_scale = icon_height / elixer_image.height() as f32;
-        let elixer_image_x = rect_x
-            + (icon_height - elixer_image.width() as f32 * elixer_scale) * 0.5
-            - rect_height * 0.04;
-        let elixer_image_y = elixer_rect.y + (rect_height - icon_height) * 0.5;
-
-        canvas.draw(
-            &elixer_image,
-            DrawParam::default()
-                .scale([elixer_scale, elixer_scale])
-                .dest([elixer_image_x, elixer_image_y])
-                .color([1.0, 1.0, 1.0, 1.0]),
-        );
-
-        let money = "$".to_owned() + &format_number(self.player.player_stats.money);
-        // let money_stats_text = graphics::Text::new(graphics::TextFragment::new(&money).scale(90.0 * &scale_x).font("HostGroteskBoldLight")); // scale text size
-        // canvas.draw(&money_stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([dollar_text_start_x, dollar_image_y]));
-
-        let elixer = "€".to_owned() + &format_number(self.player.player_stats.elixer);
-
-        draw_text_with_stroke(
-            canvas,
-            &money,
-            "HostGroteskBoldLight",
-            text_size,
-            1.0,
-            text_start_x,
-            dollar_rect.y + text_y_offset,
-            graphics::Color::WHITE,
-            graphics::Color::BLACK,
-        )?;
-
-        draw_text_with_stroke(
-            canvas,
-            &elixer,
-            "HostGroteskBoldLight",
-            text_size,
-            1.0,
-            text_start_x,
-            elixer_rect.y + text_y_offset,
-            graphics::Color::WHITE,
-            graphics::Color::BLACK,
-        )?;
-
-        // let elixer_stats_text = graphics::Text::new(graphics::TextFragment::new(&elixer).scale(90.0 * &scale_x).font("HostGroteskBoldLight")); // scale text size
-        // canvas.draw(&elixer_stats_text, DrawParam::default().color(DEFAULT_STAT_TEXT_COLOR).dest([dollar_text_start_x, elixer_image_y]));
+            draw_text_with_stroke(
+                canvas,
+                &format!("{}{}", resource.symbol, format_number(amount)),
+                StrokedText {
+                    font: &font,
+                    size: text_size,
+                    stroke: 1.0,
+                    fill: graphics::Color::WHITE,
+                    outline: graphics::Color::BLACK,
+                },
+                [text_start_x, bar.y + text_y_offset],
+            )?;
+        }
 
         Ok(())
     }
@@ -361,40 +290,10 @@ impl MainState {
             lines.push("DEV  |  hold CTRL for dev shortcuts".to_string());
         } else {
             lines.push("DEV SHORTCUTS".to_string());
-            if let Some(tilemap) = self.current_state.as_any().downcast_ref::<TileMapState>() {
-                lines.push(format!(
-                    "Tile edit speed: {:.3}x",
-                    tilemap.tile_edit_step_multiplier()
-                ));
-                lines.push("Shift +/-: halve/double tile edit speed".to_string());
-                lines.push("Shift+W/S: scale hovered tile type".to_string());
-                lines.push("Shift+arrows: nudge hovered tile type".to_string());
-                lines.push("Ctrl+S: save tile settings".to_string());
-                lines.push("Ctrl+M: export map to JSON".to_string());
-                lines.push("Ctrl+L: reload map from JSON".to_string());
-            } else if self.current_state.as_any().is::<DialogueState>() {
-                lines.push("W/S: scale character image".to_string());
-                lines.push("arrows: move character image".to_string());
-                lines.push("script hot reload: save the .txt (auto)".to_string());
-            } else if self.current_state.as_any().is::<WorldState>() {
-                lines.push("arrows: move selected character or gateway".to_string());
-                lines.push("WASD: resize (A/D width, W/S height)".to_string());
-                lines.push("G: add arrow gateway at cursor".to_string());
-                lines.push("Q/E: rotate arrow, Del: delete arrow".to_string());
-                lines.push("Ctrl+S: save positions".to_string());
-                lines.push("Ctrl+Shift+S: save + sync arrows to day/night".to_string());
-                lines.push("Esc: deselect".to_string());
-            } else if let Some(minigame) =
-                self.current_state.as_any().downcast_ref::<MiniGameState>()
-            {
-                lines.push(if minigame.allows_escape_to_world() {
-                    "Esc: leave minigame early"
-                } else {
-                    "Esc: disabled for this minigame"
-                }
-                .to_string());
+            lines.extend(self.current_state.dev_shortcuts());
+            if !game_config::get().new_game.enabled_game_modes.is_empty() {
+                lines.push("F8: launch the first enabled minigame".to_string());
             }
-            lines.push("F8: launch traffic runner".to_string());
             lines.push("Ctrl+click settings icon: preferences".to_string());
         }
 
@@ -425,13 +324,14 @@ impl MainState {
             draw_text_with_stroke(
                 canvas,
                 &line,
-                "HostGroteskBoldRegular",
-                text_size,
-                0.8,
-                x,
-                y,
-                Color::new(0.6, 1.0, 0.6, 1.0),
-                Color::new(0.0, 0.0, 0.0, 1.0),
+                StrokedText {
+                    font: "HostGroteskBoldRegular",
+                    size: text_size,
+                    stroke: 0.8,
+                    fill: Color::new(0.6, 1.0, 0.6, 1.0),
+                    outline: Color::new(0.0, 0.0, 0.0, 1.0),
+                },
+                [x, y],
             )?;
             y += line_gap;
         }
@@ -457,6 +357,16 @@ impl MainState {
         let scale_y = viewport_height / background_height();
 
         self.draw_top_left_stats(ctx, canvas)?;
+
+        // Games without a phone (presentation.json `phone.enabled: false`) only get the HUD.
+        if !game_config::phone_enabled() {
+            self.draw_top_right_ui(
+                ctx,
+                canvas,
+                (viewport_width, viewport_height, offset_x, offset_y),
+            );
+            return Ok(());
+        }
 
         let phone_background_path = game_config::asset(
             &game_config::get()
@@ -516,8 +426,7 @@ impl MainState {
                 PhoneApp::Gallery => graphics::Color::new(0.95, 0.95, 0.95, 1.0).into(),
                 PhoneApp::Save => None,
                 PhoneApp::Progress => graphics::Color::new(0.95, 0.95, 0.95, 1.0).into(),
-                PhoneApp::MeatMarket => None,
-                PhoneApp::SlaveTok => None,
+                PhoneApp::Placeholder(_) => None,
             };
             if background_color.is_some() && background_color.unwrap().a == 1.0 {
                 draw_background = false;
@@ -581,14 +490,14 @@ impl MainState {
             canvas,
             &self.shaders.glow_shader,
             phone_image.as_ref().unwrap(),
-            phone_scale,
-            phone_scale,
-            phone_x,
-            phone_offset_y,
+            [phone_scale, phone_scale],
+            [phone_x, phone_offset_y],
             hovered,
-            5.0,
-            graphics::Color::new(1.0, 1.0, 1.0, 1.0),
-            graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+            HoverGlow {
+                size: 5.0,
+                base: graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+                hover: graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+            },
         );
 
         if self.phone_state_config.in_app.is_none()
@@ -629,14 +538,14 @@ impl MainState {
                     canvas,
                     &self.shaders.glow_shader,
                     app_image.as_ref().unwrap(),
-                    app_scale,
-                    app_scale,
-                    app_x,
-                    app_y,
+                    [app_scale, app_scale],
+                    [app_x, app_y],
                     app_hovered,
-                    10.0,
-                    graphics::Color::new(1.0, 1.0, 1.0, 1.0),
-                    graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+                    HoverGlow {
+                        size: 10.0,
+                        base: graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+                        hover: graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+                    },
                 );
 
                 home_app_hover_map.push((app_x, app_x + app_width, app_y, app_y + app_width, i));
@@ -703,14 +612,14 @@ impl MainState {
                         canvas,
                         &self.shaders.glow_shader,
                         home_button_image.as_ref().unwrap(),
-                        phone_scale,
-                        phone_scale,
-                        home_x,
-                        home_y,
+                        [phone_scale, phone_scale],
+                        [home_x, home_y],
                         true,
-                        3.0,
-                        graphics::Color::new(1.0, 1.0, 1.0, 1.0),
-                        graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+                        HoverGlow {
+                            size: 3.0,
+                            base: graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+                            hover: graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+                        },
                     );
                 }
                 PhysicalButtons::Forward => {
@@ -724,14 +633,14 @@ impl MainState {
                         canvas,
                         &self.shaders.glow_shader,
                         forward_button_image.as_ref().unwrap(),
-                        phone_scale,
-                        phone_scale,
-                        forward_x,
-                        arrows_y,
+                        [phone_scale, phone_scale],
+                        [forward_x, arrows_y],
                         true,
-                        5.0,
-                        graphics::Color::new(1.0, 1.0, 1.0, 1.0),
-                        graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+                        HoverGlow {
+                            size: 5.0,
+                            base: graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+                            hover: graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+                        },
                     );
                 }
                 PhysicalButtons::Back => {
@@ -745,14 +654,14 @@ impl MainState {
                         canvas,
                         &self.shaders.glow_shader,
                         back_button_image.as_ref().unwrap(),
-                        phone_scale,
-                        phone_scale,
-                        back_x,
-                        arrows_y,
+                        [phone_scale, phone_scale],
+                        [back_x, arrows_y],
                         true,
-                        5.0,
-                        graphics::Color::new(1.0, 1.0, 1.0, 1.0),
-                        graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+                        HoverGlow {
+                            size: 5.0,
+                            base: graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+                            hover: graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+                        },
                     );
                 }
             }
@@ -764,6 +673,111 @@ impl MainState {
         //     draw_phone_message_notifications(ctx, canvas, &mut self.image_cache, &self.phone_state_config.phone.small_phone_position, &self.player.phone_state.message_notifications)?;
         // }
 
+        self.draw_top_right_ui(
+            ctx,
+            canvas,
+            (viewport_width, viewport_height, offset_x, offset_y),
+        );
+
+        // Handle drawing for in_app home screen
+        if let Some(in_app) = self.phone_state_config.in_app.clone() {
+            let _ = canvas.set_scissor_rect(graphics::Rect::new(
+                0.0,
+                offset_y + 0.106 * viewport_height, // Top boundary
+                phone_x + width,
+                offset_y + 0.718 * viewport_height, // Height (adjusted for top and bottom margins)
+            ));
+
+            if in_app == PhoneApp::Calling {
+                self.draw_calling_app(
+                    ctx,
+                    canvas,
+                    PhoneScreen {
+                        scale: phone_scale,
+                        x: phone_x,
+                        y: offset_y + 0.11 * viewport_height,
+                        width,
+                        height: 0.608 * viewport_height,
+                    },
+                )?;
+            }
+
+            if in_app == PhoneApp::Messages {
+                self.draw_messages_app(
+                    ctx,
+                    canvas,
+                    PhoneScreen {
+                        scale: phone_scale,
+                        x: phone_x,
+                        y: offset_y + 0.104 * viewport_height,
+                        width,
+                        height: 0.612 * viewport_height,
+                    },
+                )?;
+            }
+
+            canvas.set_default_scissor_rect();
+
+            if in_app == PhoneApp::Progress {
+                self.draw_quest_app(
+                    ctx,
+                    canvas,
+                    AppArea {
+                        offset_x,
+                        offset_y,
+                        scale_x,
+                        scale_y,
+                        window_width,
+                    },
+                )?;
+            }
+
+            if in_app == PhoneApp::Bank {
+                self.draw_bank_app(
+                    ctx,
+                    canvas,
+                    AppArea {
+                        offset_x,
+                        offset_y,
+                        scale_x,
+                        scale_y,
+                        window_width,
+                    },
+                )?;
+            }
+        }
+
+        if self.phone_state_config.in_phone && self.saving_player_alpha > 0.0 {
+            let quick_save = check_image_cache(
+                &mut self.image_cache,
+                ctx,
+                &game_config::get().presentation.assets.phone_quick_save,
+            )?
+            .clone();
+            canvas.draw(
+                &quick_save,
+                DrawParam::default()
+                    .scale([scale_x, scale_y])
+                    .dest([offset_x, offset_y])
+                    .color([1.0, 1.0, 1.0, self.saving_player_alpha]),
+            );
+        }
+
+        let _ = canvas.set_scissor_rect(graphics::Rect::new(0.0, 0.0, window_width, window_height));
+
+        Ok(())
+    }
+
+    // The top-right icon row (bag, map, time, settings...).
+    pub(crate) fn draw_top_right_ui(
+        &mut self,
+        ctx: &mut Context,
+        canvas: &mut graphics::Canvas,
+        viewport: (f32, f32, f32, f32),
+    ) {
+        let (viewport_width, viewport_height, offset_x, offset_y) = viewport;
+        let scale_x = viewport_width / background_width();
+        let scale_y = viewport_height / background_height();
         let top_right_ui = &game_config::get().presentation.top_right_ui;
         for (i, ui_top_right) in top_right_ui.iter().enumerate() {
             let icon_id = if ui_top_right == "time" {
@@ -822,80 +836,6 @@ impl MainState {
                 ),
             );
         }
-
-        // Handle drawing for in_app home screen
-        if let Some(in_app) = self.phone_state_config.in_app.clone() {
-            let _ = canvas.set_scissor_rect(graphics::Rect::new(
-                0.0,
-                offset_y + 0.106 * viewport_height, // Top boundary
-                phone_x + width,
-                offset_y + 0.718 * viewport_height, // Height (adjusted for top and bottom margins)
-            ));
-
-            if in_app == PhoneApp::Calling {
-                self.draw_calling_app(
-                    ctx,
-                    canvas,
-                    phone_scale,
-                    phone_x,
-                    offset_y + 0.11 * viewport_height,
-                    width,
-                    0.608 * viewport_height,
-                )?;
-            }
-
-            if in_app == PhoneApp::Messages {
-                self.draw_messages_app(
-                    ctx,
-                    canvas,
-                    phone_scale,
-                    phone_x,
-                    offset_y + 0.104 * viewport_height,
-                    width,
-                    0.612 * viewport_height,
-                )?;
-            }
-
-            canvas.set_default_scissor_rect();
-
-            if in_app == PhoneApp::Progress {
-                self.draw_quest_app(
-                    ctx,
-                    canvas,
-                    offset_x,
-                    offset_y,
-                    scale_x,
-                    scale_y,
-                    window_width,
-                )?;
-            }
-
-            if in_app == PhoneApp::Bank {
-                self.draw_bank_app(
-                    ctx,
-                    canvas,
-                    offset_x,
-                    offset_y,
-                    scale_x,
-                    scale_y,
-                    window_width,
-                )?;
-            }
-        }
-
-        if self.phone_state_config.in_phone && self.saving_player_alpha > 0.0 {
-            canvas.draw(
-                &self.phone_quick_save,
-                DrawParam::default()
-                    .scale([scale_x, scale_y])
-                    .dest([offset_x, offset_y])
-                    .color([1.0, 1.0, 1.0, self.saving_player_alpha]),
-            );
-        }
-
-        let _ = canvas.set_scissor_rect(graphics::Rect::new(0.0, 0.0, window_width, window_height));
-
-        Ok(())
     }
 
     pub(crate) fn draw_movie(
@@ -929,6 +869,20 @@ impl MainState {
         };
 
         Ok(())
+    }
+
+    // A save that could not be written is told to the player instead of being lost silently.
+    pub(crate) fn report_save_result(&mut self, result: Result<(), String>) {
+        if let Err(error) = result {
+            log::error!("save failed: {}", error);
+            self.show_message(crate::ui_text::format("save_failed", &[("error", &error)]));
+        }
+    }
+
+    // The fading message box at the bottom of the screen.
+    pub(crate) fn show_message(&mut self, message: String) {
+        self.phone_state_config.message = Some((message, 2000.0, 1.0 / 2000.0, 2000.0));
+        self.dirty = true;
     }
 
     pub(crate) fn draw_display_message(
@@ -985,7 +939,7 @@ impl MainState {
             if *time_before_fade <= 0.0 {
                 *fade_duration -= ctx.time.delta().as_millis() as f32;
             }
-            println!("⏳ Phone message duration remaining: {} ms", *fade_duration);
+            log::trace!("⏳ Phone message duration remaining: {} ms", *fade_duration);
         }
 
         Ok(())
@@ -1006,25 +960,28 @@ impl MainState {
                     make_thumbnail_png(pixels, target.width(), target.height(), target.format())
                 }
                 Err(err) => {
-                    println!("thumbnail capture failed: {}", err);
+                    log::warn!("thumbnail capture failed: {}", err);
                     None
                 }
             };
             match request {
                 CaptureRequest::QuickSave { dialogue } => {
-                    player::save_game(
+                    let result = player::save_game(
                         &self.player,
                         dialogue,
                         player::QUICKSAVE_STEM,
                         "Quick Save",
                         thumbnail,
                     );
+                    self.report_save_result(result);
                     self.saving_player_alpha = 1.0;
                     self.dirty = true;
                 }
                 CaptureRequest::AutoSave { dialogue } => {
                     let stem = self.player.save.to_string();
-                    player::save_game(&self.player, dialogue, &stem, "Autosave", thumbnail);
+                    let result =
+                        player::save_game(&self.player, dialogue, &stem, "Autosave", thumbnail);
+                    self.report_save_result(result);
                     self.dirty = true;
                 }
                 CaptureRequest::OpenSaveMenu { dialogue } => {
@@ -1064,33 +1021,7 @@ impl MainState {
             self.dirty = false;
             self.image_cache.mark_frame_drawn();
             interaction::start_frame_registration();
-            let state_name = if self.current_state.as_any().is::<HomePageState>() {
-                "homepage".to_string()
-            } else if self.current_state.as_any().is::<WorldState>() {
-                "world".to_string()
-            } else if self.current_state.as_any().is::<ErrorDisplayState>() {
-                "resource_error".to_string()
-            } else if let Some(dialogue_state) =
-                self.current_state.as_any().downcast_ref::<DialogueState>()
-            {
-                let (index, total, on_choice) = dialogue_state.position_summary();
-                format!(
-                    "dialogue idx={}/{}{}",
-                    index,
-                    total,
-                    if on_choice { " choice" } else { "" }
-                )
-            } else if self.current_state.as_any().is::<TileMapState>() {
-                "tilemap".to_string()
-            } else if self.current_state.as_any().is::<save_menu::SaveMenuState>() {
-                "save_menu".to_string()
-            } else if let Some(minigame) =
-                self.current_state.as_any().downcast_ref::<MiniGameState>()
-            {
-                format!("minigame:{}", minigame.id())
-            } else {
-                "other".to_string()
-            };
+            let state_name = self.current_state.label();
             interaction::set_state_label(format!(
                 "{}{}{}{}{}",
                 state_name,
@@ -1128,11 +1059,8 @@ impl MainState {
             // Rest of draw logic only runs if no movie is playing
             // ... existing draw code ...
 
-            if !self.movie_playing_state.playing_movie
-                && !self.current_state.as_any().is::<TileMapState>()
-                && !self.current_state.as_any().is::<MiniGameState>()
-                && !self.current_state.as_any().is::<ErrorDisplayState>()
-            {
+            let traits = self.current_state.traits();
+            if !self.movie_playing_state.playing_movie && traits.shared_background {
                 self.draw_shared_elements(ctx, &mut canvas)?;
             }
 
@@ -1148,19 +1076,11 @@ impl MainState {
                 &self.shaders,
             )?;
 
-            if !self.current_state.as_any().is::<HomePageState>()
-                && !self.current_state.as_any().is::<DialogueState>()
-                && !self.current_state.as_any().is::<InteractionMenuState>()
-                && !self.current_state.as_any().is::<save_menu::SaveMenuState>()
-                && !self.current_state.as_any().is::<MiniGameState>()
-                && !self.current_state.as_any().is::<ErrorDisplayState>()
-            {
+            if traits.hud {
                 self.draw_ui(ctx, &mut canvas)?;
             }
 
-            if self.current_state.as_any().is::<WorldState>()
-                || self.current_state.as_any().is::<TileMapState>()
-            {
+            if traits.messages {
                 self.draw_display_message(ctx, &mut canvas)?;
             }
 
@@ -1186,10 +1106,7 @@ impl MainState {
                     &mut canvas,
                     &mut self.image_cache,
                     reveal,
-                    viewport_width,
-                    viewport_height,
-                    offset_x,
-                    offset_y,
+                    Viewport::new(viewport_width, viewport_height, offset_x, offset_y),
                 )?;
             }
 

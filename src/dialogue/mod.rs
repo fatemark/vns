@@ -15,6 +15,7 @@
 //! Types shared by more than one of those live here, so every submodule can reach their fields.
 
 mod cast;
+mod effects;
 mod events;
 mod lint;
 mod parser;
@@ -30,6 +31,7 @@ mod tests;
 // The submodules form one logical module; re-export their items so siblings (and the rest of the
 // crate) keep seeing a flat `dialogue::` namespace.
 pub(crate) use cast::*;
+pub(crate) use effects::*;
 pub(crate) use lint::*;
 pub(crate) use parser::*;
 pub(crate) use render::*;
@@ -44,7 +46,6 @@ use ggez::input::keyboard::KeyInput;
 use ggez::{Context, GameResult};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use std::any::Any;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -57,11 +58,10 @@ use crate::locations::{add_disabled_gateway, remove_disabled_gateway, DisabledGa
 use crate::message_script::{trigger_message_script, validate_message_script};
 use crate::minigame::MiniGameId;
 use crate::minigamestate::{MiniGameOptions, MiniGameReturnTarget};
-use crate::phone_apps::messages::{receive_message, Message};
+use crate::phone_apps::messages::{receive_message, Message, MessageExtras};
 use crate::player::{
-    add_player_items, add_player_stats, alter_player_names, alter_player_words,
-    CharacterActivation, CharacterPresence, InteractionOverride, InteractionRepeat, Player,
-    PlayerStats,
+    add_player_items, alter_player_names, alter_player_words, CharacterActivation,
+    CharacterPresence, InteractionOverride, InteractionRepeat, Player,
 };
 use crate::progress::{apply_consequences, check_color, set_number_true};
 use crate::quests::{
@@ -78,6 +78,7 @@ use crate::script_ir::{
     ScriptInstruction, VariableSet,
 };
 use crate::script_text::{tokenize_line, unquote, TextEffect, TextSegment};
+use crate::ui_draw::Viewport;
 use crate::{
     check_image_cache, GameState, GameStateType, MovieAudioTrack, MoviePlaying, MusicType, Shaders,
     UIChange,
@@ -188,18 +189,12 @@ pub struct DialogueState {
     updated_location: Option<String>,
     updated_building: Option<String>,
     updated_time: Option<u8>,
-    final_location: Option<(String, String)>,
     pub movie_scenes: Option<Vec<MoviePlaying>>,
     play_movie_scene: Option<usize>,
     background: Option<String>,
-    final_time: Option<u8>,
-    player_rewards: Option<Vec<ResourceReward>>,
-    disabled_gateways: Option<Vec<DisabledGateway>>,
-    gateways_to_disable: Option<Vec<GatewayToDisable>>,
-    player_item_rewards: Option<Vec<Item>>,
-    message_rewards: Option<Vec<PhoneMessageReward>>,
-    consequences_rewards: Option<Vec<Consequence>>,
-    choices_history: Vec<(usize, usize)>,
+    // What the reveal shows when the dialogue ends, and where it leaves the player.
+    outcome: PendingOutcome,
+    flow: FlowOutcome,
     changing_name: bool,
     input_time: f32,
     display_input_cursor: bool,
@@ -214,16 +209,16 @@ pub struct DialogueState {
     cutaway_elapsed: f32,
     dialogue_text_fade: Option<f32>,
     selected_choice_index: Option<usize>,
-    character_activations: HashMap<(String, String), CharacterActivation>,
     // Filesystem state of the root script and all transitive includes.
     compiled_source_stamps: Vec<ScriptSourceStamp>,
     reload_check_timer: f32,
     script_error: Option<String>,
-    // $call return stack: fall-through indices to resume at on $return.
-    call_stack: Vec<usize>,
-    // Actual dialogue indices left while moving forward. Script flow is not necessarily linear:
-    // a raw `current - 1` can land on an unvisited fallback line between a $jump and its label.
-    navigation_history: Vec<usize>,
+    // $call return stack: where each $return resumes.
+    call_stack: Vec<CallFrame>,
+    // Rollback trail: one entry per line left while moving forward, holding the state from
+    // before leaving it. Back pops an entry and restores it, which also undoes the line's
+    // effects. Script flow is not linear, so Back must follow this trail rather than `index - 1`.
+    history: Vec<HistoryEntry>,
     // (real option index, screen rect) of each visible choice as drawn last frame; hover
     // tracking reads these so hidden options can never be highlighted or clicked.
     choice_hover_rects: Vec<(usize, graphics::Rect)>,
@@ -252,64 +247,40 @@ fn configured_color(color: [f32; 4], alpha: f32) -> graphics::Color {
     graphics::Color::new(color[0], color[1], color[2], color[3] * alpha)
 }
 
-fn display_reward_name(id: &str) -> String {
-    let mut characters = id.replace('_', " ").chars().collect::<Vec<_>>();
-    if let Some(first) = characters.first_mut() {
-        first.make_ascii_uppercase();
-    }
-    characters.into_iter().collect()
-}
-
-fn character_stat_value(player: &Player, character: &str, stat: &str) -> Option<i32> {
-    let stats = player
-        .character_stats
-        .characters
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(character))?
-        .1;
-    match stat.to_ascii_lowercase().as_str() {
-        "love" => Some(stats.change_stats.love),
-        "lust" => Some(stats.change_stats.lust),
-        "submissiveness" => Some(stats.change_stats.submissiveness),
-        "energy" => Some(stats.change_stats.energy),
-        _ => None,
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DialogueDevSelection {
     Name,
     Text,
 }
 
+// A compiled script. Choice options are lowered into ordinary lines placed right after their
+// menu (`Dialogue::option_of`), so the vector never changes while it is being read: labels stay
+// put, `$return` indices stay valid, and a menu can be reached again by jumping to it.
 #[derive(Clone)]
 pub(crate) struct DialogueSequence {
     dialogues: Vec<Dialogue>,
-    initial_dialogues: Vec<Dialogue>,
     source_files: Vec<String>,
-    new_quest_items: Vec<ParsedQuestItem>,
-    character_deactivations: Vec<PresenceRemoval>,
-    presence_activations: Vec<CharacterPresence>,
-    interaction_overrides: Vec<InteractionOverride>,
-    interaction_clears: Vec<InteractionClear>,
-    // Phone app ids that $unlock_app removes from the player's locked apps at sequence end.
-    unlock_apps: Vec<String>,
-    exit_lock: Option<bool>,
-    new_quests: Option<Vec<ParsedQuest>>,
-    number_rewards: Option<Vec<String>>,
-    // $set directives that appeared before the first dialogue line; applied once when the
-    // sequence starts fresh (not when resuming from a save).
-    initial_variable_sets: Vec<VariableSet>,
-    // `$time <period> sticky` keeps the scripted final time when the dialogue exits instead of
-    // allowing the normal post-dialogue +1 transition.
-    sticky_time_on_exit: bool,
 }
+
+// Rollback state captured when the reader leaves a line.
+#[derive(Clone)]
+pub(crate) struct HistoryEntry {
+    index: usize,
+    player: Player,
+    call_stack: Vec<CallFrame>,
+    outcome: PendingOutcome,
+    flow: FlowOutcome,
+    backlog_len: usize,
+}
+
+// How many lines Back can undo.
+const HISTORY_LIMIT: usize = 200;
 
 #[derive(Clone, Debug)]
 pub(crate) struct InteractionClear {
-    character: String,
-    building: String,
-    location: String,
+    pub(crate) character: String,
+    pub(crate) building: String,
+    pub(crate) location: String,
 }
 
 #[derive(Clone, Debug)]
@@ -339,7 +310,7 @@ pub(crate) struct ParsedQuest {
 
 #[derive(Clone, Debug)]
 pub(crate) enum PhoneMessageReward {
-    Simple(Message),
+    Simple(Box<Message>),
     IncomingScript(String),
     OutgoingScript(String),
 }
@@ -367,16 +338,15 @@ fn source_stamps(paths: &[String]) -> Vec<ScriptSourceStamp> {
         .collect()
 }
 
-fn resolve_cutaway_facade(building: &str, use_day_facade: bool) -> Option<String> {
+fn resolve_cutaway_facade(building: &str, art: &str) -> Option<String> {
     let mut files = Vec::with_capacity(4);
-    if !use_day_facade {
-        files.extend(["night.webp", "night.png"]);
+    if art != "default" {
+        files.extend([format!("{}.webp", art), format!("{}.png", art)]);
     }
-    files.extend(["default.webp", "default.png"]);
+    files.extend(["default.webp".to_string(), "default.png".to_string()]);
     files.into_iter().find_map(|file| {
         let runtime_path = format!("/locations/{}/facade/{}", building, file);
-        Path::new("resources")
-            .join(runtime_path.trim_start_matches('/'))
+        crate::paths::game_path(&runtime_path)
             .is_file()
             .then_some(runtime_path)
     })
@@ -477,12 +447,37 @@ pub struct Dialogue {
     name_reveal: Option<Vec<String>>,
     // Script flow control: `$label name` marks the next line; `$jump`/`$if ... jump ...`/`$call`/
     // `$return` attach to the previous line and are evaluated when advancing past it (first
-    // passing jump wins). `$set` also attaches to the previous line and applies just before the
-    // jumps are evaluated.
+    // passing jump wins). `$set` and effects also attach to the previous line and apply just
+    // before the jumps are evaluated.
     label: Option<String>,
     jumps: Vec<DialogueJump>,
-    variable_sets: Vec<VariableSet>,
-    minigame: Option<MiniGameId>,
+    // `$set`s and effects written after the line, in source order; never jumps.
+    on_leave: Vec<LineOp>,
+    // Directives between this line's `$label` (or the start of the script) and the line: they
+    // run in order whenever the reader arrives here, however it got here. A passing jump among
+    // them redirects the reader right away.
+    on_enter: Vec<LineOp>,
+    // Set on the two lines each choice option compiles to.
+    option_of: Option<OptionSlot>,
+    // `$minigame` / `$screen`: a zero-length line that hands the reader to another screen, which
+    // returns to the line after it.
+    handoff: Option<Handoff>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Handoff {
+    MiniGame(MiniGameId),
+    // A screen the game registered with `Engine::screen`.
+    Screen(String),
+}
+
+// Where a lowered choice line sits: option `option` of the menu at `menu`; `step` 0 is the line
+// the player picked, 1 the response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OptionSlot {
+    pub(crate) menu: usize,
+    pub(crate) option: usize,
+    pub(crate) step: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -504,17 +499,15 @@ pub(crate) struct ChoiceMenu {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ChoiceOption {
-    choice_dialogue: Dialogue,
-    response_dialogue: Dialogue,
-    consequences: Vec<Consequence>,
+    // The option's caption: the text of its choice line.
+    text: String,
+    // Index of the option's choice line (its response line follows it).
+    line: usize,
     // `$if <expr>` line before the choice line: the option is hidden while the condition fails.
     condition: Option<ConditionExpr>,
     // `$if_locked <expr>` line before the choice line: the option stays visible but is greyed
     // out and unselectable while the condition fails — the player sees what they're missing.
     locked_condition: Option<ConditionExpr>,
-    // `$jump <label>` line after the consequence line: picking this option routes there after
-    // its response line.
-    jump: Option<String>,
 }
 
 // True while the option's $if_locked gate fails: drawn greyed out, hover and click ignored.
@@ -532,6 +525,7 @@ pub struct Button {
     pub hovered: bool,
 }
 
+#[derive(Clone, Debug)]
 pub struct GatewayToDisable {
     pub building: String,
     pub location: String,
@@ -583,7 +577,7 @@ pub enum DialogueMenuRequest {
 // vocabulary; a scripted emotion outside it (and outside EMOTIONS_MAP) is almost surely a typo.
 fn known_emotions() -> &'static std::collections::HashSet<String> {
     static KNOWN: LazyLock<std::collections::HashSet<String>> = LazyLock::new(|| {
-        walkdir::WalkDir::new("resources/characters")
+        walkdir::WalkDir::new(crate::paths::game_path("characters"))
             .max_depth(3)
             .into_iter()
             .filter_map(Result::ok)

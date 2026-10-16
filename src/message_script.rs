@@ -12,7 +12,9 @@ use crate::script_ir::{
 };
 use crate::script_text::{tokenize_line, unquote};
 
-const MESSAGE_SCRIPT_ROOT: &str = "resources/messages";
+fn message_script_root() -> std::path::PathBuf {
+    crate::paths::game_path("messages")
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ContactMessageFlowState {
@@ -96,7 +98,7 @@ pub(crate) fn validate_script_id(id: &str) -> Result<(), String> {
     if !safe_relative_path(id) || Path::new(id).extension().is_some() {
         return Err(format!(
             "message script id '{}' must be a safe extensionless path below {}",
-            id, MESSAGE_SCRIPT_ROOT
+            id, message_script_root().display()
         ));
     }
     Ok(())
@@ -104,7 +106,7 @@ pub(crate) fn validate_script_id(id: &str) -> Result<(), String> {
 
 fn script_path(id: &str) -> Result<PathBuf, String> {
     validate_script_id(id)?;
-    Ok(Path::new(MESSAGE_SCRIPT_ROOT)
+    Ok(message_script_root()
         .join(id)
         .with_extension("txt"))
 }
@@ -674,14 +676,14 @@ fn advance_flow(
             match load_script(&script_id) {
                 Ok(script) if script.contact.eq_ignore_ascii_case(contact) => (script, 0, true),
                 Ok(script) => {
-                    eprintln!(
+                    log::warn!(
                         "MESSAGE SCRIPT SKIPPED: queued '{}' changed contact from '{}' to '{}'",
                         script_id, contact, script.contact
                     );
                     continue;
                 }
                 Err(error) => {
-                    eprintln!("MESSAGE SCRIPT SKIPPED: {}", error);
+                    log::warn!("MESSAGE SCRIPT SKIPPED: {}", error);
                     continue;
                 }
             }
@@ -697,7 +699,7 @@ fn advance_flow(
             }
             Ok(RunStop::End) => state.active = None,
             Err(error) => {
-                eprintln!("MESSAGE SCRIPT '{}' ABANDONED: {}", script.id, error);
+                log::warn!("MESSAGE SCRIPT '{}' ABANDONED: {}", script.id, error);
                 state.active = None;
             }
         }
@@ -790,7 +792,7 @@ pub(crate) fn scripted_response_options(
         }) {
             Ok(options) => return Some(options),
             Err(error) => {
-                eprintln!(
+                log::warn!(
                     "MESSAGE SCRIPT '{}' ABANDONED WHILE RESTORING '{}': {}",
                     active.script_id, active.choice_label, error
                 );
@@ -895,8 +897,8 @@ mod tests {
     use crate::player::default_player;
 
     const VALID: &str = r#"
-$contact stella
-stella "Did you take it?" evidence.webp
+$contact ava
+ava "Did you take it?" evidence.webp
 $label answer
 $choices 2
 mc "I did." $jump confessed
@@ -904,20 +906,20 @@ $if var deny_available == true
 $if_locked var deny_locked == false
 mc "No." $jump denied
 $label confessed
-stella "I knew it."
+ava "I knew it."
 $set confessed true
 $jump finish
 $label denied
-stella "I doubt that."
+ava "I doubt that."
 $label finish
-stella "Later."
+ava "Later."
 $end
 "#;
 
     #[test]
     fn compiles_labeled_branching_script() {
-        let script = compile_source("stella/test", VALID).unwrap();
-        assert_eq!(script.contact, "Stella");
+        let script = compile_source("ava/test", VALID).unwrap();
+        assert_eq!(script.contact, "Ava");
         assert!(script.labels.contains_key("answer"));
         assert!(script.labels.contains_key("finish"));
     }
@@ -925,37 +927,37 @@ $end
     #[test]
     fn scripted_thread_can_start_with_an_outgoing_mc_message() {
         let source = r#"
-$contact rose
+$contact finn
 mc "I bought the tickets. Check your email."
-rose "Oh, sweetheart. Thank you."
+finn "Oh, nice. Thank you."
 $end
 "#;
-        let script = compile_source("rose/tickets", source).unwrap();
+        let script = compile_source("finn/tickets", source).unwrap();
         let mut player = default_player();
         assert!(matches!(
             run_until_pause(&mut player, &script, 0, false).unwrap(),
             RunStop::End
         ));
-        let thread = &player.phone_state.messages.messages["Rose"].messages;
+        let thread = &player.phone_state.messages.messages["Finn"].messages;
         let sent = &thread[thread.len() - 2];
         let reply = &thread[thread.len() - 1];
         assert!(sent.mc_sent_message);
         assert_eq!(sent.message, "I bought the tickets. Check your email.");
         assert!(!reply.mc_sent_message);
-        assert_eq!(reply.message, "Oh, sweetheart. Thank you.");
+        assert_eq!(reply.message, "Oh, nice. Thank you.");
     }
 
     #[test]
     fn rejects_unsafe_ids_missing_labels_and_immediate_cycles() {
         assert!(validate_script_id("../secret").is_err());
         assert!(compile_source(
-            "stella/bad",
-            "$contact stella\nstella \"Hi\"\n$choices 1\nmc \"A\" $jump nowhere\n$end"
+            "ava/bad",
+            "$contact ava\nava \"Hi\"\n$choices 1\nmc \"A\" $jump nowhere\n$end"
         )
         .is_err());
         assert!(compile_source(
-            "stella/cycle",
-            "$contact stella\n$label loop\n$jump loop\n$end"
+            "ava/cycle",
+            "$contact ava\n$label loop\n$jump loop\n$end"
         )
         .unwrap_err()
         .contains("cycle"));
@@ -963,7 +965,7 @@ $end
 
     #[test]
     fn runtime_branches_sets_variables_and_keeps_transcript_order() {
-        let script = compile_source("stella/test", VALID).unwrap();
+        let script = compile_source("ava/test", VALID).unwrap();
         let mut player = default_player();
         let stop = run_until_pause(&mut player, &script, 0, false).unwrap();
         assert!(matches!(stop, RunStop::Choice(label) if label == "answer"));
@@ -980,7 +982,7 @@ $end
             RunStop::End
         ));
         assert_eq!(player.script_variables.get("confessed"), Some(&1));
-        let thread = &player.phone_state.messages.messages["Stella"];
+        let thread = &player.phone_state.messages.messages["Ava"];
         assert_eq!(
             thread.messages[thread.messages.len() - 3].image.as_deref(),
             Some("evidence.webp")
@@ -1001,17 +1003,17 @@ $end
     #[test]
     fn same_contact_queues_while_different_contacts_run_independently() {
         let mut player = default_player();
-        trigger_message_script(&mut player, "_fixtures/stella_first").unwrap();
-        trigger_message_script(&mut player, "_fixtures/stella_second").unwrap();
-        trigger_message_script(&mut player, "_fixtures/amy_first").unwrap();
+        trigger_message_script(&mut player, "_fixtures/ava_first").unwrap();
+        trigger_message_script(&mut player, "_fixtures/ava_second").unwrap();
+        trigger_message_script(&mut player, "_fixtures/finn_first").unwrap();
 
-        assert_eq!(player.message_script_flows["Stella"].queued.len(), 1);
-        assert!(player.message_script_flows["Amy"].active.is_some());
+        assert_eq!(player.message_script_flows["Ava"].queued.len(), 1);
+        assert!(player.message_script_flows["Finn"].active.is_some());
 
-        select_scripted_response(&mut player, "Stella", 0).unwrap();
-        assert!(!player.message_script_flows.contains_key("Stella"));
-        let stella = &player.phone_state.messages.messages["Stella"].messages;
-        let tail: Vec<&str> = stella
+        select_scripted_response(&mut player, "Ava", 0).unwrap();
+        assert!(!player.message_script_flows.contains_key("Ava"));
+        let ava = &player.phone_state.messages.messages["Ava"].messages;
+        let tail: Vec<&str> = ava
             .iter()
             .rev()
             .take(3)

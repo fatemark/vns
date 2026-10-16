@@ -1,6 +1,7 @@
 use rand::Rng;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct OutcomeEntry {
     pub label: String,
     pub amount: i64,
@@ -24,13 +25,13 @@ pub(crate) enum OutcomeRevealPhase {
 /// MainState owns the reveal after the source state transitions, so the destination state keeps
 /// drawing and supplies the background beneath it.
 #[derive(Clone, Debug)]
-pub(crate) struct OutcomeReveal {
-    pub random_entries: Vec<OutcomeEntry>,
-    pub summary_entries: Vec<OutcomeEntry>,
-    pub random_index: usize,
-    pub phase: OutcomeRevealPhase,
-    pub elapsed: f32,
-    pub animation_duration: f32,
+pub struct OutcomeReveal {
+    pub(crate) random_entries: Vec<OutcomeEntry>,
+    pub(crate) summary_entries: Vec<OutcomeEntry>,
+    pub(crate) random_index: usize,
+    pub(crate) phase: OutcomeRevealPhase,
+    pub(crate) elapsed: f32,
+    pub(crate) animation_duration: f32,
 }
 
 impl OutcomeReveal {

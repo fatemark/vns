@@ -22,7 +22,7 @@ pub(crate) fn resolve_include_path(including_file: &str, target: &str) -> Option
     if let Some(path) = sibling {
         return Some(path.to_string_lossy().into_owned());
     }
-    let from_root = Path::new("resources/dialogues").join(target);
+    let from_root = crate::paths::game_path("dialogues").join(target);
     from_root
         .exists()
         .then(|| from_root.to_string_lossy().into_owned())
@@ -105,17 +105,7 @@ impl DialogueSequence {
         file_path: &str,
         player: &Player,
         movie_scenes: &mut Vec<MoviePlaying>,
-    ) -> GameResult<(
-        DialogueSequence,
-        Option<u8>,
-        Option<Vec<ResourceReward>>,
-        Option<Vec<DisabledGateway>>,
-        Option<Vec<GatewayToDisable>>,
-        Option<Vec<Item>>,
-        Option<Vec<PhoneMessageReward>>,
-        Option<(String, String)>,
-        HashMap<(String, String), CharacterActivation>,
-    )> {
+    ) -> GameResult<DialogueSequence> {
         // Read the whole script (with $include expansion) up front: choice groups need
         // lookahead, and error messages need per-file line numbers.
         let mut include_stack: Vec<String> = Vec::new();
@@ -125,13 +115,15 @@ impl DialogueSequence {
 
         let mut seen_source_files = std::collections::HashSet::from([file_path.to_string()]);
         let mut source_files = vec![file_path.to_string()];
-        source_files.extend(source_lines.iter().filter(|&line| seen_source_files
-                .insert(line.file.clone())).map(|line| line.file.clone()));
+        source_files.extend(
+            source_lines
+                .iter()
+                .filter(|&line| seen_source_files.insert(line.file.clone()))
+                .map(|line| line.file.clone()),
+        );
 
         let mut dialogues: Vec<Dialogue> = Vec::new();
         let mut displayed_characters: Vec<DisplayedCharacter> = Vec::new();
-
-        let mut new_quest_items = Vec::new();
 
         let mut new_location: Option<String> = Some(player.location.clone());
         let mut new_building: Option<String> = Some(player.building.clone());
@@ -141,17 +133,6 @@ impl DialogueSequence {
         let mut character_height_factors: HashMap<String, f32> = HashMap::new();
 
         let mut background: Option<String> = None;
-        let mut exit_lock: Option<bool> = None;
-        let mut final_time: Option<u8> = None;
-        let mut sticky_time_on_exit = false;
-        let mut player_rewards: Option<Vec<ResourceReward>> = None;
-        let mut disabled_gateways: Option<Vec<DisabledGateway>> = None;
-        let mut gateways_to_disable: Option<Vec<GatewayToDisable>> = None;
-        let mut player_item_rewards: Option<Vec<Item>> = None;
-        let mut new_quests: Option<Vec<ParsedQuest>> = None;
-        let mut number_rewards: Option<Vec<String>> = None;
-        let mut message_rewards: Option<Vec<PhoneMessageReward>> = None;
-        let mut final_location: Option<(String, String)> = None;
         let mut music_change: Option<MusicType> = None;
         let mut ambience_enabled = true;
         let mut ambience_sound_override: Option<String> = None;
@@ -161,21 +142,18 @@ impl DialogueSequence {
         let mut playing_audio: Option<AudioCommand> = None;
         let mut persistent_audio: bool = false;
         let mut dialogue_box_style = DialogueBoxStyle::DRAWN;
-        // Old saves may still contain legacy activations, but newly parsed directives are stored
-        // only as CharacterPresence records. Writing both formats made $requires and multi-time
-        // schedules leak an unconditional legacy character into the room.
-        let character_activations: HashMap<(String, String), CharacterActivation> = HashMap::new();
-        let mut presence_activations: Vec<CharacterPresence> = Vec::new();
-        let mut interaction_overrides: Vec<InteractionOverride> = Vec::new();
-        let mut interaction_clears: Vec<InteractionClear> = Vec::new();
-        let mut character_deactivations = Vec::new();
-        let mut unlock_apps: Vec<String> = Vec::new();
         // $label waiting to be attached to the next dialogue that gets parsed.
         let mut pending_label: Option<String> = None;
         let mut label_marker: usize = 0;
-        // $set directives that appear before the first dialogue line; applied when the
-        // sequence starts fresh (not when resuming a save).
-        let mut initial_variable_sets: Vec<VariableSet> = Vec::new();
+        // Where directives land. After a line (and no `$label` since), they attach to that line
+        // and run when the reader leaves it. After a `$label`, or before the first line, they
+        // are held here and become the next line's `on_enter`, so they run whenever the reader
+        // arrives there — including by a jump to the label.
+        let mut pending_enter: Vec<LineOp> = Vec::new();
+        // The most recent line directives attach to; for a choice menu that is the menu itself
+        // (its directives are copied onto every option's response when the script is lowered).
+        let mut attach_target: Option<usize> = None;
+        let mut attach_marker: usize = 0;
 
         // Per-line ParseContext from the running parse state. A macro (not a closure) because it
         // must take `playing_audio` while other fields are being borrowed.
@@ -212,11 +190,17 @@ impl DialogueSequence {
             let source_line = &source_lines[cursor];
             cursor += 1;
 
-            // Attach a pending $label to the first dialogue parsed after it.
-            if pending_label.is_some() && dialogues.len() > label_marker {
-                dialogues[label_marker].label = pending_label.take();
+            // A line was parsed since the last directive: it receives the pending label and
+            // arrival directives, and becomes the line later directives attach to.
+            if dialogues.len() > attach_marker {
+                if pending_label.is_some() && dialogues.len() > label_marker {
+                    dialogues[label_marker].label = pending_label.take();
+                }
+                dialogues[attach_marker].on_enter.append(&mut pending_enter);
+                attach_target = Some(attach_marker);
             }
             label_marker = dialogues.len();
+            attach_marker = dialogues.len();
 
             let line = source_line.text.trim_start();
             // Skip empty lines and comments
@@ -242,19 +226,31 @@ impl DialogueSequence {
                 ))
             })?;
 
-            // Flow directives ($jump/$call/$return/$if/$random) attach to the previous
-            // dialogue line and are evaluated when the reader advances past it.
+            // Place a directive: on the line it follows (run when leaving it), or — after a
+            // `$label` or before the first line — on the next line (run when arriving there).
+            macro_rules! place {
+                ($op:expr) => {{
+                    let op: LineOp = $op;
+                    match attach_target.filter(|_| pending_label.is_none()) {
+                        Some(index) => {
+                            let line = &mut dialogues[index];
+                            match op {
+                                LineOp::Jump(jump) => line.jumps.push(jump),
+                                other => line.on_leave.push(other),
+                            }
+                        }
+                        None => pending_enter.push(op),
+                    }
+                }};
+            }
             macro_rules! attach_to_previous {
                 ($jump:expr) => {
-                    match dialogues.last_mut() {
-                        Some(prev) => prev.jumps.push($jump),
-                        None => {
-                            return Err(ggez::GameError::CustomError(format!(
-                                "{} must come after a dialogue line",
-                                parts[0]
-                            )))
-                        }
-                    }
+                    place!(LineOp::Jump($jump))
+                };
+            }
+            macro_rules! effect {
+                ($effect:expr) => {
+                    place!(LineOp::Effect(Box::new($effect)))
                 };
             }
 
@@ -268,11 +264,11 @@ impl DialogueSequence {
                     continue;
                 }
                 ScriptInstruction::ExitLock => {
-                    exit_lock = Some(true);
+                    effect!(ScriptEffect::ExitLock(true));
                     continue;
                 }
                 ScriptInstruction::ExitUnlock => {
-                    exit_lock = Some(false);
+                    effect!(ScriptEffect::ExitLock(false));
                     continue;
                 }
                 ScriptInstruction::BackgroundClear => {
@@ -355,12 +351,7 @@ impl DialogueSequence {
                                 let mut days = Vec::new();
                                 i += 1;
                                 while i < parts.len() && !parts[i].starts_with('$') {
-                                    days.push(parts[i].parse::<u8>().map_err(|_| {
-                                        ggez::GameError::CustomError(format!(
-                                            "invalid activation day '{}'",
-                                            parts[i]
-                                        ))
-                                    })?);
+                                    days.push(parse_weekday(parts[i], "activation")?);
                                     i += 1;
                                 }
                                 activation.days = Some(days);
@@ -375,9 +366,9 @@ impl DialogueSequence {
                                             parts[i]
                                         ))
                                     })?;
-                                    if value > 3 {
+                                    if !crate::game_config::is_valid_time(value) {
                                         return Err(ggez::GameError::CustomError(format!(
-                                            "invalid activation time '{}' (expected 0..3)",
+                                            "invalid activation time '{}' (outside tuning.json time_period_count)",
                                             value
                                         )));
                                     }
@@ -428,7 +419,7 @@ impl DialogueSequence {
                                     return Err(ggez::GameError::CustomError(format!(
                                         "unknown stage position '{}' (see {})",
                                         name,
-                                        crate::stage_positions::CONFIG_PATH
+                                        crate::stage_positions::config_path().display()
                                     )));
                                 }
                                 activation.position = Some(name);
@@ -458,7 +449,7 @@ impl DialogueSequence {
                             "$times requires at least one time".to_string(),
                         ));
                     }
-                    presence_activations.push(CharacterPresence {
+                    effect!(ScriptEffect::Presence(CharacterPresence {
                         id,
                         character,
                         displayed_characters: activation.displayed_characters,
@@ -470,7 +461,7 @@ impl DialogueSequence {
                         priority,
                         condition,
                         position: activation.position,
-                    });
+                    }));
                     continue;
                 }
                 ScriptInstruction::SetNextInteraction => {
@@ -542,7 +533,7 @@ impl DialogueSequence {
                     let location = location.expect("compile requires $location");
                     crate::interactions::dialogue_id_path(&dialogue_id)
                         .map_err(ggez::GameError::CustomError)?;
-                    interaction_overrides.push(InteractionOverride {
+                    effect!(ScriptEffect::Interaction(InteractionOverride {
                         id: id
                             .unwrap_or_else(|| format!("{}:{}:{}", building, location, character)),
                         character,
@@ -555,7 +546,7 @@ impl DialogueSequence {
                         times: None,
                         days: None,
                         condition,
-                    });
+                    }));
                     continue;
                 }
                 ScriptInstruction::ClearNextInteraction => {
@@ -570,11 +561,11 @@ impl DialogueSequence {
                         .find(|pair| pair[0] == "$location")
                         .map(|pair| pair[1].to_ascii_lowercase())
                         .expect("compile requires $location");
-                    interaction_clears.push(InteractionClear {
+                    effect!(ScriptEffect::ClearInteraction(InteractionClear {
                         character,
                         building,
                         location,
-                    });
+                    }));
                     continue;
                 }
                 ScriptInstruction::InteractionOffer => {
@@ -614,9 +605,9 @@ impl DialogueSequence {
                                             parts[i]
                                         ))
                                     })?;
-                                    if value > 3 {
+                                    if !crate::game_config::is_valid_time(value) {
                                         return Err(ggez::GameError::CustomError(format!(
-                                            "invalid interaction time '{}' (expected 0..3)",
+                                            "invalid interaction time '{}' (outside tuning.json time_period_count)",
                                             value
                                         )));
                                     }
@@ -629,12 +620,7 @@ impl DialogueSequence {
                                 let mut values = Vec::new();
                                 i += 1;
                                 while i < parts.len() && !parts[i].starts_with('$') {
-                                    values.push(parts[i].parse::<u8>().map_err(|_| {
-                                        ggez::GameError::CustomError(format!(
-                                            "invalid interaction day '{}'",
-                                            parts[i]
-                                        ))
-                                    })?);
+                                    values.push(parse_weekday(parts[i], "interaction")?);
                                     i += 1;
                                 }
                                 days = Some(values);
@@ -677,7 +663,7 @@ impl DialogueSequence {
                     }
                     crate::interactions::dialogue_id_path(&dialogue_id)
                         .map_err(ggez::GameError::CustomError)?;
-                    interaction_overrides.push(InteractionOverride {
+                    effect!(ScriptEffect::Interaction(InteractionOverride {
                         id,
                         character,
                         dialogue_id,
@@ -689,7 +675,7 @@ impl DialogueSequence {
                         times,
                         days,
                         condition,
-                    });
+                    }));
                     continue;
                 }
                 ScriptInstruction::DisappearCharacter(character) => {
@@ -699,7 +685,9 @@ impl DialogueSequence {
                                 "$disappear_character $id requires a value".to_string(),
                             )
                         })?;
-                        character_deactivations.push(PresenceRemoval::Id(id.to_ascii_lowercase()));
+                        effect!(ScriptEffect::RemovePresence(PresenceRemoval::Id(
+                            id.to_ascii_lowercase()
+                        )));
                     } else if let (Some(building), Some(location)) = (
                         parts
                             .windows(2)
@@ -710,18 +698,20 @@ impl DialogueSequence {
                             .find(|pair| pair[0] == "$location")
                             .map(|pair| pair[1].to_ascii_lowercase()),
                     ) {
-                        character_deactivations.push(PresenceRemoval::Scoped {
+                        effect!(ScriptEffect::RemovePresence(PresenceRemoval::Scoped {
                             character,
                             building,
                             location,
-                        });
+                        }));
                     } else {
-                        character_deactivations.push(PresenceRemoval::Character(character));
+                        effect!(ScriptEffect::RemovePresence(PresenceRemoval::Character(
+                            character
+                        )));
                     }
                     continue;
                 }
                 ScriptInstruction::UnlockApp(app) => {
-                    unlock_apps.push(app);
+                    effect!(ScriptEffect::UnlockApp(app));
                     continue;
                 }
                 ScriptInstruction::Sound {
@@ -738,12 +728,13 @@ impl DialogueSequence {
                     continue;
                 }
                 ScriptInstruction::Stats => {
-                    player_rewards = Some(parse_stats(&parts).map_err(|error| {
+                    let rewards = parse_stats(&parts).map_err(|error| {
                         ggez::GameError::CustomError(format!(
                             "{}:{}: {}",
                             source_line.file, source_line.number, error
                         ))
-                    })?);
+                    })?;
+                    effect!(ScriptEffect::Resources(rewards));
                     continue;
                 }
                 ScriptInstruction::NameReveal(names) => {
@@ -773,10 +764,7 @@ impl DialogueSequence {
                     continue;
                 }
                 ScriptInstruction::Set(set) => {
-                    match dialogues.last_mut() {
-                        Some(prev) => prev.variable_sets.push(set),
-                        None => initial_variable_sets.push(set),
-                    }
+                    place!(LineOp::Set(set));
                     continue;
                 }
                 ScriptInstruction::Alias { character, alias } => {
@@ -788,7 +776,7 @@ impl DialogueSequence {
                     continue;
                 }
                 ScriptInstruction::ReceiveMessage => {
-                    parse_receive_message(&parts, message_rewards.get_or_insert_with(Vec::new));
+                    effect!(ScriptEffect::Message(parse_receive_message(&parts)));
                     continue;
                 }
                 ScriptInstruction::ReceiveMessageScript(id) => {
@@ -798,9 +786,9 @@ impl DialogueSequence {
                             source_line.file, source_line.number, error
                         ))
                     })?;
-                    message_rewards
-                        .get_or_insert_with(Vec::new)
-                        .push(PhoneMessageReward::IncomingScript(id));
+                    effect!(ScriptEffect::Message(PhoneMessageReward::IncomingScript(
+                        id
+                    )));
                     continue;
                 }
                 ScriptInstruction::SendMessageScript(id) => {
@@ -810,25 +798,27 @@ impl DialogueSequence {
                             source_line.file, source_line.number, error
                         ))
                     })?;
-                    message_rewards
-                        .get_or_insert_with(Vec::new)
-                        .push(PhoneMessageReward::OutgoingScript(id));
+                    effect!(ScriptEffect::Message(PhoneMessageReward::OutgoingScript(
+                        id
+                    )));
                     continue;
                 }
                 ScriptInstruction::GetNumbers(numbers) => {
-                    number_rewards.get_or_insert_with(Vec::new).extend(numbers);
+                    effect!(ScriptEffect::PhoneNumbers(numbers));
                     continue;
                 }
                 ScriptInstruction::Items => {
-                    parse_items(&parts, player_item_rewards.get_or_insert_with(Vec::new));
+                    effect!(ScriptEffect::Items(parse_items(&parts)));
                     continue;
                 }
                 ScriptInstruction::DisabledGateway => {
-                    parse_disabled_gateway(&parts, disabled_gateways.get_or_insert_with(Vec::new));
+                    effect!(ScriptEffect::DisableGateway(parse_disabled_gateway(&parts)));
                     continue;
                 }
                 ScriptInstruction::EnableGateway => {
-                    parse_enable_gateway(&parts, gateways_to_disable.get_or_insert_with(Vec::new));
+                    if let Some(gateway) = parse_enable_gateway(&parts) {
+                        effect!(ScriptEffect::EnableGateway(gateway));
+                    }
                     continue;
                 }
                 ScriptInstruction::Background(image) => {
@@ -837,8 +827,7 @@ impl DialogueSequence {
                 }
                 ScriptInstruction::Time { value, sticky } => {
                     time = value;
-                    final_time = Some(value);
-                    sticky_time_on_exit = sticky;
+                    effect!(ScriptEffect::SetTime { value, sticky });
                     continue;
                 }
                 ScriptInstruction::Outfits(pairs) => {
@@ -852,7 +841,7 @@ impl DialogueSequence {
                             source_line.file, source_line.number, error
                         ))
                     })?;
-                    new_quests.get_or_insert_with(Vec::new).push(quest);
+                    effect!(ScriptEffect::NewQuest(Box::new(quest)));
                     continue;
                 }
                 ScriptInstruction::Characters(list) => {
@@ -886,8 +875,10 @@ impl DialogueSequence {
                         new_location = Some(location);
                     }
                     if sticky {
-                        final_location =
-                            Some((new_building.clone().unwrap(), new_location.clone().unwrap()));
+                        effect!(ScriptEffect::FinalLocation {
+                            building: new_building.clone().unwrap(),
+                            location: new_location.clone().unwrap(),
+                        });
                     }
                     continue;
                 }
@@ -898,24 +889,24 @@ impl DialogueSequence {
                             source_line.file, source_line.number
                         ))
                     })?;
-                    let use_day_facade = crate::game_config::is_day(time)
-                        || player
-                            .day_background_overrides
-                            .contains(&building.to_string());
-                    let facade =
-                        resolve_cutaway_facade(building, use_day_facade).ok_or_else(|| {
-                            ggez::GameError::CustomError(format!(
-                                "{}:{}: no facade image found for building '{}'",
-                                source_line.file, source_line.number, building
-                            ))
-                        })?;
+                    let art = crate::game_config::art_variant(
+                        time,
+                        building,
+                        &player.day_background_overrides,
+                    );
+                    let facade = resolve_cutaway_facade(building, art).ok_or_else(|| {
+                        ggez::GameError::CustomError(format!(
+                            "{}:{}: no facade image found for building '{}'",
+                            source_line.file, source_line.number, building
+                        ))
+                    })?;
                     let input_audio = if persistent_audio {
                         playing_audio.clone()
                     } else {
                         playing_audio.take()
                     };
                     dialogues.push(Dialogue {
-                        name: "nar".to_string(),
+                        name: crate::game_config::get().characters.narrator.clone(),
                         character_emotion: String::new(),
                         text,
                         image_scale: 1.0,
@@ -941,8 +932,10 @@ impl DialogueSequence {
                         name_reveal: None,
                         label: None,
                         jumps: Vec::new(),
-                        variable_sets: Vec::new(),
-                        minigame: None,
+                        on_leave: Vec::new(),
+                        handoff: None,
+                        on_enter: Vec::new(),
+                        option_of: None,
                     });
                     name_reveal.clear();
                     continue;
@@ -1074,10 +1067,10 @@ impl DialogueSequence {
                         let consequences = if consequence_parts == ["none"] {
                             Vec::new()
                         } else {
-                            parse_consequences(&consequence_parts, player)
+                            parse_consequences(&consequence_parts)
                         };
 
-                        choices_in_menu.push(ChoiceOption {
+                        choices_in_menu.push(ParsedChoice {
                             choice_dialogue,
                             response_dialogue,
                             consequences,
@@ -1085,6 +1078,47 @@ impl DialogueSequence {
                             locked_condition,
                             jump: option_jump,
                         });
+                    }
+
+                    // The menu, then each option as two ordinary lines: the picked line (which
+                    // applies the option's consequences when the reader arrives) and the
+                    // response (which continues after the menu, see `lower_choice_menus`).
+                    let menu_index = dialogues.len();
+                    let mut options = Vec::with_capacity(choices_in_menu.len());
+                    let mut option_lines = Vec::with_capacity(choices_in_menu.len() * 2);
+                    for (option, parsed) in choices_in_menu.into_iter().enumerate() {
+                        let line = menu_index + 1 + option * 2;
+                        options.push(ChoiceOption {
+                            text: parsed.choice_dialogue.text.clone(),
+                            line,
+                            condition: parsed.condition,
+                            locked_condition: parsed.locked_condition,
+                        });
+                        let mut choice_line = parsed.choice_dialogue;
+                        choice_line.option_of = Some(OptionSlot {
+                            menu: menu_index,
+                            option,
+                            step: 0,
+                        });
+                        if !parsed.consequences.is_empty() {
+                            choice_line.on_enter.push(LineOp::Effect(Box::new(
+                                ScriptEffect::Consequences(parsed.consequences),
+                            )));
+                        }
+                        let mut response_line = parsed.response_dialogue;
+                        response_line.option_of = Some(OptionSlot {
+                            menu: menu_index,
+                            option,
+                            step: 1,
+                        });
+                        if let Some(target) = parsed.jump {
+                            response_line.jumps.push(DialogueJump {
+                                target: FlowTarget::Label(target),
+                                condition: None,
+                            });
+                        }
+                        option_lines.push(choice_line);
+                        option_lines.push(response_line);
                     }
 
                     dialogues.push(Dialogue {
@@ -1095,9 +1129,7 @@ impl DialogueSequence {
                         image_offset_x: 0.0,
                         image_offset_y: 0.0,
                         dialogue_box_style,
-                        choice_menu: Some(ChoiceMenu {
-                            choices: choices_in_menu,
-                        }),
+                        choice_menu: Some(ChoiceMenu { choices: options }),
                         scene_image: None,
                         cutaway: false,
                         audio: Vec::new(),
@@ -1116,9 +1148,12 @@ impl DialogueSequence {
                         name_reveal: None,
                         label: None,
                         jumps: Vec::new(),
-                        variable_sets: Vec::new(),
-                        minigame: None,
+                        on_leave: Vec::new(),
+                        handoff: None,
+                        on_enter: Vec::new(),
+                        option_of: None,
                     });
+                    dialogues.extend(option_lines);
                 }
                 ScriptInstruction::Scene => {
                     let dialogue = parse_scene_dialogue(&parts, line_ctx!());
@@ -1131,7 +1166,12 @@ impl DialogueSequence {
                     dialogues.push(dialogue);
                 }
                 ScriptInstruction::Minigame(game) => {
-                    let dialogue = parse_minigame_dialogue(game, line_ctx!());
+                    let dialogue = parse_handoff_dialogue(Handoff::MiniGame(game), line_ctx!());
+                    name_reveal.clear();
+                    dialogues.push(dialogue);
+                }
+                ScriptInstruction::Screen(name) => {
+                    let dialogue = parse_handoff_dialogue(Handoff::Screen(name), line_ctx!());
                     name_reveal.clear();
                     dialogues.push(dialogue);
                 }
@@ -1142,7 +1182,7 @@ impl DialogueSequence {
                             source_line.file, source_line.number, error
                         ))
                     })?;
-                    new_quest_items.push(quest_item);
+                    effect!(ScriptEffect::NewQuestItem(quest_item));
                 }
                 ScriptInstruction::ChangeName => {
                     let dialogue = parse_scene_text_change(&parts, line_ctx!(), false);
@@ -1156,114 +1196,101 @@ impl DialogueSequence {
                 }
             }
 
-            if !dialogues.is_empty() {
-                let last_index = dialogues.len() - 1;
-                // if props.is_some() {
-                //     dialogues[last_index].props = props.clone();
-                // }
+            // A pending `$music` belongs to the line this instruction produced (for a choice
+            // block, the menu rather than its option lines).
+            if dialogues.len() > attach_marker && music_change.is_some() {
+                dialogues[attach_marker].music_change = music_change.take();
+            }
+        }
 
-                if music_change.is_some() {
-                    dialogues[last_index].music_change = music_change;
-                    music_change = None;
+        // The final instruction's line still needs its label and arrival directives.
+        if dialogues.len() > attach_marker {
+            if pending_label.is_some() && dialogues.len() > label_marker {
+                dialogues[label_marker].label = pending_label.take();
+            }
+            dialogues[attach_marker].on_enter.append(&mut pending_enter);
+        }
+        if let Some(label) = &pending_label {
+            log::warn!(
+                "{}: $label {} at the end of the script has no line to mark",
+                file_path,
+                label
+            );
+        }
+        if !pending_enter.is_empty() {
+            // Directives after a trailing $label (or in a script without lines) can never run;
+            // keep them on the last line so they are not silently dropped.
+            match dialogues.last_mut() {
+                Some(last) => {
+                    for op in pending_enter.drain(..) {
+                        match op {
+                            LineOp::Jump(jump) => last.jumps.push(jump),
+                            other => last.on_leave.push(other),
+                        }
+                    }
                 }
+                None => pending_enter.clear(),
             }
         }
 
-        if let Some(rewards) = &player_rewards {
-            let minimum_money = rewards
-                .iter()
-                .filter(|reward| reward.id.eq_ignore_ascii_case("money"))
-                .map(|reward| {
-                    lowest_possible_reward(
-                        reward.amount,
-                        &reward.randomization,
-                        resource_random_defaults("money"),
-                    )
-                })
-                .sum::<i64>();
-            if minimum_money + player.player_stats.money < 0 {
-                dialogues = vec![];
-                let no_money_dialogue = Dialogue {
-                    name: String::new(),
-                    character_emotion: String::new(),
-                    text: format!("Return when you have ${}", -minimum_money),
-                    image_scale: 1.0,
-                    image_offset_x: 0.0,
-                    image_offset_y: 0.0,
-                    dialogue_box_style: DialogueBoxStyle::DRAWN,
-                    choice_menu: None,
-                    scene_image: None,
-                    cutaway: false,
-                    audio: Vec::new(),
-                    displayed_characters: None,
-                    new_location: None,
-                    new_building: None,
-                    time,
-                    movie_scene: None,
-                    background: None,
-                    name_change: None,
-                    word_change: None,
-                    music_change: None,
-                    ambience_enabled,
-                    ambience_sound_override: ambience_sound_override.clone(),
-                    props: None,
-                    name_reveal: None,
-                    label: None,
-                    jumps: Vec::new(),
-                    variable_sets: Vec::new(),
-                    minigame: None,
-                };
-                dialogues.push(no_money_dialogue);
-                new_quest_items = vec![];
-                unlock_apps = Vec::new();
-                exit_lock = None;
-                final_time = if player.time > 0 {
-                    Some(player.time - 1)
-                } else {
-                    Some(3)
-                };
-                disabled_gateways = None;
-                gateways_to_disable = None;
-                player_rewards = None;
-                player_item_rewards = None;
-                new_quests = None;
-                number_rewards = None;
-                message_rewards = None;
-                final_location = None;
-            }
-        }
+        lower_choice_menus(&mut dialogues);
 
-        // A $label whose target line was parsed in the final iteration still needs attaching.
-        if pending_label.is_some() && dialogues.len() > label_marker {
-            dialogues[label_marker].label = pending_label.take();
-        }
+        Ok(DialogueSequence {
+            dialogues,
+            source_files,
+        })
+    }
+}
 
-        Ok((
-            DialogueSequence {
-                dialogues: dialogues.clone(),
-                initial_dialogues: dialogues,
-                source_files,
-                new_quest_items,
-                character_deactivations,
-                presence_activations,
-                interaction_overrides,
-                interaction_clears,
-                unlock_apps,
-                exit_lock,
-                new_quests,
-                number_rewards,
-                initial_variable_sets,
-                sticky_time_on_exit,
-            },
-            final_time,
-            player_rewards,
-            disabled_gateways,
-            gateways_to_disable,
-            player_item_rewards,
-            message_rewards,
-            final_location,
-            character_activations,
-        ))
+// A `$days` value: a weekday index below tuning.json `days_per_week`.
+fn parse_weekday(token: &str, context: &str) -> GameResult<u8> {
+    let days_per_week = crate::game_config::get().tuning.days_per_week;
+    match token.parse::<u8>() {
+        Ok(day) if day < days_per_week => Ok(day),
+        _ => Err(ggez::GameError::CustomError(format!(
+            "invalid {} day '{}' (expected 0..{}, see tuning.json days_per_week)",
+            context,
+            token,
+            days_per_week.saturating_sub(1)
+        ))),
+    }
+}
+
+// One choice group as written, before it is lowered into lines.
+struct ParsedChoice {
+    choice_dialogue: Dialogue,
+    response_dialogue: Dialogue,
+    consequences: Vec<Consequence>,
+    condition: Option<ConditionExpr>,
+    locked_condition: Option<ConditionExpr>,
+    jump: Option<String>,
+}
+
+// Directives written after a `$choices` block attach to the menu line, but a menu is never left
+// like a normal line — the reader leaves through one option's response. Copy them onto every
+// response (after the option's own `$jump`), then add a final jump past the option lines so the
+// story continues after the block.
+fn lower_choice_menus(dialogues: &mut [Dialogue]) {
+    for menu_index in 0..dialogues.len() {
+        let Some(option_count) = dialogues[menu_index]
+            .choice_menu
+            .as_ref()
+            .map(|menu| menu.choices.len())
+        else {
+            continue;
+        };
+        let jumps = std::mem::take(&mut dialogues[menu_index].jumps);
+        let on_leave = std::mem::take(&mut dialogues[menu_index].on_leave);
+        let after_block = menu_index + 1 + option_count * 2;
+        for option in 0..option_count {
+            let response = &mut dialogues[menu_index + 2 + option * 2];
+            response.on_leave.extend(on_leave.iter().cloned());
+            response.jumps.extend(jumps.iter().cloned());
+            response.jumps.push(DialogueJump {
+                target: FlowTarget::Index(after_block),
+                condition: None,
+            });
+        }
     }
 }
 
@@ -1374,7 +1401,10 @@ pub(crate) fn parse_dialogue(
             },
             character_emotion: parts[1].to_string(),
             text,
-            image_scale: num_parts.first().and_then(|s| s.parse().ok()).unwrap_or(1.0),
+            image_scale: num_parts
+                .first()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1.0),
             image_offset_x: num_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0.0),
             image_offset_y: num_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.0),
             dialogue_box_style,
@@ -1397,13 +1427,15 @@ pub(crate) fn parse_dialogue(
             name_reveal,
             label: None,
             jumps: Vec::new(),
-            variable_sets: Vec::new(),
-            minigame: None,
+            on_leave: Vec::new(),
+            handoff: None,
+            on_enter: Vec::new(),
+            option_of: None,
         }
     }
 }
 
-pub(crate) fn parse_minigame_dialogue(game: MiniGameId, ctx: ParseContext) -> Dialogue {
+pub(crate) fn parse_handoff_dialogue(handoff: Handoff, ctx: ParseContext) -> Dialogue {
     let ParseContext {
         new_location,
         new_building,
@@ -1444,8 +1476,10 @@ pub(crate) fn parse_minigame_dialogue(game: MiniGameId, ctx: ParseContext) -> Di
         name_reveal,
         label: None,
         jumps: Vec::new(),
-        variable_sets: Vec::new(),
-        minigame: Some(game),
+        on_leave: Vec::new(),
+        handoff: Some(handoff),
+        on_enter: Vec::new(),
+        option_of: None,
     }
 }
 
@@ -1478,7 +1512,8 @@ pub(crate) fn parse_scene_dialogue(parts: &[&str], ctx: ParseContext) -> Dialogu
         // Get text parts starting from index 3 (after $scene, scene_name, and character_name)
         let text_parts: Vec<&str> = parts[3..]
             .iter()
-            .take_while(|s| !s.ends_with(".wav") && !s.ends_with(".mp3")).copied()
+            .take_while(|s| !s.ends_with(".wav") && !s.ends_with(".mp3"))
+            .copied()
             .collect();
 
         let text = if text_parts.is_empty() {
@@ -1530,8 +1565,10 @@ pub(crate) fn parse_scene_dialogue(parts: &[&str], ctx: ParseContext) -> Dialogu
             name_reveal,
             label: None,
             jumps: Vec::new(),
-            variable_sets: Vec::new(),
-            minigame: None,
+            on_leave: Vec::new(),
+            handoff: None,
+            on_enter: Vec::new(),
+            option_of: None,
         }
     } else {
         // Update scene image path construction in the else block too
@@ -1568,8 +1605,10 @@ pub(crate) fn parse_scene_dialogue(parts: &[&str], ctx: ParseContext) -> Dialogu
             name_reveal,
             label: None,
             jumps: Vec::new(),
-            variable_sets: Vec::new(),
-            minigame: None,
+            on_leave: Vec::new(),
+            handoff: None,
+            on_enter: Vec::new(),
+            option_of: None,
         }
     }
 }
@@ -1599,7 +1638,8 @@ pub(crate) fn parse_scene_text_change(
         // Get text parts starting from index 3 (after $scene, scene_name, and character_name)
         let text_parts: Vec<&str> = parts[3..]
             .iter()
-            .take_while(|s| !s.ends_with(".wav") && !s.ends_with(".mp3")).copied()
+            .take_while(|s| !s.ends_with(".wav") && !s.ends_with(".mp3"))
+            .copied()
             .collect();
 
         let text = if text_parts.is_empty() {
@@ -1648,8 +1688,10 @@ pub(crate) fn parse_scene_text_change(
             name_reveal,
             label: None,
             jumps: Vec::new(),
-            variable_sets: Vec::new(),
-            minigame: None,
+            on_leave: Vec::new(),
+            handoff: None,
+            on_enter: Vec::new(),
+            option_of: None,
         }
     } else {
         // Update scene image path construction in the else block too
@@ -1684,8 +1726,10 @@ pub(crate) fn parse_scene_text_change(
             name_reveal,
             label: None,
             jumps: Vec::new(),
-            variable_sets: Vec::new(),
-            minigame: None,
+            on_leave: Vec::new(),
+            handoff: None,
+            on_enter: Vec::new(),
+            option_of: None,
         }
     }
 }
@@ -1757,7 +1801,8 @@ pub(crate) fn parse_movie_dialogue(
         // Get text parts starting from index 3 (after $scene, scene_name, and character_name)
         let text_parts: Vec<&str> = content_parts[1..]
             .iter()
-            .take_while(|s| !s.ends_with(".wav") && !s.ends_with(".mp3")).copied()
+            .take_while(|s| !s.ends_with(".wav") && !s.ends_with(".mp3"))
+            .copied()
             .collect();
 
         let text = if text_parts.is_empty() {
@@ -1803,8 +1848,10 @@ pub(crate) fn parse_movie_dialogue(
             name_reveal,
             label: None,
             jumps: Vec::new(),
-            variable_sets: Vec::new(),
-            minigame: None,
+            on_leave: Vec::new(),
+            handoff: None,
+            on_enter: Vec::new(),
+            option_of: None,
         }
     } else {
         Dialogue {
@@ -1834,8 +1881,10 @@ pub(crate) fn parse_movie_dialogue(
             name_reveal,
             label: None,
             jumps: Vec::new(),
-            variable_sets: Vec::new(),
-            minigame: None,
+            on_leave: Vec::new(),
+            handoff: None,
+            on_enter: Vec::new(),
+            option_of: None,
         }
     }
 }
@@ -1845,7 +1894,7 @@ pub(crate) fn parse_movie_dialogue(
 pub(crate) fn resolve_movie_asset_path(stem: &str) -> String {
     for extension in ["webm", "mp4"] {
         let runtime_path = format!("/movies/{}.{}", stem, extension);
-        if Path::new(&format!("resources{}", runtime_path)).is_file() {
+        if crate::paths::game_path(&runtime_path).is_file() {
             return runtime_path;
         }
     }
@@ -1936,7 +1985,7 @@ pub(crate) fn parse_new_quest_item(parts: &[&str]) -> Result<ParsedQuestItem, St
                     return Err(format!(
                         "unknown stage position '{}' (see {})",
                         name,
-                        crate::stage_positions::CONFIG_PATH
+                        crate::stage_positions::config_path().display()
                     ));
                 }
                 staging.position = Some(name);
@@ -1971,10 +2020,11 @@ pub(crate) fn parse_new_quest_item(parts: &[&str]) -> Result<ParsedQuestItem, St
                         if quest_item.item_requirements.is_none() {
                             quest_item.item_requirements = Some(Vec::new());
                         }
-                        quest_item.item_requirements.as_mut().unwrap().push(Item {
-                            item,
-                            amount,
-                        });
+                        quest_item
+                            .item_requirements
+                            .as_mut()
+                            .unwrap()
+                            .push(Item { item, amount });
 
                         i = j + 1; // Move past both the item name and amount
                         continue;
@@ -2137,7 +2187,8 @@ pub(crate) fn parse_stats(parts: &[&str]) -> Result<Vec<ResourceReward>, String>
     Ok(rewards)
 }
 
-pub(crate) fn parse_items(parts: &Vec<&str>, player_item_rewards: &mut Vec<Item>) {
+pub(crate) fn parse_items(parts: &[&str]) -> Vec<Item> {
+    let mut player_item_rewards: Vec<Item> = Vec::new();
     let mut i = 1;
     while i < parts.len() {
         let item_name = unquote(parts[i]).to_string();
@@ -2163,12 +2214,10 @@ pub(crate) fn parse_items(parts: &Vec<&str>, player_item_rewards: &mut Vec<Item>
         }
         i = next;
     }
+    player_item_rewards
 }
 
-pub(crate) fn parse_disabled_gateway(
-    parts: &[&str],
-    disabled_gateways: &mut Vec<DisabledGateway>,
-) {
+pub(crate) fn parse_disabled_gateway(parts: &[&str]) -> DisabledGateway {
     let mut disabled_gateway = DisabledGateway::default();
     let mut i = 1; // Start at 1 to skip the first "$disabled_gateway" token
 
@@ -2246,14 +2295,10 @@ pub(crate) fn parse_disabled_gateway(
         }
     }
 
-    // Add the configured disabled gateway to the list
-    disabled_gateways.push(disabled_gateway);
+    disabled_gateway
 }
 
-pub(crate) fn parse_enable_gateway(
-    parts: &[&str],
-    gateways_to_disable: &mut Vec<GatewayToDisable>,
-) {
+pub(crate) fn parse_enable_gateway(parts: &[&str]) -> Option<GatewayToDisable> {
     let mut gateway_to_disable = GatewayToDisable {
         building: String::new(),
         location: String::new(),
@@ -2284,16 +2329,14 @@ pub(crate) fn parse_enable_gateway(
         }
     }
 
-    // Only add the gateway if we have all required fields
-    if !gateway_to_disable.building.is_empty()
+    // Only a fully specified gateway can be re-enabled.
+    (!gateway_to_disable.building.is_empty()
         && !gateway_to_disable.location.is_empty()
-        && !gateway_to_disable.gateway.is_empty()
-    {
-        gateways_to_disable.push(gateway_to_disable);
-    }
+        && !gateway_to_disable.gateway.is_empty())
+    .then_some(gateway_to_disable)
 }
 
-pub(crate) fn parse_consequences(parts: &Vec<&str>, _player: &Player) -> Vec<Consequence> {
+pub(crate) fn parse_consequences(parts: &[&str]) -> Vec<Consequence> {
     let mut consequences = Vec::new();
     let mut i = 0;
     while i < parts.len() {
@@ -2318,10 +2361,7 @@ pub(crate) fn parse_consequences(parts: &Vec<&str>, _player: &Player) -> Vec<Con
     consequences
 }
 
-pub(crate) fn parse_receive_message(
-    parts: &[&str],
-    message_rewards: &mut Vec<PhoneMessageReward>,
-) {
+pub(crate) fn parse_receive_message(parts: &[&str]) -> PhoneMessageReward {
     let mut i = 1;
     let mut message: Message = Message::default();
 
@@ -2366,7 +2406,7 @@ pub(crate) fn parse_receive_message(
         message.image = Some(parts[i].to_string());
     }
 
-    message_rewards.push(PhoneMessageReward::Simple(message));
+    PhoneMessageReward::Simple(Box::new(message))
 }
 
 // The numeric value behind a [placeholder] that isn't a character name: the money/elixer
@@ -2399,11 +2439,14 @@ pub(crate) fn parse_audio_path(remaining_parts: &[&str], dialogue_path: &str) ->
         if audio.starts_with("sounds/") {
             Some(format!("/{}", audio))
         } else {
+            // Voice files live beside the script's runtime path: dialogues/a/b.txt plays
+            // /dialogues/a/b/<audio>.
+            // (Scripts outside the game root keep their path minus a legacy `resources`.)
+            let script_runtime = crate::paths::runtime_path(Path::new(dialogue_path))
+                .unwrap_or_else(|| dialogue_path.trim_start_matches("resources").to_string());
             Some(format!(
                 "{}/{}",
-                dialogue_path
-                    .trim_start_matches("resources")
-                    .trim_end_matches(".txt"),
+                script_runtime.trim_end_matches(".txt"),
                 audio
             ))
         }

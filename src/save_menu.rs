@@ -1,5 +1,3 @@
-use std::any::Any;
-
 use chrono::{Local, TimeZone};
 use ggez::event::MouseButton;
 use ggez::graphics::{self, Color, DrawParam, Image};
@@ -12,7 +10,7 @@ use crate::interaction;
 use crate::player::{delete_save, list_saves, sanitize_save_stem, save_game, Player, SaveSummary};
 use crate::{
     draw_centralized_text_with_stroke, draw_panel, draw_text_with_stroke, GameState, GameStateType,
-    PanelStyle, Shaders, UIChange,
+    PanelStyle, Shaders, StrokedText, UIChange,
 };
 
 fn slot_cols() -> usize {
@@ -121,20 +119,17 @@ impl SaveMenuState {
     }
 
     fn write_save(&mut self, ctx: &mut Context, player: &Player, file_stem: &str, save_name: &str) {
-        save_game(
+        let result = save_game(
             player,
             self.dialogue_to_save.clone(),
             file_stem,
             save_name,
             self.new_thumbnail_png.clone(),
         );
-        self.status = Some(
-            crate::game_config::get()
-                .presentation
-                .text
-                .saved_status
-                .replace("{name}", save_name),
-        );
+        self.status = Some(match result {
+            Ok(()) => crate::ui_text::format("saved_status", &[("name", save_name)]),
+            Err(error) => crate::ui_text::format("save_failed", &[("error", &error)]),
+        });
         self.naming = false;
         self.name_input.clear();
         self.reload_slots(ctx);
@@ -143,7 +138,7 @@ impl SaveMenuState {
     fn confirm_new_save(&mut self, ctx: &mut Context, player: &Player) {
         let name = self.name_input.trim().to_string();
         if name.is_empty() {
-            self.status = Some("Enter a name for the save".to_string());
+            self.status = Some(crate::ui_text::get("save_menu_name_prompt"));
             self.dirty = true;
             return;
         }
@@ -166,12 +161,18 @@ impl SaveMenuState {
                         let save_name = slot.summary.save_name.clone();
                         match delete_save(&slot.summary.path) {
                             Ok(()) => {
-                                self.status = Some(format!("Deleted \"{}\"", save_name));
+                                self.status = Some(crate::ui_text::format(
+                                    "save_menu_deleted",
+                                    &[("name", &save_name)],
+                                ));
                                 self.reload_slots(ctx);
                             }
                             Err(err) => {
-                                eprintln!("DELETE SAVE FAILED: {}", err);
-                                self.status = Some(format!("Could not delete \"{}\"", save_name));
+                                log::warn!("DELETE SAVE FAILED: {}", err);
+                                self.status = Some(crate::ui_text::format(
+                                    "save_menu_delete_failed",
+                                    &[("name", &save_name)],
+                                ));
                             }
                         }
                     }
@@ -253,20 +254,21 @@ impl GameState for SaveMenuState {
         canvas.draw(&backdrop, DrawParam::default());
 
         let title = if self.save_mode {
-            "Save Game"
+            &crate::ui_text::get("save_menu_save_title")
         } else {
-            "Load Game"
+            &crate::ui_text::get("save_menu_load_title")
         };
         draw_centralized_text_with_stroke(
             ctx,
             canvas,
             title,
-            "HostGroteskBold",
-            64.0 * scale,
-            offset_x + viewport_width / 2.0,
-            offset_y + 40.0 * scale,
-            Color::WHITE,
-            Color::new(0.3, 0.1, 0.3, 1.0),
+            StrokedText::new(
+                "HostGroteskBold",
+                64.0 * scale,
+                Color::WHITE,
+                Color::new(0.3, 0.1, 0.3, 1.0),
+            ),
+            [offset_x + viewport_width / 2.0, offset_y + 40.0 * scale],
         )?;
 
         // Back button (top left).
@@ -295,13 +297,9 @@ impl GameState for SaveMenuState {
         draw_centralized_text_with_stroke(
             ctx,
             canvas,
-            "Back",
-            "HostGroteskBold",
-            36.0 * scale,
-            back_rect.x + back_rect.w / 2.0,
-            back_rect.y + 8.0 * scale,
-            Color::WHITE,
-            Color::BLACK,
+            &crate::ui_text::get("save_menu_back"),
+            StrokedText::new("HostGroteskBold", 36.0 * scale, Color::WHITE, Color::BLACK),
+            [back_rect.x + back_rect.w / 2.0, back_rect.y + 8.0 * scale],
         )?;
 
         // Slot grid.
@@ -374,12 +372,13 @@ impl GameState for SaveMenuState {
                         ctx,
                         canvas,
                         "+ New Save",
-                        "HostGroteskBold",
-                        40.0 * scale,
-                        x + tile_w / 2.0,
-                        y + thumb_h + 14.0 * scale,
-                        Color::new(0.9, 1.0, 0.9, 1.0),
-                        Color::BLACK,
+                        StrokedText::new(
+                            "HostGroteskBold",
+                            40.0 * scale,
+                            Color::new(0.9, 1.0, 0.9, 1.0),
+                            Color::BLACK,
+                        ),
+                        [x + tile_w / 2.0, y + thumb_h + 14.0 * scale],
                     )?;
                 }
                 Some(i) => {
@@ -406,12 +405,16 @@ impl GameState for SaveMenuState {
                             ctx,
                             canvas,
                             &format!("{} / {}", slot.summary.building, slot.summary.location),
-                            "HostGroteskBoldLight",
-                            28.0 * scale,
-                            thumb_rect.x + thumb_rect.w / 2.0,
-                            thumb_rect.y + thumb_rect.h / 2.0 - 14.0 * scale,
-                            Color::new(0.8, 0.8, 0.85, 1.0),
-                            Color::BLACK,
+                            StrokedText::new(
+                                "HostGroteskBoldLight",
+                                28.0 * scale,
+                                Color::new(0.8, 0.8, 0.85, 1.0),
+                                Color::BLACK,
+                            ),
+                            [
+                                thumb_rect.x + thumb_rect.w / 2.0,
+                                thumb_rect.y + thumb_rect.h / 2.0 - 14.0 * scale,
+                            ],
                         )?;
                     }
 
@@ -427,24 +430,26 @@ impl GameState for SaveMenuState {
                     draw_text_with_stroke(
                         canvas,
                         &slot.summary.save_name,
-                        "HostGroteskBold",
-                        32.0 * scale,
-                        1.5 * scale,
-                        x + 14.0 * scale,
-                        y + thumb_h + 10.0 * scale,
-                        Color::WHITE,
-                        Color::BLACK,
+                        StrokedText {
+                            font: "HostGroteskBold",
+                            size: 32.0 * scale,
+                            stroke: 1.5 * scale,
+                            fill: Color::WHITE,
+                            outline: Color::BLACK,
+                        },
+                        [x + 14.0 * scale, y + thumb_h + 10.0 * scale],
                     )?;
                     draw_text_with_stroke(
                         canvas,
                         &when,
-                        "HostGroteskBoldLight",
-                        26.0 * scale,
-                        1.0 * scale,
-                        x + 14.0 * scale,
-                        y + thumb_h + 44.0 * scale,
-                        Color::new(0.75, 0.75, 0.8, 1.0),
-                        Color::BLACK,
+                        StrokedText {
+                            font: "HostGroteskBoldLight",
+                            size: 26.0 * scale,
+                            stroke: 1.0 * scale,
+                            fill: Color::new(0.75, 0.75, 0.8, 1.0),
+                            outline: Color::BLACK,
+                        },
+                        [x + 14.0 * scale, y + thumb_h + 44.0 * scale],
                     )?;
 
                     let delete_id = format!("saves:delete_{}", i);
@@ -473,13 +478,17 @@ impl GameState for SaveMenuState {
                     draw_centralized_text_with_stroke(
                         ctx,
                         canvas,
-                        "Delete",
-                        "HostGroteskBold",
-                        23.0 * scale,
-                        delete_rect.x + delete_rect.w / 2.0,
-                        delete_rect.y + 5.0 * scale,
-                        Color::WHITE,
-                        Color::BLACK,
+                        &crate::ui_text::get("save_menu_delete"),
+                        StrokedText::new(
+                            "HostGroteskBold",
+                            23.0 * scale,
+                            Color::WHITE,
+                            Color::BLACK,
+                        ),
+                        [
+                            delete_rect.x + delete_rect.w / 2.0,
+                            delete_rect.y + 5.0 * scale,
+                        ],
                     )?;
                 }
             }
@@ -515,24 +524,21 @@ impl GameState for SaveMenuState {
                     ctx,
                     canvas,
                     label,
-                    "HostGroteskBold",
-                    32.0 * scale,
-                    rect.x + rect.w / 2.0,
-                    rect.y + 4.0 * scale,
-                    Color::WHITE,
-                    Color::BLACK,
+                    StrokedText::new("HostGroteskBold", 32.0 * scale, Color::WHITE, Color::BLACK),
+                    [rect.x + rect.w / 2.0, rect.y + 4.0 * scale],
                 )?;
             }
             draw_centralized_text_with_stroke(
                 ctx,
                 canvas,
                 &format!("{} / {}", self.page + 1, self.page_count()),
-                "HostGroteskBoldLight",
-                30.0 * scale,
-                offset_x + viewport_width / 2.0,
-                nav_y + 4.0 * scale,
-                Color::WHITE,
-                Color::BLACK,
+                StrokedText::new(
+                    "HostGroteskBoldLight",
+                    30.0 * scale,
+                    Color::WHITE,
+                    Color::BLACK,
+                ),
+                [offset_x + viewport_width / 2.0, nav_y + 4.0 * scale],
             )?;
         }
 
@@ -559,23 +565,26 @@ impl GameState for SaveMenuState {
                 ctx,
                 canvas,
                 "Save name (Enter to confirm, Esc to cancel)",
-                "HostGroteskBoldLight",
-                26.0 * scale,
-                input_rect.x + input_rect.w / 2.0,
-                input_rect.y + 12.0 * scale,
-                Color::new(0.8, 0.8, 0.85, 1.0),
-                Color::BLACK,
+                StrokedText::new(
+                    "HostGroteskBoldLight",
+                    26.0 * scale,
+                    Color::new(0.8, 0.8, 0.85, 1.0),
+                    Color::BLACK,
+                ),
+                [
+                    input_rect.x + input_rect.w / 2.0,
+                    input_rect.y + 12.0 * scale,
+                ],
             )?;
             draw_centralized_text_with_stroke(
                 ctx,
                 canvas,
                 &format!("{}_", self.name_input),
-                "HostGroteskBold",
-                40.0 * scale,
-                input_rect.x + input_rect.w / 2.0,
-                input_rect.y + 52.0 * scale,
-                Color::WHITE,
-                Color::BLACK,
+                StrokedText::new("HostGroteskBold", 40.0 * scale, Color::WHITE, Color::BLACK),
+                [
+                    input_rect.x + input_rect.w / 2.0,
+                    input_rect.y + 52.0 * scale,
+                ],
             )?;
         }
 
@@ -623,30 +632,33 @@ impl GameState for SaveMenuState {
             draw_centralized_text_with_stroke(
                 ctx,
                 canvas,
-                "Delete this save?",
-                "HostGroteskBold",
-                42.0 * scale,
-                dialog_rect.x + dialog_rect.w / 2.0,
-                dialog_rect.y + 36.0 * scale,
-                Color::WHITE,
-                Color::BLACK,
+                &crate::ui_text::get("save_menu_delete_confirm"),
+                StrokedText::new("HostGroteskBold", 42.0 * scale, Color::WHITE, Color::BLACK),
+                [
+                    dialog_rect.x + dialog_rect.w / 2.0,
+                    dialog_rect.y + 36.0 * scale,
+                ],
             )?;
             draw_centralized_text_with_stroke(
                 ctx,
                 canvas,
                 &format!("\"{}\" cannot be recovered.", save_name),
-                "HostGroteskBoldLight",
-                28.0 * scale,
-                dialog_rect.x + dialog_rect.w / 2.0,
-                dialog_rect.y + 98.0 * scale,
-                Color::new(0.9, 0.85, 0.9, 1.0),
-                Color::BLACK,
+                StrokedText::new(
+                    "HostGroteskBoldLight",
+                    28.0 * scale,
+                    Color::new(0.9, 0.85, 0.9, 1.0),
+                    Color::BLACK,
+                ),
+                [
+                    dialog_rect.x + dialog_rect.w / 2.0,
+                    dialog_rect.y + 98.0 * scale,
+                ],
             )?;
 
             for (id, label, x, color, hover_color, border) in [
                 (
                     "saves:delete_cancel",
-                    "Cancel",
+                    &crate::ui_text::get("save_menu_cancel"),
                     dialog_rect.x + 80.0 * scale,
                     Color::new(0.25, 0.18, 0.3, 1.0),
                     Color::new(0.35, 0.28, 0.4, 1.0),
@@ -654,7 +666,7 @@ impl GameState for SaveMenuState {
                 ),
                 (
                     "saves:delete_confirm",
-                    "Delete",
+                    &crate::ui_text::get("save_menu_delete"),
                     dialog_rect.x + 390.0 * scale,
                     Color::new(0.62, 0.08, 0.12, 1.0),
                     Color::new(0.75, 0.16, 0.2, 1.0),
@@ -680,12 +692,11 @@ impl GameState for SaveMenuState {
                     ctx,
                     canvas,
                     label,
-                    "HostGroteskBold",
-                    32.0 * scale,
-                    button_rect.x + button_rect.w / 2.0,
-                    button_rect.y + 9.0 * scale,
-                    Color::WHITE,
-                    Color::BLACK,
+                    StrokedText::new("HostGroteskBold", 32.0 * scale, Color::WHITE, Color::BLACK),
+                    [
+                        button_rect.x + button_rect.w / 2.0,
+                        button_rect.y + 9.0 * scale,
+                    ],
                 )?;
             }
         }
@@ -695,12 +706,16 @@ impl GameState for SaveMenuState {
                 ctx,
                 canvas,
                 status,
-                "HostGroteskBold",
-                34.0 * scale,
-                offset_x + viewport_width / 2.0,
-                offset_y + viewport_height - 70.0 * scale,
-                Color::new(0.85, 1.0, 0.85, 1.0),
-                Color::BLACK,
+                StrokedText::new(
+                    "HostGroteskBold",
+                    34.0 * scale,
+                    Color::new(0.85, 1.0, 0.85, 1.0),
+                    Color::BLACK,
+                ),
+                [
+                    offset_x + viewport_width / 2.0,
+                    offset_y + viewport_height - 70.0 * scale,
+                ],
             )?;
         }
 
@@ -708,13 +723,17 @@ impl GameState for SaveMenuState {
             draw_centralized_text_with_stroke(
                 ctx,
                 canvas,
-                "No saves yet",
-                "HostGroteskBold",
-                40.0 * scale,
-                offset_x + viewport_width / 2.0,
-                offset_y + viewport_height / 2.0,
-                Color::new(0.8, 0.8, 0.85, 1.0),
-                Color::BLACK,
+                &crate::ui_text::get("save_menu_empty"),
+                StrokedText::new(
+                    "HostGroteskBold",
+                    40.0 * scale,
+                    Color::new(0.8, 0.8, 0.85, 1.0),
+                    Color::BLACK,
+                ),
+                [
+                    offset_x + viewport_width / 2.0,
+                    offset_y + viewport_height / 2.0,
+                ],
             )?;
         }
 
@@ -812,12 +831,15 @@ impl GameState for SaveMenuState {
         self.requested_state.clone()
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
+    fn traits(&self) -> crate::game_state::ScreenTraits {
+        crate::game_state::ScreenTraits {
+            shared_background: true,
+            ..Default::default()
+        }
     }
 
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+    fn label(&self) -> String {
+        "save_menu".to_string()
     }
 
     fn request_ui_change(&mut self) -> Option<UIChange> {

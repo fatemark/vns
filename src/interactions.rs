@@ -1,13 +1,15 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 use crate::player::{InteractionRepeat, Player};
 use crate::quests::{active_quests_for_character, QuestItemInitiator};
 
 #[derive(Clone, Debug)]
-pub(crate) enum DialogueLaunch {
+pub enum DialogueLaunch {
     Quest(QuestItemInitiator),
     DialogueId(String),
     Ambient(String),
+    // A script file by path (extensions and tools start arbitrary scripts this way).
+    Script(String),
     Leave,
 }
 
@@ -35,7 +37,7 @@ fn quest_label(player: &Player, selected: &QuestItemInitiator) -> String {
                 .find(|item| item.quest_item_id == selected.quest_item_id)
         })
         .map(|item| format!("Continue: {}", item.quest_item_name))
-        .unwrap_or_else(|| "Continue quest".to_string())
+        .unwrap_or_else(|| crate::ui_text::get("continue_quest"))
 }
 
 pub(crate) fn interaction_offers(player: &Player, character: &str) -> Vec<InteractionOffer> {
@@ -99,7 +101,7 @@ pub(crate) fn interaction_offers(player: &Player, character: &str) -> Vec<Intera
     if active_presence.is_some() || legacy_presence_active {
         offers.push(InteractionOffer {
             id: format!("ambient:{}", character.to_ascii_lowercase()),
-            label: "Talk".to_string(),
+            label: crate::ui_text::get("talk"),
             priority: 0,
             launch: active_presence
                 .and_then(|presence| presence.dialogue_id.clone())
@@ -110,7 +112,7 @@ pub(crate) fn interaction_offers(player: &Player, character: &str) -> Vec<Intera
     }
     offers.push(InteractionOffer {
         id: "leave".to_string(),
-        label: "Leave".to_string(),
+        label: crate::ui_text::get("leave"),
         priority: i32::MIN,
         launch: DialogueLaunch::Leave,
         consume_override: None,
@@ -140,8 +142,8 @@ pub(crate) fn dialogue_id_path(id: &str) -> Result<String, String> {
     }
     let id = id.trim_end_matches(".txt");
     let candidates = [
-        PathBuf::from(format!("resources/dialogues/interactions/{}.txt", id)),
-        PathBuf::from(format!("resources/dialogues/{}.txt", id)),
+        crate::paths::game_path(format!("dialogues/interactions/{}.txt", id)),
+        crate::paths::game_path(format!("dialogues/{}.txt", id)),
     ];
     candidates
         .into_iter()
@@ -151,48 +153,49 @@ pub(crate) fn dialogue_id_path(id: &str) -> Result<String, String> {
 }
 
 pub(crate) fn ambient_dialogue_path(player: &Player, character: &str) -> String {
+    ambient_dialogue_candidates(player, character)
+        .into_iter()
+        .find(|path| Path::new(path).exists())
+        .unwrap_or_else(|| crate::paths::game_path_string("dialogues/default.txt"))
+}
+
+// Where a character's ambient talk may live, most specific first.
+fn ambient_dialogue_candidates(player: &Player, character: &str) -> Vec<String> {
     let progress = player
         .character_stats
-        .characters
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(character))
-        .map(|(_, stats)| stats.character_progress)
+        .find(character)
+        .map(|stats| stats.character_progress)
         .unwrap_or(0);
     let building = player.building.to_ascii_lowercase();
     let location = player.location.to_ascii_lowercase();
     let character = character.to_ascii_lowercase();
-    let candidates = [
-        format!(
-            "resources/dialogues/location_dialogue/{}/{}/{}/{}.txt",
+    vec![
+        crate::paths::game_path_string(format!(
+            "dialogues/location_dialogue/{}/{}/{}/{}.txt",
             building, location, character, progress
-        ),
-        format!(
-            "resources/dialogues/location_dialogue/{}/{}/{}/0.txt",
+        )),
+        crate::paths::game_path_string(format!(
+            "dialogues/location_dialogue/{}/{}/{}/0.txt",
             building, location, character
-        ),
-        format!(
-            "resources/dialogues/location_dialogue/{}/{}/{}.txt",
+        )),
+        crate::paths::game_path_string(format!(
+            "dialogues/location_dialogue/{}/{}/{}.txt",
             location, character, progress
-        ),
-        format!(
-            "resources/dialogues/location_dialogue/{}/{}/0.txt",
+        )),
+        crate::paths::game_path_string(format!(
+            "dialogues/location_dialogue/{}/{}/0.txt",
             location, character
-        ),
-        // A few repository scripts predate location folders and live at
-        // location_dialogue/<character>/<progress>. Keep them as a last-resort
-        // compatibility layer so newer scoped dialogue always wins.
-        format!(
-            "resources/dialogues/location_dialogue/{}/{}.txt",
+        )),
+        // Older layouts kept scripts at location_dialogue/<character>/<progress>. They stay a
+        // last-resort fallback so newer scoped dialogue always wins.
+        crate::paths::game_path_string(format!(
+            "dialogues/location_dialogue/{}/{}.txt",
             character, progress
-        ),
-        format!("resources/dialogues/location_dialogue/{}/0.txt", character),
-        format!("resources/dialogues/character/{}/default.txt", character),
-        "resources/dialogues/default.txt".to_string(),
-    ];
-    candidates
-        .into_iter()
-        .find(|path| Path::new(path).exists())
-        .unwrap_or_else(|| "resources/dialogues/default.txt".to_string())
+        )),
+        crate::paths::game_path_string(format!("dialogues/location_dialogue/{}/0.txt", character)),
+        crate::paths::game_path_string(format!("dialogues/character/{}/default.txt", character)),
+        crate::paths::game_path_string("dialogues/default.txt"),
+    ]
 }
 
 #[cfg(test)]
@@ -210,18 +213,28 @@ mod tests {
     #[test]
     fn ambient_progress_lookup_is_case_insensitive() {
         let mut player = crate::player::default_player();
-        player.building = "school".to_string();
-        player.location = "school_main_hallway".to_string();
-        assert!(ambient_dialogue_path(&player, "lin").ends_with("/lin/0.txt"));
+        player.building = "Cottage".to_string();
+        player.location = "FACADE".to_string();
+        assert!(ambient_dialogue_path(&player, "Ava").ends_with("cottage/facade/ava/0.txt"));
     }
 
     #[test]
     fn character_only_legacy_dialogue_remains_reachable() {
         let mut player = crate::player::default_player();
-        player.building = "school".to_string();
-        player.location = "computer_lab".to_string();
-
-        assert!(ambient_dialogue_path(&player, "Melissa").ends_with("/melissa/0.txt"));
+        player.building = "cottage".to_string();
+        player.location = "den".to_string();
+        let candidates = ambient_dialogue_candidates(&player, "Finn");
+        let scoped = candidates
+            .iter()
+            .position(|path| path.ends_with("location_dialogue/cottage/den/finn/0.txt"))
+            .unwrap();
+        let legacy = candidates
+            .iter()
+            .position(|path| path.ends_with("location_dialogue/finn/0.txt"))
+            .unwrap();
+        assert!(scoped < legacy);
+        // Nothing authored for Finn here: the generic line is used.
+        assert!(ambient_dialogue_path(&player, "Finn").ends_with("dialogues/default.txt"));
     }
 
     #[test]

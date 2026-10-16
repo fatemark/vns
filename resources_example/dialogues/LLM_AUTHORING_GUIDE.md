@@ -58,6 +58,7 @@ Semantics:
 - `none` becomes an empty speaker name.
 - `mc_thoughts` displays the configured MC name and updates the `mc` sprite if it is on stage.
 - `nar` is treated as narration in the backlog and has no displayed name. **Prefer not to use it** (see below).
+- `mc` and `nar` are the default ids for the player and the narrator; a game can rename them with `characters.json` `player`/`narrator` (then `<player>_thoughts` is the thought form).
 - A spoken line changes the emotion of an already displayed matching character. It does **not** add the speaker to the stage.
 - Missing emotion art tries a configured emotion fallback group, then falls back to `neutral`. Use an emotion asset that actually exists whenever possible.
 - Optional numeric parameters are image `scale`, `offset_x`, and `offset_y`, in that order. Defaults are `1.0`, `0.0`, `0.0`.
@@ -184,11 +185,13 @@ $dialogue_box <theme>
 ### Music and sound
 
 ```text
-$music dark|energetic|excited|happy|none|sad
+$music <cue>|none
 $sound <path> [$loop] [$persistent]
 $clear_sound
 ```
 
+- A cue is any key of the game's `presentation.json` `music.tracks` (the example declares
+  `happy`, `energetic`, `excited`, `sad`, `dark`); `none` silences music.
 - `$music` is attached to the next dialogue-producing instruction, then the pending music change is cleared.
 - `$sound` resolves under `/sounds/`.
 - Without `$persistent`, the sound is consumed by the next parsed dialogue-producing instruction.
@@ -200,7 +203,7 @@ $clear_sound
   SFX volume bus. Both are also affected by the master volume.
 - Avoid setting a one-shot sound immediately before `$choices`: parsing consumes it while compiling the first option, not when the player chooses a branch.
 
-## 7. Scenes, movies, minigames, and name input
+## 7. Scenes, movies, minigames, custom screens, and name input
 
 ### Scene
 
@@ -242,7 +245,20 @@ $minigame traffic_runner
 
 This creates its own playable instruction. Accepted minigame IDs are the ones
 configured in `resources/game/manifest.json` (the example project ships
-`traffic_runner`).
+`traffic_runner`). Directives written after `$minigame` (`$set`, `$stats`, ...)
+attach to it and run as the minigame starts; the scene resumes on the next line
+when the minigame ends.
+
+### Custom screen
+
+```text
+$screen journal
+```
+
+Hands the reader to a screen the game's own Rust code registered (the example
+registers none, so it cannot use this). Like `$minigame`, directives written
+after it run before the screen opens, and the scene continues on the following
+line when the screen returns. Unregistered names are a script error.
 
 ### Name input over a scene
 
@@ -313,13 +329,13 @@ Choice rules:
 
 - The option and response must be dialogue-producing lines. Use normal dialogue, `$scene`, or `$movie`. Do not put state/reward directives in these two slots.
 - A consequence is either exactly `none` or one or more `<character> <stat> [absolute|random] <signed-integer> [<min-multiplier> <max-multiplier> <curve>]` groups. With no mode, the stat inherits its `presentation.json` default. `absolute` forces the exact value. `random` forces a roll; its three optional numbers override the configured range and curve.
-- Supported applied stats are `love`, `lust`, `energy`, and `submissiveness`; resulting values are clamped to `0..100`.
+- Any stat declared in `presentation.json` `stats` may be used (the example declares `love`, `submissiveness`, `lust`, `energy`; ids are case-insensitive). Results are clamped to that stat's `min`/`max` (default `0..100`).
 - An optional `$jump <label>` must be the final two tokens of the consequence line.
 - A choice gate is `$if <condition>` with **no** `jump`. It hides that option while false.
 - If every option is hidden, the runtime warns and shows all options, so always provide at least one ungated fallback.
-- The menu is replaced at runtime by the selected choice line and response line. The option jump runs after the response.
+- Picking an option shows its choice line and then its response line; the consequences apply the moment the option is picked, so the response and everything after it see them. The option jump runs after the response; without one, play continues after the whole `$choices` block.
 - Directives immediately after the entire `$choices` block that attach to the previous instruction (such as `$set`, `$if`, or `$jump`) attach to the menu and are transferred to the selected response.
-- Choice text is used to recover old saves after script edits. Keep published option wording stable when practical, and place a unique `$label` immediately before important menus.
+- Saves record the position as the nearest preceding `$label` plus a line offset (and, inside a choice, the option text), so they survive edits elsewhere in the script. Keep published option wording stable when practical, and place a unique `$label` immediately before important menus.
 
 ## 9. Labels, jumps, calls, variables, and conditions
 
@@ -328,9 +344,19 @@ Choice rules:
 This is the most important flow-control rule:
 
 - `$label name` attaches to the **next dialogue-producing instruction**.
-- `$jump`, `$call`, `$return`, `$if ... jump ...`, and `$set` attach to the **previous dialogue-producing instruction**.
-- Attached `$set` operations execute when leaving that line, before its jumps are evaluated.
+- `$jump`, `$call`, `$return`, `$if ... jump ...`, `$set`, and reward/world directives (`$stats`, `$items`, `$new_quest_item`, ...) attach to the **previous dialogue-producing instruction** and run when the reader leaves it. `$set` and rewards run before that line's jumps are evaluated, so a jump on the same line already sees them.
+- **Exception — arrival directives:** directives written between a `$label` and the line it labels (and directives before the first line of the script) attach to that **following** line and run whenever the reader arrives there, whether by falling through or by a jump. This is how a jump target sets up its own state:
+
+  ```text
+  $label shop
+  $set visited_shop true
+  $stats money -20
+  mina smiling "Welcome back."
+  ```
+
 - Multiple jumps are checked in source order; the first passing jump wins. Never place an unconditional jump before a conditional jump on the same line.
+- Effects apply as the reader passes them, not at the end of the scene: later lines, conditions, and choice gates see the new values. The outcome reveal at the end of the scene summarizes everything that changed.
+- **Back** (rolling back a line) undoes everything the reader passed since that line — variables, resources, items, stats, quests — so effects are never applied twice.
 
 ### Basic flow
 
@@ -381,7 +407,7 @@ $set courage -2
 - `true` and `false` assign `1` and `0`.
 - A plain integer assigns; an explicitly signed integer adds.
 - An unread variable defaults to `0`.
-- A `$set` before the first dialogue line is initial setup applied once on a fresh start. It is not replayed when resuming a save.
+- A `$set` before the first dialogue line is initial setup applied once on a fresh start (it is an arrival directive of the first line). It is not replayed when resuming a save.
 
 ### Conditions
 
@@ -400,11 +426,11 @@ $if <expression>
 Subjects:
 
 ```text
-money <op> <integer>
-elixer <op> <integer>
+<resource-id> <op> <integer>          # any resource declared in presentation.json, e.g. money
+resource <resource-id> <op> <integer> # the same, spelled out
 item <item-name> <op> <integer>
 progress <character> <op> <integer>
-stat <character> <love|lust|energy|submissiveness> <op> <integer>
+stat <character> <stat-id> <op> <integer>   # any stat declared in presentation.json
 var <variable-name> <op> <integer|true|false>
 ```
 
@@ -432,12 +458,13 @@ $include <path>
 These are mostly accumulated while parsing and applied by the game as sequence state or rewards. Copy identifiers from existing world/quest data.
 
 ```text
-$time <0|1|2|3> [sticky]
+$time <period> [sticky]
 $location <building> [location] [sticky]
 $exit_lock
 $exit_unlock
 ```
 
+- `<period>` is `0` up to the game's `time_period_count - 1` (`0`–`3` in the example).
 - `$time` changes the time snapshot for following lines and the final time outcome. By default,
   leaving the dialogue advances once more to the next period.
 - `$time <period> sticky` suppresses that final `+1`, leaving the player at exactly the specified
@@ -449,16 +476,17 @@ $exit_unlock
 ### Player and inventory rewards
 
 ```text
-$stats money [absolute|random] <integer> [<min-multiplier> <max-multiplier> <curve>] [elixer ...]
+$stats <resource-id> [absolute|random] <integer> [<min-multiplier> <max-multiplier> <curve>] [<resource-id> ...]
 $items "<item name>" <signed-integer> ["<item name>" <signed-integer> ...]
 $get_numbers <character> [character ...]
 $name_reveal <character> [character ...]
 ```
 
-- `$stats` accepts only `money` and `elixer`. With no mode, the reward inherits that resource's `random_by_default` setting. `absolute` forces the written value. `random` forces a roll; optionally follow the base value with minimum multiplier, maximum multiplier, and curve.
+- `$stats` accepts any resource declared in `presentation.json` `resources` (the example declares `money` and `elixer`). With no mode, the reward inherits that resource's `random_by_default` setting. `absolute` forces the written value. `random` forces a roll; optionally follow the base value with minimum multiplier, maximum multiplier, and curve.
 - Examples: `$stats money 100`, `$stats money random 100`, `$stats money random 100 0.75 1.35 2.0`, `$stats money absolute -100`.
 - Signed resource values are supported. The applied result is clamped to the player's configured minimum/maximum, and the outcome reveal shows the effective change.
-- Each `$stats` directive replaces the pending player-stat reward object; put all intended changes on one line.
+- Every `$stats` directive applies when the reader passes it; several directives add up.
+- A scene that takes resources for certain before its first branch (a choice, a conditional jump, a `$call`) and the player cannot pay is not started: the player sees one line naming the shortfall instead. Put optional costs behind a choice or condition.
 - `$items` accumulates inventory changes; quote multiword names. Negative quantities remove items without allowing inventory to fall below zero. Existing identical item names on reward lines are combined.
 - `$get_numbers` accumulates phone-number unlocks for sequence completion.
 - `$name_reveal` is copied onto the next dialogue-producing instruction, then cleared.
@@ -648,12 +676,14 @@ $new_quest_item "Decide about Karina's offer" $building office $location karina_
 - Writing a choice consequence that is not `none` and not a complete reward group (character, stat, optional mode, value, and optional three random settings).
 - Adding `jump` to a choice gate; choice gates contain only the condition.
 - Putting `$jump` before the dialogue line it should leave. Jumps attach backward; labels attach forward.
+- Putting a directive between a `$label` and its line when it should run on leaving the previous line: there it runs on arrival at the labelled line instead.
 - Expecting conventional `and`-before-`or` precedence.
 - Inventing a label target, duplicate label, directive, character, emotion, or asset.
 - Using `$set flag +0` when assignment was intended; an explicit sign means addition.
 - Placing `$label` at end-of-file.
 - Publishing unstable choice text without a nearby label, which weakens save recovery after edits.
-- Assuming legacy-looking sub-directives are supported without checking `dialogue.rs`.
+- Assuming legacy-looking sub-directives are supported without checking `src/script_ir.rs` and `src/dialogue/parser.rs`.
+- Using a resource, stat, or music cue the game does not declare in `presentation.json`.
 - Using `nar` to describe actions, handoffs, or room detail that should be dialogue, `mc_thoughts`, or a `$scene`.
 
 ## 15. Validation workflow
@@ -681,7 +711,7 @@ Before returning a script, verify:
 - All identifiers and asset paths exist.
 - Stage roster and outfits are explicitly correct at each cast change.
 - Each `$choices N` has exactly `N` complete groups and an ungated fallback.
-- Consequences use known characters and supported stats.
+- Consequences use known characters and stats the game declares.
 - Every label is unique; every jump/call/choice jump resolves.
 - Flow attachment direction is correct.
 - Compound conditions have the intended left-to-right meaning.

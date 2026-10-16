@@ -60,8 +60,8 @@ pub(crate) fn dialogue_box_display_name(
     let displayed = if is_name_change {
         name.to_string()
     } else if player.known_characters.contains(&name.to_lowercase())
-        || name == "mc"
-        || name == "mc_thoughts"
+        || name.eq_ignore_ascii_case(crate::game_config::player_speaker())
+        || crate::game_config::is_player_thought(name)
     {
         replace_displayed_name(name, player)
     } else {
@@ -85,10 +85,16 @@ pub(crate) fn append_backlog(
     let name = if is_text_change(dialogue) {
         normalize_name_change_input(&dialogue.name).unwrap_or_default()
     } else {
+        let player_id = crate::game_config::player_speaker();
         match dialogue.name.as_str() {
-            "" | "nar" => String::new(),
-            "mc_thoughts" => replace_displayed_name("mc", player),
-            name if player.known_characters.contains(&name.to_lowercase()) || name == "mc" => {
+            "" => String::new(),
+            name if crate::game_config::is_narrator(name) => String::new(),
+            name if crate::game_config::is_player_thought(name) => {
+                replace_displayed_name(player_id, player)
+            }
+            name if player.known_characters.contains(&name.to_lowercase())
+                || name.eq_ignore_ascii_case(player_id) =>
+            {
                 replace_displayed_name(name, player)
             }
             _ => "?".to_string(),
@@ -105,14 +111,13 @@ pub(crate) fn append_backlog(
 }
 
 pub(crate) fn numeric_placeholder(key: &str, player: &Player) -> Option<String> {
-    match key {
-        "money" => Some(player.player_stats.money.to_string()),
-        "elixer" => Some(player.player_stats.elixer.to_string()),
-        _ => player
-            .script_variables
-            .get(key)
-            .map(|value| value.to_string()),
+    if crate::game_config::is_resource(key) {
+        return Some(player.resource(key).to_string());
     }
+    player
+        .script_variables
+        .get(key)
+        .map(|value| value.to_string())
 }
 
 pub fn replace_text_placeholders(text: &str, player: &Player) -> String {

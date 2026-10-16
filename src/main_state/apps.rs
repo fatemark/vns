@@ -9,11 +9,11 @@ impl MainState {
         let name = if character == "main" {
             self.player
                 .names
-                .get("mc")
-                .map(String::as_str)
-                .unwrap_or("You")
+                .get(game_config::player_speaker())
+                .cloned()
+                .unwrap_or_else(|| crate::ui_text::get("you"))
         } else {
-            character
+            character.to_string()
         };
         let mut chars = name.chars();
         match chars.next() {
@@ -30,12 +30,15 @@ impl MainState {
         &mut self,
         ctx: &mut Context,
         canvas: &mut graphics::Canvas,
-        offset_x: f32,
-        offset_y: f32,
-        scale_x: f32,
-        scale_y: f32,
-        window_width: f32,
+        area: AppArea,
     ) -> GameResult {
+        let AppArea {
+            offset_x,
+            offset_y,
+            scale_x,
+            scale_y,
+            window_width,
+        } = area;
         // Layout anchors in logical (4000x2250) coordinates, matching the phone screen area.
         const CONTENT_X: f32 = 1545.0;
         const CONTENT_W: f32 = 910.0;
@@ -121,7 +124,7 @@ impl MainState {
                     owner: (*owner).clone(),
                     quest_id: quest.quest_id,
                     icon_id: if owner.as_str() == "main" {
-                        "mc".to_string()
+                        game_config::player_speaker().to_string()
                     } else {
                         owner.to_lowercase()
                     },
@@ -163,30 +166,36 @@ impl MainState {
             let current = current_id.and_then(|id| {
                 let item = items.iter().find(|item| item.quest_item_id == id)?;
                 let mut lines = Vec::new();
-                lines.push(format!(
-                    "Time: {}",
-                    match item.time {
-                        0 => "Morning",
-                        1 => "Midday",
-                        2 => "Afternoon",
-                        3 => "Night",
-                        _ => "Any time",
-                    }
+                lines.push(crate::ui_text::format(
+                    "quest_time",
+                    &[("time", &game_config::time_period_name(item.time))],
                 ));
-                if let Some(stats) = &item.stats_required {
-                    if stats.money > 0 {
-                        lines.push(format!("Money needed: ${}", format_number(stats.money)));
-                    }
-                    if stats.elixer > 0 {
-                        lines.push(format!("Elixir needed: {}", stats.elixer));
+                if let Some(required) = &item.stats_required {
+                    for (id, amount) in required.iter().filter(|(_, amount)| **amount > 0) {
+                        let symbol = game_config::find_resource(id)
+                            .map(|resource| resource.symbol.as_str())
+                            .unwrap_or("");
+                        lines.push(crate::ui_text::format(
+                            "quest_resource_needed",
+                            &[
+                                ("resource", &game_config::display_name(id)),
+                                ("amount", &format!("{}{}", symbol, format_number(*amount))),
+                            ],
+                        ));
                     }
                 }
                 if let Some(required) = &item.item_requirements {
                     for req in required {
                         if req.amount > 1 {
-                            lines.push(format!("Bring: {} x{}", req.item, req.amount));
+                            lines.push(crate::ui_text::format(
+                                "quest_bring_many",
+                                &[("item", &req.item), ("amount", &req.amount.to_string())],
+                            ));
                         } else {
-                            lines.push(format!("Bring: {}", req.item));
+                            lines.push(crate::ui_text::format(
+                                "quest_bring",
+                                &[("item", &req.item)],
+                            ));
                         }
                     }
                 }
@@ -194,7 +203,7 @@ impl MainState {
             });
             Some(QuestDetail {
                 icon_id: if owner == "main" {
-                    "mc".to_string()
+                    game_config::player_speaker().to_string()
                 } else {
                     owner.to_lowercase()
                 },
@@ -307,7 +316,7 @@ impl MainState {
         } else {
             draw_label(
                 canvas,
-                "Quests",
+                &crate::ui_text::get("quests_title"),
                 "HostGroteskBoldExtra",
                 84.0,
                 sx(CONTENT_X),
@@ -318,10 +327,17 @@ impl MainState {
             // Segmented Active/Completed control.
             let seg_w = (CONTENT_W - 20.0) / 2.0;
             let tabs = [
-                (QuestTab::Active, format!("Active ({})", active_count), 0.0),
+                (
+                    QuestTab::Active,
+                    crate::ui_text::format("quest_tab_active", &[("n", &active_count.to_string())]),
+                    0.0,
+                ),
                 (
                     QuestTab::Completed,
-                    format!("Done ({})", completed_count),
+                    crate::ui_text::format(
+                        "quest_tab_done",
+                        &[("n", &completed_count.to_string())],
+                    ),
                     seg_w + 20.0,
                 ),
             ];
@@ -353,12 +369,13 @@ impl MainState {
                     ctx,
                     canvas,
                     &label,
-                    "HostGroteskBoldRegular",
-                    46.0 * scale_x,
-                    rect.x + rect.w / 2.0,
-                    rect.y + rect.h * 0.24,
-                    if selected_tab { Color::WHITE } else { ink },
-                    if selected_tab { Color::WHITE } else { ink },
+                    StrokedText::new(
+                        "HostGroteskBoldRegular",
+                        46.0 * scale_x,
+                        if selected_tab { Color::WHITE } else { ink },
+                        if selected_tab { Color::WHITE } else { ink },
+                    ),
+                    [rect.x + rect.w / 2.0, rect.y + rect.h * 0.24],
                 )?;
                 self.progress_hit_map.push((rect, QuestHit::Tab(seg_tab)));
             }
@@ -400,7 +417,7 @@ impl MainState {
             if let Some((step_name, lines)) = &detail.current {
                 draw_label(
                     canvas,
-                    "CURRENT STEP",
+                    &crate::ui_text::get("quest_current_step"),
                     "HostGroteskBoldRegular",
                     38.0,
                     sx(CONTENT_X),
@@ -460,7 +477,7 @@ impl MainState {
             if !detail.upcoming.is_empty() {
                 draw_label(
                     canvas,
-                    "UPCOMING",
+                    &crate::ui_text::get("quest_upcoming"),
                     "HostGroteskBoldRegular",
                     38.0,
                     sx(CONTENT_X),
@@ -497,7 +514,7 @@ impl MainState {
             if !detail.finished.is_empty() {
                 draw_label(
                     canvas,
-                    "COMPLETED",
+                    &crate::ui_text::get("quest_completed_heading"),
                     "HostGroteskBoldRegular",
                     38.0,
                     sx(CONTENT_X),
@@ -538,9 +555,9 @@ impl MainState {
             }
         } else if cards.is_empty() {
             let message = if tab == QuestTab::Active {
-                "No active quests right now."
+                &crate::ui_text::get("no_active_quests_now")
             } else {
-                "Nothing completed yet."
+                &crate::ui_text::get("no_completed_quests")
             };
             draw_label(
                 canvas,
@@ -659,7 +676,7 @@ impl MainState {
                     )?;
                     draw_label(
                         canvas,
-                        "Completed",
+                        &crate::ui_text::get("quest_completed"),
                         "HostGroteskBoldRegular",
                         42.0,
                         sx(TEXT_X + 105.0),
@@ -690,12 +707,15 @@ impl MainState {
         &mut self,
         ctx: &mut Context,
         canvas: &mut graphics::Canvas,
-        offset_x: f32,
-        offset_y: f32,
-        scale_x: f32,
-        scale_y: f32,
-        window_width: f32,
+        area: AppArea,
     ) -> GameResult {
+        let AppArea {
+            offset_x,
+            offset_y,
+            scale_x,
+            scale_y,
+            window_width,
+        } = area;
         const CONTENT_X: f32 = 1545.0;
         const CONTENT_W: f32 = 910.0;
         const TITLE_Y: f32 = 195.0;
@@ -734,7 +754,7 @@ impl MainState {
         // ---- Fixed header.
         draw_label(
             canvas,
-            "Bank",
+            &crate::ui_text::get("bank_app_title"),
             "HostGroteskBoldExtra",
             84.0,
             sx(CONTENT_X),
@@ -758,7 +778,7 @@ impl MainState {
 
         draw_label(
             canvas,
-            "XES BANK",
+            &crate::ui_text::get("bank_title"),
             "HostGroteskBoldRegular",
             42.0,
             sx(CONTENT_X + 45.0),
@@ -766,7 +786,17 @@ impl MainState {
             gold,
         );
 
-        let money_icon_path = game_config::resource("money").icon.clone();
+        let bank = game_config::bank_resource().and_then(game_config::find_resource);
+        let money_icon_path = bank
+            .map(|resource| resource.icon.clone())
+            .unwrap_or_default();
+        let symbol = bank
+            .map(|resource| resource.symbol.clone())
+            .unwrap_or_default();
+        let balance = bank.map_or(0, |resource| self.player.resource(&resource.id));
+        let (_, limit) = bank.map_or((0, i64::MAX), |resource| {
+            game_config::resource_limits(&resource.id)
+        });
         if let Ok(icon) = check_image_cache(&mut self.image_cache, ctx, &money_icon_path) {
             let icon_h = icon.height() as f32;
             let icon_scale = (95.0 * scale_y) / icon_h.max(1.0);
@@ -779,10 +809,9 @@ impl MainState {
             );
         }
 
-        let stats = &self.player.player_stats;
         draw_label(
             canvas,
-            "BALANCE",
+            &crate::ui_text::get("bank_balance"),
             "HostGroteskBoldLight",
             34.0,
             sx(CONTENT_X + 45.0),
@@ -791,7 +820,7 @@ impl MainState {
         );
         draw_label(
             canvas,
-            &format!("${}", format_number(stats.money)),
+            &format!("{}{}", symbol, format_number(balance)),
             "HostGroteskBoldExtra",
             96.0,
             sx(CONTENT_X + 45.0),
@@ -806,15 +835,23 @@ impl MainState {
             540.0 * scale_x,
             26.0 * scale_y,
         );
-        let capacity = if stats.max_money > 0 {
-            stats.money as f32 / stats.max_money as f32
+        let capacity = if limit > 0 && limit != i64::MAX {
+            (balance as f64 / limit as f64).clamp(0.0, 1.0) as f32
         } else {
             0.0
         };
         draw_resource_bar(ctx, canvas, bar_rect, 13.0 * scale_y, gold, capacity)?;
+        let limit_text = if limit == i64::MAX {
+            String::new()
+        } else {
+            crate::ui_text::format(
+                "bank_limit",
+                &[("amount", &format!("{}{}", symbol, format_number(limit)))],
+            )
+        };
         draw_label(
             canvas,
-            &format!("Limit ${}", format_number(stats.max_money)),
+            &limit_text,
             "HostGroteskBoldLight",
             36.0,
             sx(CONTENT_X + 615.0),
@@ -827,9 +864,9 @@ impl MainState {
             &self
                 .player
                 .names
-                .get("mc")
+                .get(game_config::player_speaker())
                 .map(String::as_str)
-                .unwrap_or("Account holder")
+                .unwrap_or(&crate::ui_text::get("bank_account_holder"))
                 .to_uppercase(),
             "HostGroteskBoldLight",
             40.0,
@@ -840,7 +877,7 @@ impl MainState {
 
         draw_label(
             canvas,
-            "RECENT ACTIVITY",
+            &crate::ui_text::get("bank_history"),
             "HostGroteskBoldRegular",
             38.0,
             sx(CONTENT_X),
@@ -872,7 +909,7 @@ impl MainState {
         if history.is_empty() {
             draw_label(
                 canvas,
-                "No activity yet.",
+                &crate::ui_text::get("bank_no_history"),
                 "HostGroteskBoldRegular",
                 48.0,
                 sx(CONTENT_X + 40.0),
@@ -881,7 +918,7 @@ impl MainState {
             );
             draw_label(
                 canvas,
-                "Money you earn or spend shows up here.",
+                &crate::ui_text::get("bank_no_history_hint"),
                 "HostGroteskBoldLight",
                 40.0,
                 sx(CONTENT_X + 40.0),
@@ -916,16 +953,16 @@ impl MainState {
                     sy(cursor + 22.0),
                     ink,
                 );
-                let time_label = match transaction.time {
-                    0 => "Morning",
-                    1 => "Midday",
-                    2 => "Afternoon",
-                    3 => "Night",
-                    _ => "Sometime",
-                };
+                let time_label = game_config::time_period_name(transaction.time);
                 draw_label(
                     canvas,
-                    &format!("Day {} - {}", transaction.day, time_label),
+                    &crate::ui_text::format(
+                        "bank_transaction_time",
+                        &[
+                            ("day", &(transaction.day as u32 + 1).to_string()),
+                            ("time", &time_label),
+                        ],
+                    ),
                     "HostGroteskBoldLight",
                     34.0,
                     sx(CONTENT_X + 40.0),

@@ -48,15 +48,13 @@ fn contact_thread_key(messages: &Messages, name: &str) -> String {
         .unwrap_or(canonical_name)
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug)]
-#[derive(Default)]
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
 pub struct MessagesBySender {
     pub messages: Vec<Message>,
     pub notified_last_message: bool,
     pub read: bool,
     pub message_index: u32,
 }
-
 
 impl Messages {
     // Canonicalize and merge threads from older saves that may contain both `rose` and `Rose`.
@@ -173,16 +171,30 @@ pub fn get_unix_time() -> u32 {
         .as_secs() as u32
 }
 
+/// The optional parts of a phone message: an attached image, the quest step or quest it
+/// starts, the replies offered to the player, and the sender's answers.
+#[derive(Clone, Debug, Default)]
+pub struct MessageExtras {
+    pub image: Option<String>,
+    pub quest_item: Option<(String, QuestItem)>,
+    pub quest: Option<Vec<Quest>>,
+    pub optional_mc_responses: Option<Vec<Message>>,
+    pub character_responses: Option<Vec<Message>>,
+}
+
 pub fn receive_message(
     messages: &mut Messages,
     sender: String,
     message: String,
-    image: Option<String>,
-    quest_item: Option<(String, QuestItem)>,
-    quest: Option<Vec<Quest>>,
-    optional_mc_responses: Option<Vec<Message>>,
-    character_responses: Option<Vec<Message>>,
+    extras: MessageExtras,
 ) {
+    let MessageExtras {
+        image,
+        quest_item,
+        quest,
+        optional_mc_responses,
+        character_responses,
+    } = extras;
     messages.normalize_contact_threads();
     let sender = canonical_contact_name(&sender);
     let thread_key = contact_thread_key(messages, &sender);
@@ -214,11 +226,7 @@ pub fn receive_message(
         });
 }
 
-pub fn receive_message_message(
-    messages: &mut Messages,
-    mut new_message: Message,
-    read: bool,
-) {
+pub fn receive_message_message(messages: &mut Messages, mut new_message: Message, read: bool) {
     messages.normalize_contact_threads();
     canonicalize_message_senders(&mut new_message);
     let sender = contact_thread_key(messages, &new_message.sender);
@@ -239,16 +247,14 @@ pub fn receive_message_message(
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn send_message(
-    messages: &mut Messages,
-    to: String,
-    message: String,
-    image: Option<String>,
-    quest_item: Option<(String, QuestItem)>,
-    quest: Option<Vec<Quest>>,
-    optional_mc_responses: Option<Vec<Message>>,
-    character_responses: Option<Vec<Message>>,
-) {
+pub fn send_message(messages: &mut Messages, to: String, message: String, extras: MessageExtras) {
+    let MessageExtras {
+        image,
+        quest_item,
+        quest,
+        optional_mc_responses,
+        character_responses,
+    } = extras;
     messages.normalize_contact_threads();
     let to = canonical_contact_name(&to);
     let thread_key = contact_thread_key(messages, &to);
@@ -303,13 +309,16 @@ pub fn send_message_message(messages: &mut Messages, to: String, mut new_message
 pub fn make_message(
     sender: &str,
     message: &str,
-    image: Option<String>,
-    quest_item: Option<(String, QuestItem)>,
-    quest: Option<Vec<Quest>>,
-    optional_mc_responses: Option<Vec<Message>>,
-    character_responses: Option<Vec<Message>>,
+    extras: MessageExtras,
     in_mc_sent_message: bool,
 ) -> Message {
+    let MessageExtras {
+        image,
+        quest_item,
+        quest,
+        optional_mc_responses,
+        character_responses,
+    } = extras;
     Message {
         sender: sender.to_string().clone(),
         message: message.to_string(),
@@ -336,21 +345,20 @@ pub fn make_simple_message_one_off_response(
     let response_message = make_message(
         responder,
         response,
-        response_image,
-        None,
-        None,
-        None,
-        None,
+        MessageExtras {
+            image: response_image,
+            ..Default::default()
+        },
         response_in_mc_sent_message,
     );
     make_message(
         "[mc]",
         message,
-        image,
-        None,
-        None,
-        None,
-        Some(vec![response_message]),
+        MessageExtras {
+            image,
+            character_responses: Some(vec![response_message]),
+            ..Default::default()
+        },
         message_in_mc_sent_message,
     )
 }
@@ -368,7 +376,7 @@ pub fn choose_response(
         if let Err(error) =
             crate::message_script::select_scripted_response(player, &sender, response_index)
         {
-            eprintln!("MESSAGE RESPONSE REJECTED: {}", error);
+            log::warn!("MESSAGE RESPONSE REJECTED: {}", error);
         }
     } else {
         let Some(selected) = phone_response_state
@@ -444,43 +452,31 @@ mod tests {
 
         receive_message(
             &mut messages,
-            "rose".to_string(),
+            "ava".to_string(),
             "lowercase".to_string(),
-            None,
-            None,
-            None,
-            None,
-            None,
+            MessageExtras::default(),
         );
         receive_message(
             &mut messages,
-            "ROSE".to_string(),
+            "AVA".to_string(),
             "uppercase".to_string(),
-            None,
-            None,
-            None,
-            None,
-            None,
+            MessageExtras::default(),
         );
         send_message(
             &mut messages,
-            "Rose".to_string(),
+            "Ava".to_string(),
             "reply".to_string(),
-            None,
-            None,
-            None,
-            None,
-            None,
+            MessageExtras::default(),
         );
 
         assert_eq!(messages.messages.len(), 1);
         let thread = messages
             .messages
-            .get("Rose")
+            .get("Ava")
             .expect("configured display name should be the canonical key");
         assert_eq!(thread.messages.len(), 3);
-        assert_eq!(thread.messages[0].sender, "Rose");
-        assert_eq!(thread.messages[1].sender, "Rose");
+        assert_eq!(thread.messages[0].sender, "Ava");
+        assert_eq!(thread.messages[1].sender, "Ava");
         assert_eq!(thread.messages[2].sender, "[mc]");
     }
 
@@ -489,10 +485,10 @@ mod tests {
         let mut messages = Messages {
             messages: HashMap::from([
                 (
-                    "rose".to_string(),
+                    "ava".to_string(),
                     MessagesBySender {
                         messages: vec![Message {
-                            sender: "rose".to_string(),
+                            sender: "ava".to_string(),
                             message: "first".to_string(),
                             timestamp: 1,
                             ..Message::default()
@@ -503,10 +499,10 @@ mod tests {
                     },
                 ),
                 (
-                    "ROSE".to_string(),
+                    "AVA".to_string(),
                     MessagesBySender {
                         messages: vec![Message {
-                            sender: "ROSE".to_string(),
+                            sender: "AVA".to_string(),
                             message: "second".to_string(),
                             timestamp: 2,
                             ..Message::default()
@@ -522,10 +518,10 @@ mod tests {
         messages.normalize_contact_threads();
 
         assert_eq!(messages.messages.len(), 1);
-        let thread = &messages.messages["Rose"];
+        let thread = &messages.messages["Ava"];
         assert_eq!(thread.messages.len(), 2);
-        assert_eq!(thread.messages[0].sender, "Rose");
-        assert_eq!(thread.messages[1].sender, "Rose");
+        assert_eq!(thread.messages[0].sender, "Ava");
+        assert_eq!(thread.messages[1].sender, "Ava");
         assert!(!thread.read);
         assert!(!thread.notified_last_message);
         assert_eq!(thread.message_index, 1);
@@ -540,21 +536,13 @@ mod tests {
             &mut messages,
             "TestSender".to_string(),
             "first".to_string(),
-            None,
-            None,
-            None,
-            None,
-            None,
+            MessageExtras::default(),
         );
         receive_message(
             &mut messages,
             "testsender".to_string(),
             "second".to_string(),
-            None,
-            None,
-            None,
-            None,
-            None,
+            MessageExtras::default(),
         );
 
         assert_eq!(messages.messages.len(), 1);

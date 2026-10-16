@@ -192,11 +192,11 @@ pub fn start_dev_api() {
     std::thread::spawn(|| {
         let listener = match TcpListener::bind("127.0.0.1:7878") {
             Ok(listener) => {
-                println!("dev api listening on 127.0.0.1:7878");
+                log::info!("dev api listening on 127.0.0.1:7878");
                 listener
             }
             Err(err) => {
-                eprintln!("dev api failed to bind: {}", err);
+                log::warn!("dev api failed to bind: {}", err);
                 return;
             }
         };

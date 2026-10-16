@@ -79,7 +79,9 @@ fn splash_hold_duration(screen: &SplashScreenConfig) -> Option<f32> {
     match screen {
         SplashScreenConfig::Image {
             duration_seconds, ..
-        } => Some((duration_seconds - screen.fade_in_seconds() - screen.fade_out_seconds()).max(0.0)),
+        } => {
+            Some((duration_seconds - screen.fade_in_seconds() - screen.fade_out_seconds()).max(0.0))
+        }
         SplashScreenConfig::Movie {
             loop_seconds: Some(seconds),
             ..
@@ -130,7 +132,7 @@ impl MainState {
                 self.pending_movie_audio = None;
                 self.audio_manager.end_movie_music_mix();
                 if let Err(error) = self.audio_manager.stop_video_audio(ctx) {
-                    eprintln!("could not stop splash movie audio: {}", error);
+                    log::warn!("could not stop splash movie audio: {}", error);
                 }
                 self.hold_splash_movie_last_frame();
                 let fading_out = matches!(
@@ -236,7 +238,10 @@ impl MainState {
                 if !movie.start(&mut self.movie_playing_state.movies) {
                     // No decoder for this path (should be impossible after config validation):
                     // drop the screen rather than the whole game.
-                    eprintln!("splash movie '{}' has no decoder; skipping the screen", path);
+                    log::warn!(
+                        "splash movie '{}' has no decoder; skipping the screen",
+                        path
+                    );
                     return self.advance_splash(ctx);
                 }
                 self.movie_playing_state.current_movie = Some(movie);
@@ -313,7 +318,7 @@ impl MainState {
         self.pending_movie_audio = None;
         self.audio_manager.end_movie_music_mix();
         if let Err(error) = self.audio_manager.stop_video_audio(ctx) {
-            eprintln!("could not stop splash movie audio: {}", error);
+            log::warn!("could not stop splash movie audio: {}", error);
         }
         if let Some(current) = &mut self.movie_playing_state.current_movie {
             current.stop(&mut self.movie_playing_state.movies);
@@ -392,15 +397,12 @@ impl MainState {
                             offset_x + (viewport_width - image.width() as f32 * scale) / 2.0,
                             offset_y + (viewport_height - image.height() as f32 * scale) / 2.0,
                         ];
-                        canvas.draw(
-                            image,
-                            DrawParam::default().scale([scale, scale]).dest(dest),
-                        );
+                        canvas.draw(image, DrawParam::default().scale([scale, scale]).dest(dest));
                     }
                     Err(error) => {
                         // Validated at startup; if the file vanished mid-run the timers still
                         // move the sequence past the black screen.
-                        eprintln!("splash image '{}' failed to load: {}", path, error);
+                        log::warn!("splash image '{}' failed to load: {}", path, error);
                     }
                 }
             }

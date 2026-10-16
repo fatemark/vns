@@ -6,10 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::image_cache::ImageCache;
-use crate::mapdef::{
-    load_map_definition, DevelopmentSpec, MapDefinition, PurchaseMessageSpec,
-};
-use crate::phone_apps::messages::receive_message;
+use crate::mapdef::{load_map_definition, DevelopmentSpec, MapDefinition, PurchaseMessageSpec};
+use crate::phone_apps::messages::{receive_message, MessageExtras};
 use crate::player::Player;
 use crate::quests::get_quests_for_map;
 use crate::{
@@ -17,12 +15,13 @@ use crate::{
     draw_image_with_optional_hover, draw_vertically_centralized_text_with_stroke, GameState,
     GameStateType, Shaders, UIChange,
 };
-use crate::{draw_glass_panel, draw_panel, GlassStyle, PanelStyle};
-use std::any::Any;
+use crate::{
+    draw_glass_panel, draw_panel, GlassBackdrop, GlassStyle, HoverGlow, PanelStyle, StrokedText,
+};
 
 // async-prefetch every tile texture so entering the map doesn't sync-load them all in the first draw
 pub fn prefetch_tile_images(image_cache: &mut ImageCache) {
-    if let Ok(definition) = load_map_definition(&crate::game_config::get().new_game.map) {
+    if let Ok(definition) = load_map_definition(configured_map_name()) {
         for ty in definition.draw_order {
             image_cache.request(&format!("/tiles/{}.png", ty));
         }
@@ -79,8 +78,8 @@ pub struct PlayerOwnedTile {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TileDevelopmentInfo {
-    pub money_cost: i64,
-    pub elixer_cost: i64,
+    // Resource id -> amount the purchase costs.
+    pub costs: Vec<(String, i64)>,
     pub upkeep: (i64, i64),
     pub development_time_seconds: f32,
     pub mandated_building: Option<String>,
@@ -95,14 +94,8 @@ pub struct TileDevelopmentInfo {
 }
 
 fn purchase_requirement_met(required_variable: Option<&str>, player: &Player) -> bool {
-    required_variable.is_none_or(|variable| {
-        player
-            .script_variables
-            .get(variable)
-            .copied()
-            .unwrap_or(0)
-            == 1
-    })
+    required_variable
+        .is_none_or(|variable| player.script_variables.get(variable).copied().unwrap_or(0) == 1)
 }
 
 pub struct Tile {
@@ -137,11 +130,7 @@ fn adjust_tile_edit_step_multiplier(current: f32, keycode: KeyCode) -> Option<f3
     }
 }
 
-fn edit_tile_settings(
-    settings: &mut TileSettings,
-    keycode: KeyCode,
-    step_multiplier: f32,
-) -> bool {
+fn edit_tile_settings(settings: &mut TileSettings, keycode: KeyCode, step_multiplier: f32) -> bool {
     let scale_step = 0.01 * step_multiplier;
     let move_step = step_multiplier;
     match keycode {
@@ -166,12 +155,7 @@ fn edit_tile_type_settings(
 ) -> bool {
     if !matches!(
         keycode,
-        KeyCode::W
-            | KeyCode::S
-            | KeyCode::Up
-            | KeyCode::Down
-            | KeyCode::Left
-            | KeyCode::Right
+        KeyCode::W | KeyCode::S | KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right
     ) {
         return false;
     }
@@ -180,10 +164,15 @@ fn edit_tile_type_settings(
     edit_tile_settings(settings, keycode, step_multiplier)
 }
 
+// Tile screen positions by tile type within one row: (x, y, bounces).
+type TileRow = HashMap<String, Vec<(f32, f32, bool)>>;
+// (column, row, x, y, label) for the dev overlay.
+type DebugTilePosition = (i32, i32, f32, f32, String);
+
 pub struct TileMapConfiguration {
-    tile_map_rows: BTreeMap<i32, HashMap<String, Vec<(f32, f32, bool)>>>,
+    tile_map_rows: BTreeMap<i32, TileRow>,
     tile_map_type_lookup_rows: BTreeMap<i32, HashMap<i32, Tile>>,
-    positions_for_debugging: Vec<(i32, i32, f32, f32, String)>,
+    positions_for_debugging: Vec<DebugTilePosition>,
     // Map geometry, sourced from the loaded MapDefinition (previously module constants).
     tile_width: f32,
     tile_height: f32,
@@ -243,7 +232,7 @@ pub struct TileMapState {
 // Update the new function
 impl TileMapState {
     pub fn new(_ctx: &mut Context, player: &Player) -> GameResult<TileMapState> {
-        let map_name = &crate::game_config::get().new_game.map;
+        let map_name = configured_map_name();
         let definition = load_map_definition(map_name).map_err(ggez::GameError::CustomError)?;
         let tile_map_configuration = build_tilemap_configuration(&definition, player)
             .map_err(ggez::GameError::CustomError)?;
@@ -402,11 +391,9 @@ impl TileMapState {
         canvas: &mut graphics::Canvas,
         shaders: &Shaders,
         image_cache: &mut ImageCache,
-        backdrop: &Image,
-        resolution: (f32, f32),
-        px: f32,
-        py: f32,
-        eff_scale: f32,
+        glass: &GlassBackdrop,
+        // The selected tile's screen position, and the zoom-adjusted UI scale.
+        ([px, py], eff_scale): ([f32; 2], f32),
     ) -> GameResult {
         // Draw a simple menu box above the selected tile
         if let Some((x, y)) = self.selected_tile {
@@ -462,10 +449,8 @@ impl TileMapState {
                         draw_glass_panel(
                             ctx,
                             canvas,
-                            &shaders.glass_shader,
                             image_cache,
-                            backdrop,
-                            resolution,
+                            glass,
                             info_menu_rect,
                             24.0 * eff_scale,
                             &glass_style,
@@ -490,10 +475,8 @@ impl TileMapState {
                             draw_glass_panel(
                                 ctx,
                                 canvas,
-                                &shaders.glass_shader,
                                 image_cache,
-                                backdrop,
-                                resolution,
+                                glass,
                                 submenu_rect,
                                 24.0 * eff_scale,
                                 &submenu_glass_style,
@@ -508,26 +491,24 @@ impl TileMapState {
                             let submenu_title = crate::game_config::development_action(action_id)
                                 .label_prefix
                                 .clone();
-                            let location_name = if development.name.is_some() {
-                                development.name.as_ref().unwrap()
-                            } else {
-                                crate::game_config::get()
-                                    .presentation
-                                    .text
-                                    .empty_land
-                                    .as_str()
-                            };
+                            let empty_land = crate::ui_text::get("empty_land");
+                            let location_name =
+                                development.name.as_deref().unwrap_or(empty_land.as_str());
 
                             draw_centralized_text_with_stroke(
                                 ctx,
                                 canvas,
                                 &(submenu_title + location_name),
-                                "HostGroteskBoldExtra",
-                                100.0 * eff_scale,
-                                submenu_x + submenu_width * 0.5,
-                                submenu_y + menu_height * 0.05,
-                                graphics::Color::new(1.0, 1.0, 1.0, 1.0),
-                                graphics::Color::new(0.16, 0.05, 0.20, 1.0),
+                                StrokedText::new(
+                                    "HostGroteskBoldExtra",
+                                    100.0 * eff_scale,
+                                    graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+                                    graphics::Color::new(0.16, 0.05, 0.20, 1.0),
+                                ),
+                                [
+                                    submenu_x + submenu_width * 0.5,
+                                    submenu_y + menu_height * 0.05,
+                                ],
                             )?;
 
                             // Thin divider between the title and the action content.
@@ -546,32 +527,25 @@ impl TileMapState {
 
                             match self.tile_menu_state.hovered_menu_item.as_ref().unwrap() {
                                 DevelopedTileOptions::Buy => {
-                                    let money = crate::game_config::resource("money");
-                                    let elixer = crate::game_config::resource("elixer");
-                                    let mut currencies = vec![
-                                        (
-                                            money.icon.as_str(),
-                                            graphics::Color::from(money.primary_color),
-                                            graphics::Color::from(money.secondary_color),
-                                            "$".to_owned() + &development.money_cost.to_string(),
-                                        ),
-                                        (
-                                            elixer.icon.as_str(),
-                                            graphics::Color::from(elixer.primary_color),
-                                            graphics::Color::from(elixer.secondary_color),
-                                            "€".to_owned() + &development.elixer_cost.to_string(),
-                                        ),
-                                    ];
-                                    if development.elixer_cost <= 0 {
-                                        currencies.remove(1);
-                                    }
-                                    if development.money_cost <= 0 {
-                                        currencies.remove(0);
-                                    }
+                                    // One price chip per resource the purchase costs.
+                                    let currencies: Vec<_> = development
+                                        .costs
+                                        .iter()
+                                        .filter(|(_, amount)| *amount > 0)
+                                        .filter_map(|(id, amount)| {
+                                            let resource = crate::game_config::find_resource(id)?;
+                                            Some((
+                                                resource.icon.as_str(),
+                                                graphics::Color::from(resource.primary_color),
+                                                graphics::Color::from(resource.secondary_color),
+                                                format!("{}{}", resource.symbol, amount),
+                                            ))
+                                        })
+                                        .collect();
 
                                     let rect_width = (submenu_width
                                         - menu_width_padding * (1.0 + currencies.len() as f32))
-                                        / currencies.len() as f32;
+                                        / currencies.len().max(1) as f32;
                                     let rect_height = menu_height * 0.42;
                                     let rect_y = submenu_y + menu_height * 0.47;
 
@@ -667,15 +641,19 @@ impl TileMapState {
                                             ctx,
                                             canvas,
                                             cost,
-                                            "HostGroteskBoldRegular",
-                                            110.0 * eff_scale,
-                                            5.0 * eff_scale,
-                                            x_icon
-                                                + money_icon.width() as f32 * money_icon_scale
-                                                + rect_height * 0.14,
-                                            rect_y + rect_height * 0.5,
-                                            graphics::Color::new(0.08, 0.04, 0.10, 1.0),
-                                            graphics::Color::new(1.0, 1.0, 1.0, 0.85),
+                                            StrokedText {
+                                                font: "HostGroteskBoldRegular",
+                                                size: 110.0 * eff_scale,
+                                                stroke: 5.0 * eff_scale,
+                                                fill: graphics::Color::new(0.08, 0.04, 0.10, 1.0),
+                                                outline: graphics::Color::new(1.0, 1.0, 1.0, 0.85),
+                                            },
+                                            [
+                                                x_icon
+                                                    + money_icon.width() as f32 * money_icon_scale
+                                                    + rect_height * 0.14,
+                                                rect_y + rect_height * 0.5,
+                                            ],
                                         )?;
                                     }
                                 }
@@ -684,12 +662,16 @@ impl TileMapState {
                                         ctx,
                                         canvas,
                                         location_name,
-                                        "HostGroteskBoldRegular",
-                                        120.0 * eff_scale,
-                                        submenu_x + submenu_width * 0.5,
-                                        submenu_y + menu_height * 0.5,
-                                        graphics::Color::new(1.0, 1.0, 1.0, 1.0),
-                                        graphics::Color::new(0.16, 0.05, 0.20, 1.0),
+                                        StrokedText::new(
+                                            "HostGroteskBoldRegular",
+                                            120.0 * eff_scale,
+                                            graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+                                            graphics::Color::new(0.16, 0.05, 0.20, 1.0),
+                                        ),
+                                        [
+                                            submenu_x + submenu_width * 0.5,
+                                            submenu_y + menu_height * 0.5,
+                                        ],
                                     )?;
                                 }
                                 _ => {
@@ -702,8 +684,7 @@ impl TileMapState {
                             Vec::new();
 
                         for (i, action) in configured_actions.iter().enumerate() {
-                            let action_config =
-                                crate::game_config::development_action(action.id());
+                            let action_config = crate::game_config::development_action(action.id());
                             let icon = check_image_cache(image_cache, ctx, &action_config.icon)?;
                             let enabled = self
                                 .tile_menu_state
@@ -770,14 +751,14 @@ impl TileMapState {
                                     canvas,
                                     &shaders.glow_shader,
                                     icon,
-                                    icon_scale,
-                                    icon_scale,
-                                    icon_x,
-                                    icon_y,
+                                    [icon_scale, icon_scale],
+                                    [icon_x, icon_y],
                                     hovered,
-                                    50.0 * icon_scale,
-                                    graphics::Color::new(1.0, 1.0, 1.0, 1.0),
-                                    graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+                                    HoverGlow {
+                                        size: 50.0 * icon_scale,
+                                        base: graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+                                        hover: graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+                                    },
                                 );
                             }
 
@@ -790,16 +771,17 @@ impl TileMapState {
                                 ctx,
                                 canvas,
                                 &label,
-                                "HostGroteskBoldRegular",
-                                button_h * 0.17,
-                                button_x + button_w * 0.5,
-                                button_y + button_h * 0.745,
-                                if enabled {
-                                    graphics::Color::new(1.0, 1.0, 1.0, 1.0)
-                                } else {
-                                    graphics::Color::new(0.75, 0.75, 0.78, 0.80)
-                                },
-                                graphics::Color::new(0.14, 0.04, 0.18, 1.0),
+                                StrokedText::new(
+                                    "HostGroteskBoldRegular",
+                                    button_h * 0.17,
+                                    if enabled {
+                                        graphics::Color::new(1.0, 1.0, 1.0, 1.0)
+                                    } else {
+                                        graphics::Color::new(0.75, 0.75, 0.78, 0.80)
+                                    },
+                                    graphics::Color::new(0.14, 0.04, 0.18, 1.0),
+                                ),
+                                [button_x + button_w * 0.5, button_y + button_h * 0.745],
                             )?;
 
                             tile_menu_map.push((
@@ -1022,7 +1004,7 @@ impl GameState for TileMapState {
         if dirty {
             self.dirty = true;
             self.clamp_tilemap_camera_to_view(ctx);
-            println!(
+            log::trace!(
                 "Tile map zoom level: {}, offsets: {}, {}",
                 self.tile_map_configuration.zoom,
                 self.tile_map_configuration.x_position_offset,
@@ -1089,13 +1071,15 @@ impl GameState for TileMapState {
             }
         }
 
-        // Cache tile images per type once. At night, an optional `<type>_night.png` is used as-is;
-        // otherwise the regular day texture is passed through the shared night shader.
-        let night = !crate::game_config::is_day(player.time);
+        // Cache tile images per type once. Outside the default art, an optional
+        // `<type>_<variant>.png` is used as-is; otherwise the regular texture is passed through
+        // the shared night shader.
+        let art = crate::game_config::time_period_art(player.time);
+        let night = art != "default";
         let mut tile_images: HashMap<String, (Image, bool)> = HashMap::new();
         for ty in &draw_order {
             if night && !self.unavailable_night_tiles.contains(ty) {
-                let night_path = format!("/tiles/{}_night.png", ty);
+                let night_path = format!("/tiles/{}_{}.png", ty, art);
                 if let Some(img) = image_cache.try_get_or_load(ctx, &night_path) {
                     tile_images.insert(ty.clone(), (img.clone(), false));
                     continue;
@@ -1267,16 +1251,18 @@ impl GameState for TileMapState {
         canvas.draw(&scene_img, DrawParam::default().dest([0.0, 0.0]));
 
         if let Some((px, py)) = selected_tile {
+            let glass = GlassBackdrop {
+                shader: &shaders.glass_shader,
+                image: &scene_img,
+                resolution,
+            };
             self.draw_selected_menu(
                 ctx,
                 canvas,
                 shaders,
                 image_cache,
-                &scene_img,
-                resolution,
-                px,
-                py,
-                eff_scale,
+                &glass,
+                ([px, py], eff_scale),
             )?;
         }
 
@@ -1390,47 +1376,43 @@ impl GameState for TileMapState {
                     && !self.tile_menu_state.tile_menu_item_locations.is_empty()
                 {
                     // let (x_start, x_end, y_start, y_end, index) = &self.tile_menu_state.tile_menu_item_locations[0].0;
-                    if x
-                        >= self
+                    if x >= self
+                        .tile_menu_state
+                        .tile_menu_item_locations
+                        .first()
+                        .unwrap()
+                        .0
+                        && x <= self
+                            .tile_menu_state
+                            .tile_menu_item_locations
+                            .last()
+                            .unwrap()
+                            .1
+                        && y >= (self
                             .tile_menu_state
                             .tile_menu_item_locations
                             .first()
                             .unwrap()
-                            .0
-                        && x
-                            <= self
-                                .tile_menu_state
-                                .tile_menu_item_locations
-                                .last()
-                                .unwrap()
-                                .1
-                        && y
-                            >= (self
-                                .tile_menu_state
-                                .tile_menu_item_locations
-                                .first()
-                                .unwrap()
-                                .2
-                                - 1.5
-                                    * (self
+                            .2
+                            - 1.5
+                                * (self
+                                    .tile_menu_state
+                                    .tile_menu_item_locations
+                                    .first()
+                                    .unwrap()
+                                    .3
+                                    - self
                                         .tile_menu_state
                                         .tile_menu_item_locations
                                         .first()
                                         .unwrap()
-                                        .3
-                                        - self
-                                            .tile_menu_state
-                                            .tile_menu_item_locations
-                                            .first()
-                                            .unwrap()
-                                            .2))
-                        && y
-                            <= self
-                                .tile_menu_state
-                                .tile_menu_item_locations
-                                .first()
-                                .unwrap()
-                                .3
+                                        .2))
+                        && y <= self
+                            .tile_menu_state
+                            .tile_menu_item_locations
+                            .first()
+                            .unwrap()
+                            .3
                     {
                         new_hovered_menu_item = self.tile_menu_state.hovered_menu_item.clone();
                     }
@@ -1504,9 +1486,7 @@ impl GameState for TileMapState {
             let submenu_clicked = self
                 .tile_menu_state
                 .submenu_button_location
-                .is_some_and(|(xs, xe, ys, ye)| {
-                    x >= xs && x <= xe && y >= ys && y <= ye
-                });
+                .is_some_and(|(xs, xe, ys, ye)| x >= xs && x <= xe && y >= ys && y <= ye);
 
             if let Some((x, y)) = self.selected_tile {
                 if let Some(row_map) = self
@@ -1516,28 +1496,28 @@ impl GameState for TileMapState {
                 {
                     if let Some(tile) = row_map.get(&x) {
                         if submenu_clicked {
-                            println!("Submenu button clicked");
+                            log::debug!("Submenu button clicked");
                             if let Some(development_action) =
                                 &self.tile_menu_state.hovered_menu_item
                             {
-                                println!("Development action selected:",);
+                                log::debug!("Development action selected:",);
                                 if let Some(development) = &tile.development {
-                                    println!(
+                                    log::debug!(
                                         "Performing development action: {:?}",
                                         development_action
                                     );
                                     match development_action {
                                         DevelopedTileOptions::Buy => {
-                                            println!(
+                                            log::debug!(
                                                 "Attempting to buy development at tile ({}, {})",
-                                                x, y
+                                                x,
+                                                y
                                             );
                                             if player.pay(
-                                                development.money_cost,
-                                                development.elixer_cost,
-                                                "Property investment",
+                                                &development.costs,
+                                                &crate::ui_text::get("property_investment"),
                                             ) {
-                                                println!("Development purchased successfully");
+                                                log::debug!("Development purchased successfully");
                                                 player.purchase_tile(
                                                     x,
                                                     y,
@@ -1551,16 +1531,11 @@ impl GameState for TileMapState {
                                                         &mut player.phone_state.messages,
                                                         message.sender.clone(),
                                                         message.message.clone(),
-                                                        None,
-                                                        None,
-                                                        None,
-                                                        None,
-                                                        None,
+                                                        MessageExtras::default(),
                                                     );
                                                 }
 
-                                                let map_name =
-                                                    &crate::game_config::get().new_game.map;
+                                                let map_name = configured_map_name();
                                                 let definition = load_map_definition(map_name)
                                                     .map_err(ggez::GameError::CustomError)?;
                                                 self.tile_map_configuration =
@@ -1585,7 +1560,7 @@ impl GameState for TileMapState {
                                         _ => {}
                                     }
                                 } else {
-                                    println!("No development options available for this tile.");
+                                    log::debug!("No development options available for this tile.");
                                 }
                             }
                         }
@@ -1619,14 +1594,22 @@ impl GameState for TileMapState {
                                 return Ok(());
                             }
 
+                            let (entry, closed_message) = crate::locations::get_default_location(
+                                &tile.tile_type,
+                                &player.time,
+                            );
+                            if let Some(message) = closed_message {
+                                self.displayed_message = Some(message);
+                                return Ok(());
+                            }
                             player.building = tile.tile_type.to_string();
-                            player.location = "facade".to_string();
+                            player.location = entry;
                             self.transition_to_state = Some(GameStateType::World);
                             return Ok(());
 
                             //self.transition_to_state
                         } else if let Some(development) = &tile.development {
-                            println!("Clicked on tile with development option:",);
+                            log::debug!("Clicked on tile with development option:",);
                             if self.selected_tile == Some((x, y))
                                 && self
                                     .tile_menu_state
@@ -1660,12 +1643,10 @@ impl GameState for TileMapState {
                                         vec![&DevelopedTileOptions::Buy];
                                 } else {
                                     self.tile_menu_state.enabled_development_actions = Vec::new();
-                                    self.displayed_message = development
-                                        .purchase_blocked_message
-                                        .clone()
-                                        .or_else(|| {
-                                            Some("This property is not available yet.".to_string())
-                                        });
+                                    self.displayed_message =
+                                        development.purchase_blocked_message.clone().or_else(
+                                            || Some(crate::ui_text::get("property_unavailable")),
+                                        );
                                 }
                             } else if let Some(player_owned) = &development.player_owned {
                                 let mut enabled_development_actions = Vec::new();
@@ -1744,9 +1725,10 @@ impl GameState for TileMapState {
                         self.tile_map_configuration.move_horizontal_keycode_pressed = None;
                     }
                 } else if (keycode == KeyCode::Up || keycode == KeyCode::Down)
-                    && input.keycode == self.tile_map_configuration.move_vertical_keycode_pressed {
-                        self.tile_map_configuration.move_vertical_keycode_pressed = None;
-                    }
+                    && input.keycode == self.tile_map_configuration.move_vertical_keycode_pressed
+                {
+                    self.tile_map_configuration.move_vertical_keycode_pressed = None;
+                }
             }
         }
 
@@ -1800,9 +1782,8 @@ impl GameState for TileMapState {
                     write_tile_settings(&self.tile_map_configuration.tile_settings_map);
                 } else if keycode == KeyCode::L {
                     // Reload the current map from JSON (useful when hand-editing the map file).
-                    if let Err(err) = self.load_map(&crate::game_config::get().new_game.map, player)
-                    {
-                        println!("map reload failed: {}", err);
+                    if let Err(err) = self.load_map(configured_map_name(), player) {
+                        log::warn!("map reload failed: {}", err);
                     }
                 }
             } else if keycode == KeyCode::W || keycode == KeyCode::S {
@@ -1825,12 +1806,32 @@ impl GameState for TileMapState {
         Ok(())
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
+    fn traits(&self) -> crate::game_state::ScreenTraits {
+        crate::game_state::ScreenTraits {
+            automatic_music: true,
+            location_ambience: false,
+            ..crate::game_state::ScreenTraits::NAVIGATION
+        }
     }
 
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+    fn label(&self) -> String {
+        "tilemap".to_string()
+    }
+
+    fn dev_shortcuts(&self) -> Vec<String> {
+        vec![
+            format!("Tile edit speed: {:.3}x", self.tile_edit_step_multiplier()),
+            "Shift +/-: halve/double tile edit speed".to_string(),
+            "Shift+W/S: scale hovered tile type".to_string(),
+            "Shift+arrows: nudge hovered tile type".to_string(),
+            "Ctrl+S: save tile settings".to_string(),
+            "Ctrl+M: export map to JSON".to_string(),
+            "Ctrl+L: reload map from JSON".to_string(),
+        ]
+    }
+
+    fn resume_state(&self) -> Option<GameStateType> {
+        Some(GameStateType::Overworld)
     }
 
     fn request_ui_change(&mut self) -> Option<UIChange> {
@@ -1860,9 +1861,9 @@ fn build_tilemap_configuration(
     let development_lookup: HashMap<(i32, i32), &DevelopmentSpec> =
         def.developments.iter().map(|d| ((d.x, d.y), d)).collect();
 
-    let mut rows: BTreeMap<i32, HashMap<String, Vec<(f32, f32, bool)>>> = BTreeMap::new();
+    let mut rows: BTreeMap<i32, TileRow> = BTreeMap::new();
     let mut tile_map_type_lookup_rows: BTreeMap<i32, HashMap<i32, Tile>> = BTreeMap::new();
-    let mut positions_for_debugging: Vec<(i32, i32, f32, f32, String)> = Vec::new();
+    let mut positions_for_debugging: Vec<DebugTilePosition> = Vec::new();
     let mut any_bounce = false;
 
     let mut quest_building_map: HashMap<String, (String, f32, f32)> = get_quests_for_map(player);
@@ -1879,8 +1880,7 @@ fn build_tilemap_configuration(
                 development_lookup
                     .get(&(x, y))
                     .map(|spec| TileDevelopmentInfo {
-                        money_cost: spec.money_cost,
-                        elixer_cost: spec.elixer_cost,
+                        costs: spec.costs(),
                         upkeep: spec.upkeep,
                         development_time_seconds: spec.development_time_seconds,
                         mandated_building: spec.mandated_building.clone(),
@@ -1901,10 +1901,8 @@ fn build_tilemap_configuration(
                         tile_type = mandated_building.clone();
                     }
                 } else {
-                    draw_sales_bounce = purchase_requirement_met(
-                        dev.purchase_requires_variable.as_deref(),
-                        player,
-                    );
+                    draw_sales_bounce =
+                        purchase_requirement_met(dev.purchase_requires_variable.as_deref(), player);
                 }
             }
 
@@ -1975,9 +1973,9 @@ fn build_tilemap_configuration(
 }
 
 fn load_tile_settings() -> HashMap<String, TileSettings> {
-    const TILE_SETTINGS_PATH: &str = "resources/tiles/tilesettings_config.json";
+    let tile_settings_path = crate::paths::game_path("tiles/tilesettings_config.json");
 
-    if let Ok(contents) = std::fs::read_to_string(TILE_SETTINGS_PATH) {
+    if let Ok(contents) = std::fs::read_to_string(&tile_settings_path) {
         if let Ok(settings_map) = serde_json::from_str::<HashMap<String, TileSettings>>(&contents) {
             return settings_map;
         }
@@ -2004,14 +2002,91 @@ fn get_tile_settings_for_tile_type(
 }
 
 fn write_tile_settings(settings_map: &HashMap<String, TileSettings>) {
-    const TILE_SETTINGS_PATH: &str = "resources/tiles/tilesettings_config.json";
-    println!("Saving tiles to {}", TILE_SETTINGS_PATH);
-    if let Some(dir) = std::path::Path::new(&TILE_SETTINGS_PATH).parent() {
+    let tile_settings_path = crate::paths::game_path("tiles/tilesettings_config.json");
+    log::info!("Saving tiles to {}", tile_settings_path.display());
+    if let Some(dir) = tile_settings_path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     // Create config file with default position
     let json = serde_json::to_string_pretty(&settings_map).unwrap_or_default();
-    let _ = std::fs::write(TILE_SETTINGS_PATH, json);
+    let _ = std::fs::write(&tile_settings_path, json);
+}
+
+// The tile map named by new_game.json `map` (validated to exist in tilemap mode).
+pub(crate) fn configured_map_name() -> &'static str {
+    crate::game_config::get()
+        .new_game
+        .map
+        .as_deref()
+        .unwrap_or_default()
+}
+
+/// Startup checks for `overworld_mode: "tilemap"`: the map loads and its developments only use
+/// declared variables and known actions.
+pub(crate) fn validate_overworld(
+    config: &crate::game_config::GameConfig,
+    errors: &mut Vec<String>,
+) {
+    let Some(map_name) = config.new_game.map.as_deref() else {
+        errors.push("new_game.json: `map` is required when overworld_mode is tilemap".into());
+        return;
+    };
+    match crate::mapdef::load_map_definition(map_name) {
+        Err(error) => errors.push(format!(
+            "new_game.json: invalid map '{}': {}",
+            map_name, error
+        )),
+        Ok(map) => {
+            for development in map.developments {
+                if let Some(variable) = &development.purchase_variable {
+                    if !crate::script_ir::is_valid_var_name(variable)
+                        || variable != &variable.to_lowercase()
+                    {
+                        errors.push(format!(
+                            "maps/{}.json: development ({},{}) has invalid purchase_variable '{}' (use a lowercase script variable name)",
+                            map.name, development.x, development.y, variable
+                        ));
+                    } else if !config.new_game.script_variables.contains_key(variable) {
+                        errors.push(format!(
+                            "maps/{}.json: development ({},{}) purchase_variable '{}' must be declared in new_game.json script_variables",
+                            map.name, development.x, development.y, variable
+                        ));
+                    }
+                }
+                if let Some(variable) = &development.purchase_requires_variable {
+                    if !crate::script_ir::is_valid_var_name(variable)
+                        || variable != &variable.to_lowercase()
+                    {
+                        errors.push(format!(
+                            "maps/{}.json: development ({},{}) has invalid purchase_requires_variable '{}' (use a lowercase script variable name)",
+                            map.name, development.x, development.y, variable
+                        ));
+                    } else if !config.new_game.script_variables.contains_key(variable) {
+                        errors.push(format!(
+                            "maps/{}.json: development ({},{}) purchase_requires_variable '{}' must be declared in new_game.json script_variables",
+                            map.name, development.x, development.y, variable
+                        ));
+                    }
+                }
+                if let Some(message) = &development.purchase_message {
+                    if message.sender.trim().is_empty() || message.message.trim().is_empty() {
+                        errors.push(format!(
+                            "maps/{}.json: development ({},{}) purchase_message needs a non-empty sender and message",
+                            map.name, development.x, development.y
+                        ));
+                    }
+                }
+                for action in development.allowed_actions {
+                    if !["buy", "travel", "build", "sell"].contains(&action.as_str()) {
+                        errors.push(format!(
+                            "maps/{}.json: development ({},{}) has unknown allowed action '{}'",
+                            map.name, development.x, development.y, action
+                        ));
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2073,7 +2148,10 @@ mod tests {
             Some(MAX_TILE_EDIT_STEP_MULTIPLIER)
         );
         assert_eq!(
-            adjust_tile_edit_step_multiplier(MIN_TILE_EDIT_STEP_MULTIPLIER, KeyCode::NumpadSubtract),
+            adjust_tile_edit_step_multiplier(
+                MIN_TILE_EDIT_STEP_MULTIPLIER,
+                KeyCode::NumpadSubtract
+            ),
             Some(MIN_TILE_EDIT_STEP_MULTIPLIER)
         );
 
@@ -2084,56 +2162,43 @@ mod tests {
         assert_eq!(settings.offset_x, 4.0);
     }
 
-    // Proves a differently-sized map (5x5, non-default tile size / iso factor, short-code legend)
-    // loads, validates, and resolves its legend correctly.
+    // The example game's map loads, validates and resolves its legend.
     #[test]
-    fn load_test5_map() {
-        let def = load_map_definition("test5").expect("test5 should load and validate");
+    fn example_map_loads_and_resolves_its_legend() {
+        let def = load_map_definition("island").expect("island should load and validate");
         assert_eq!(def.grid.width(), 5);
-        assert_eq!(def.grid.height(), 5);
-        assert_eq!(def.tile_width, 512.0);
-        assert_eq!(def.iso_factor, 0.5);
+        assert_eq!(def.grid.height(), 4);
 
         let types = def.tile_types().expect("grid should be valid");
-        assert_eq!(types.get(&(2, 2)).map(|s| s.as_str()), Some("school")); // "sc" legend
-        assert_eq!(types.get(&(0, 0)).map(|s| s.as_str()), Some("mountain"));
-        assert_eq!(types.get(&(0, 4)).map(|s| s.as_str()), Some("water"));
-        assert_eq!(types.get(&(2, 4)).map(|s| s.as_str()), Some("road"));
+        assert_eq!(types.get(&(2, 1)).map(|s| s.as_str()), Some("cottage"));
+        assert_eq!(types.get(&(0, 0)).map(|s| s.as_str()), Some("water"));
+        assert_eq!(types.get(&(1, 2)).map(|s| s.as_str()), Some("path"));
     }
 
     #[test]
-    fn rose_house_purchase_is_gated_by_karinas_first_payment() {
-        let def = load_map_definition("ardulin").expect("ardulin should load and validate");
-        let house = def
-            .developments
-            .iter()
-            .find(|development| development.purchase_variable.as_deref() == Some("rose_house_bought"))
-            .expect("Rose's house should have a purchase variable");
-
-        assert_eq!(house.money_cost, 3500);
-        assert_eq!(
-            house.purchase_requires_variable.as_deref(),
-            Some("ninei_first_job_paid")
-        );
-        assert_eq!(
-            house.purchase_message.as_ref().map(|message| message.sender.as_str()),
-            Some("veronique")
-        );
+    fn purchases_can_be_gated_by_a_script_variable_and_cost_any_resource() {
+        let development: crate::mapdef::DevelopmentSpec =
+            serde_json::from_value(serde_json::json!({
+                "x": 1, "y": 1, "max_level": 1, "mandated_building": null, "name": "Harbor",
+                "development_time_seconds": 0.0,
+                "costs": {"money": 3500, "elixer": 0},
+                "elixer_cost": 7,
+                "purchase_variable": "harbor_bought",
+                "purchase_requires_variable": "harbor_unlocked"
+            }))
+            .unwrap();
+        // `costs` wins over the legacy field for the same resource, and zero costs are dropped.
+        assert_eq!(development.costs(), vec![("money".to_string(), 3500)]);
 
         let mut player = default_player();
-        player
-            .script_variables
-            .insert("ninei_first_job_paid".into(), 0);
+        player.script_variables.insert("harbor_unlocked".into(), 0);
         assert!(!purchase_requirement_met(
-            house.purchase_requires_variable.as_deref(),
+            development.purchase_requires_variable.as_deref(),
             &player
         ));
-
-        player
-            .script_variables
-            .insert("ninei_first_job_paid".into(), 1);
+        player.script_variables.insert("harbor_unlocked".into(), 1);
         assert!(purchase_requirement_met(
-            house.purchase_requires_variable.as_deref(),
+            development.purchase_requires_variable.as_deref(),
             &player
         ));
     }

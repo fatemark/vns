@@ -20,19 +20,15 @@ pub(crate) fn adjust_displayed_characters(
             mirrored = true;
             continue;
         }
-        let mut emotion =
-            if speaking_character.is_some() && *part == speaking_character.unwrap() {
-                speaking_character_emotion.unwrap().to_string()
-            } else {
-                "neutral".to_string()
-            };
+        let mut emotion = if speaking_character.is_some() && *part == speaking_character.unwrap() {
+            speaking_character_emotion.unwrap().to_string()
+        } else {
+            "neutral".to_string()
+        };
 
         if old_len != 0 {
             // If character exists in old_displayed_characters, use their previous emotion
-            if let Some(old_char) = old_displayed_characters
-                .iter()
-                .find(|c| c.name == *part)
-            {
+            if let Some(old_char) = old_displayed_characters.iter().find(|c| c.name == *part) {
                 emotion = match (speaking_character, speaking_character_emotion) {
                     (Some(char), Some(emotion)) if *part == char => emotion.to_string(),
                     _ => old_char.emotion.to_string(),
@@ -206,9 +202,10 @@ pub(crate) fn displayed_character_image_sizes(
             |character| match check_image_cache(image_cache, ctx, &character.image_path) {
                 Ok(image) => Some((image.width() as f32, image.height() as f32)),
                 Err(error) => {
-                    println!(
+                    log::warn!(
                         "Error loading character image {}: {}",
-                        character.image_path, error
+                        character.image_path,
+                        error
                     );
                     None
                 }
@@ -353,8 +350,8 @@ pub(crate) fn adjust_single_displayed_character(
     alt_outfits: &HashMap<String, String>,
     aliases: &HashMap<String, String>,
 ) {
-    let mut temp_char = if character == "mc_thoughts" {
-        "mc"
+    let mut temp_char = if crate::game_config::is_player_thought(character) {
+        crate::game_config::player_speaker()
     } else {
         character
     };

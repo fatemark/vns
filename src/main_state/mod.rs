@@ -35,42 +35,39 @@ use rand::thread_rng;
 
 use crate::audio_manager::AudioManager;
 use crate::audio_manager::MusicType;
+use crate::constants::{background_height, background_width};
+use crate::dialogue::{location_background_path, replace_text_placeholders, DialogueState};
 use crate::error_state::ErrorDisplayState;
 use crate::helper::format_number;
 use crate::homepage::HomePageState;
 use crate::image_cache::ImageCache;
 use crate::interaction_menu::InteractionMenuState;
+use crate::locations::{get_location, Location};
 use crate::minigame::MiniGameId;
 use crate::minigamestate::{MiniGameOptions, MiniGameReturnTarget, MiniGameState};
 use crate::movie::{
     create_video_decoder, start_decoding_video_threaded, DecodedVideo, EmbeddedAudioStatus,
 };
 use crate::movie::{
-    MovieAudioTrack, MovieDisplayType, MovieEndBehavior, MovieLayout, MovieOptions, MoviePlayer, MoviePlaying, MovieViewport,
+    MovieAudioTrack, MovieDisplayType, MovieEndBehavior, MovieLayout, MovieOptions, MoviePlayer,
+    MoviePlaying, MovieViewport,
 };
-use crate::phone_apps::messages::{
-    choose_response, refresh_response_options, Message, PhoneMessagesState, RectDetect,
-};
-use crate::progress::AllCharacterStats;
-use crate::quests::check_active_quest;
-use crate::tilemapstate::TileMapState;
-use crate::world::Character;
-use crate::constants::{background_height, background_width};
-use crate::dialogue::{location_background_path, replace_text_placeholders, DialogueState};
-use crate::locations::{get_location, Location};
 use crate::phone::{
     get_phone_config, PhoneApp, PhoneLocation, PhoneStateConfig, PhysicalButtons, QuestHit,
     QuestTab,
 };
+use crate::phone_apps::messages::{
+    choose_response, refresh_response_options, Message, PhoneMessagesState, RectDetect,
+};
 use crate::player::{read_player, Player};
+use crate::progress::AllCharacterStats;
+use crate::quests::check_active_quest;
+use crate::world::Character;
 use crate::world::WorldState;
 
-
 use crate::ui_draw::*;
+use crate::{dialogue, game_config, interaction, player, reward, save_menu, settings, ui};
 use crate::{GameState, GameStateType};
-use crate::{
-    dialogue, game_config, interaction, player, reward, save_menu, settings, tilemapstate, ui,
-};
 
 // The submodules are one struct's implementation split across files; re-export the types they
 // define so `MainState`'s own fields and its sibling modules can name them.
@@ -101,8 +98,26 @@ pub(crate) struct PendingMovieAudio {
     requested_at: std::time::Instant,
 }
 
-pub(crate) type CustomStateFactory =
-    fn(&mut Context, &mut Player) -> GameResult<Box<dyn GameState>>;
+/// The phone's screen inside its frame: where app content goes, and the phone's scale.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PhoneScreen {
+    pub scale: f32,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Where a full-window phone app (quests, bank) lays itself out: the viewport offset, the
+/// background-to-window scale, and the window width.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AppArea {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub window_width: f32,
+}
 
 pub(crate) struct DraggingState {
     pub is_dragging: bool,
@@ -117,7 +132,6 @@ pub(crate) struct MainState {
     in_dialogue: bool,
     background: String,
     activated_characters: Vec<Character>,
-    phone_quick_save: Image,
     phone_book_images: HashMap<usize, Vec<PhoneBookImage>>,
     phone_book_hover: Option<String>,
     selected_phone_book_character: Option<String>,
@@ -158,7 +172,6 @@ pub(crate) struct MainState {
     // Auto-advance delay (0.5..=6.0 s) and typewriter text speed (0..=120 cps, 0 = instant).
     auto_delay_slider: ui::Slider,
     text_speed_slider: ui::Slider,
-    custom_state_factories: HashMap<String, CustomStateFactory>,
     // A save that wants a screenshot: the next drawn frame is rendered offscreen, shrunk into a
     // PNG thumbnail, and then the request completes (write the file / open the save menu).
     pending_capture: Option<CaptureRequest>,
@@ -169,6 +182,9 @@ pub(crate) struct MainState {
     // Dialogue snapshot to resume when returning from the save/load menu, and to seed
     // GameStateType::Dialogue transitions that come from a loaded file.
     dialogue_resume: Option<dialogue::SavedDialogue>,
+    // The current screen was opened by a dialogue's `$minigame`/`$screen` and should return to
+    // it; `dialogue_resume` holds where.
+    dialogue_handoff: bool,
     // State restored by Back when the save/load browser was opened as an overlay action.
     save_menu_return_state: GameStateType,
     // State-independent modal reward UI. The current state continues to render underneath it.
@@ -239,13 +255,14 @@ pub(crate) fn activated_characters_check(
 }
 
 impl MainState {
-    #[allow(dead_code)] // Retained as the registration half of GameStateType::Custom.
-    pub(crate) fn register_custom_state(
-        &mut self,
-        name: impl Into<String>,
-        factory: CustomStateFactory,
-    ) {
-        self.custom_state_factories.insert(name.into(), factory);
+    /// The dialogue a save made right now should embed: the one on screen, or the one a
+    /// `$minigame`/`$screen` handoff will return to.
+    pub(crate) fn save_snapshot(&self) -> Option<dialogue::SavedDialogue> {
+        self.current_state.dialogue_snapshot().or_else(|| {
+            self.dialogue_handoff
+                .then(|| self.dialogue_resume.clone())
+                .flatten()
+        })
     }
 
     pub(crate) fn new(
@@ -269,14 +286,16 @@ impl MainState {
             image_cache.pin(ctx, asset)?;
         }
 
-        image_cache.pin(ctx, &game_config::get().presentation.assets.pinned_tile)?;
+        if game_config::get().world_rules.overworld_mode == "tilemap" {
+            image_cache.pin(ctx, &game_config::get().presentation.assets.pinned_tile)?;
+        }
 
         let in_dialogue = player.in_dialogue;
 
         // The tile-map overworld intentionally has no regular location directory. Keep a valid
         // placeholder for shared rendering until the first gameplay state is selected; the window
         // icon is the one image every game is guaranteed to ship.
-        let (location, bg_path) = if game_config::is_tilemap_overworld(&player.building) {
+        let (location, bg_path) = if game_config::is_overworld_screen(&player.building) {
             let placeholder = homepage
                 .background
                 .clone()
@@ -284,21 +303,15 @@ impl MainState {
             (None, placeholder)
         } else {
             let location = get_location(&player);
-            let bg_path = if game_config::is_day(player.time)
-                || player.day_background_overrides.contains(&player.building)
-            {
-                format!(
-                    "/locations/{}/{}/default.webp",
-                    player.building.to_lowercase(),
-                    player.location.to_lowercase()
-                )
-            } else {
-                format!(
-                    "/locations/{}/{}/night.webp",
-                    player.building.to_lowercase(),
-                    player.location.to_lowercase()
-                )
-            };
+            let bg_path = game_config::location_background(
+                &player.building,
+                &player.location,
+                game_config::art_variant(
+                    player.time,
+                    &player.building,
+                    &player.day_background_overrides,
+                ),
+            );
             (Some(location), bg_path)
         };
 
@@ -328,11 +341,6 @@ impl MainState {
         let background_width = background.width() as f32;
         let background_height = background.height() as f32;
 
-        // save game
-        let phone_quick_save: Image = Image::from_path(
-            ctx,
-            &game_config::get().presentation.assets.phone_quick_save,
-        )?;
         // calling
         let mut phone_book_images: HashMap<usize, Vec<PhoneBookImage>> = HashMap::new();
 
@@ -413,7 +421,7 @@ impl MainState {
 
         let offsets = (0.0, 0.0);
 
-        println!("player exit lock initial: {}", player.exit_lock);
+        log::debug!("player exit lock initial: {}", player.exit_lock);
 
         let mut movies = HashMap::new();
         let mut home_page_screen_movies = Vec::new();
@@ -431,16 +439,13 @@ impl MainState {
             let homepage_videos_path_entries = ctx.fs.read_dir(homepage_videos_path)?;
             let mut home_page_videos = Vec::new();
 
+            // Only .webm files are home-page videos; anything else in the folder is ignored.
             for entry in homepage_videos_path_entries {
-                if entry.to_string_lossy().ends_with(".mp4") {
+                if entry.extension().and_then(|extension| extension.to_str()) != Some("webm") {
                     continue;
                 }
-                if let Some(name) = entry.file_stem() {
-                    if let Some(name_str) = name.to_str() {
-                        if name_str != ".DS_Store" {
-                            home_page_videos.push(name_str.to_string());
-                        }
-                    }
+                if let Some(name) = entry.file_stem().and_then(|name| name.to_str()) {
+                    home_page_videos.push(name.to_string());
                 }
             }
 
@@ -578,7 +583,6 @@ impl MainState {
             in_dialogue,
             background: bg_path,
             activated_characters,
-            phone_quick_save,
             phone_book_images,
             selected_phone_book_character: None,
             phone_book_hover: None,
@@ -651,11 +655,11 @@ impl MainState {
                 ui::SliderOrientation::Horizontal,
                 settings::settings().text_speed / game_config::get().tuning.text_speed_max,
             ),
-            custom_state_factories: HashMap::new(),
             pending_capture: None,
             pending_readback: None,
             captured_thumbnail: None,
             dialogue_resume: None,
+            dialogue_handoff: false,
             save_menu_return_state: GameStateType::HomePageState,
             outcome_reveal: None,
             dragging_state: DraggingState {

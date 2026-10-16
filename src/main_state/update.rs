@@ -55,7 +55,8 @@ impl MainState {
             if !self
                 .phone_state_config
                 .phone_physical_buttons_state
-                .phone_physical_buttons_locations.is_empty()
+                .phone_physical_buttons_locations
+                .is_empty()
             {
                 let mut hovered_physical_button: Option<PhysicalButtons> = None;
                 for (button, position) in &self
@@ -139,32 +140,31 @@ impl MainState {
         self.image_cache.update(ctx);
         self.audio_manager
             .update(ctx, ctx.time.delta().as_secs_f32());
-        let dialogue_music = self
-            .current_state
-            .as_any()
-            .downcast_ref::<DialogueState>()
-            .and_then(DialogueState::presented_music);
-        let dialogue_active = self.current_state.as_any().is::<DialogueState>();
-        if let Err(error) = self.audio_manager.set_dialogue_active(ctx, dialogue_active) {
-            eprintln!("could not update dialogue music policy: {}", error);
+        let staging = self.current_state.staging();
+        if let Err(error) = self
+            .audio_manager
+            .set_dialogue_active(ctx, staging.is_some())
+        {
+            log::warn!("could not update dialogue music policy: {}", error);
         }
-        if dialogue_active {
-            if let Err(error) = self.audio_manager.sync_dialogue_music(ctx, dialogue_music) {
-                eprintln!("could not synchronize dialogue music: {}", error);
+        if let Some(staging) = &staging {
+            if let Err(error) = self
+                .audio_manager
+                .sync_dialogue_music(ctx, staging.music.clone())
+            {
+                log::warn!("could not synchronize dialogue music: {}", error);
             }
         }
-        // The homepage has its own configured mix, while the tile map is the only gameplay
-        // state that receives automatic background music. Location screens stay quiet unless a
-        // dialogue explicitly requests a cue. During the startup splash the hidden homepage
-        // underneath must not start the music early.
-        let automatic_music_enabled = self.splash.is_none()
-            && (self.current_state.as_any().is::<HomePageState>()
-                || self.current_state.as_any().is::<TileMapState>());
+        // Screens opt into automatic background music (the homepage and overworld maps do);
+        // location screens stay quiet unless a dialogue explicitly requests a cue. During the
+        // startup splash the hidden homepage underneath must not start the music early.
+        let automatic_music_enabled =
+            self.splash.is_none() && self.current_state.traits().automatic_music;
         if let Err(error) = self
             .audio_manager
             .set_automatic_music_enabled(ctx, automatic_music_enabled)
         {
-            eprintln!("could not update automatic music policy: {}", error);
+            log::warn!("could not update automatic music policy: {}", error);
         }
         let (
             presented_building,
@@ -172,24 +172,17 @@ impl MainState {
             presented_time,
             ambience_enabled,
             manual_ambience_sound,
-        ) = if self.current_state.as_any().is::<HomePageState>()
-            || self.current_state.as_any().is::<save_menu::SaveMenuState>()
-            || self.current_state.as_any().is::<TileMapState>()
-        {
-            (None, None, self.player.time, true, None)
-        } else if let Some(dialogue) = self.current_state.as_any().downcast_ref::<DialogueState>() {
+        ) = if let Some(staging) = staging {
             (
-                dialogue.presented_building().map(str::to_string),
-                dialogue.presented_location().map(str::to_string),
-                dialogue.presented_time().unwrap_or(self.player.time),
-                dialogue.presented_ambience_enabled(),
-                dialogue
-                    .presented_ambience_sound_override()
-                    .map(str::to_string),
+                staging.building,
+                staging.location,
+                staging.time.unwrap_or(self.player.time),
+                staging.ambience_enabled,
+                staging.ambience_sound_override,
             )
-        } else {
-            // WorldState mutates the shared player as gateways are used, so resolving from these
-            // live values makes ambience follow every building/location/time change.
+        } else if self.current_state.traits().location_ambience {
+            // Rooms mutate the shared player as gateways are used, so resolving from these live
+            // values makes ambience follow every building/location/time change.
             (
                 Some(self.player.building.clone()),
                 Some(self.player.location.clone()),
@@ -197,6 +190,8 @@ impl MainState {
                 true,
                 None,
             )
+        } else {
+            (None, None, self.player.time, true, None)
         };
         let ambience_building = ambience_enabled
             .then_some(presented_building.as_deref())
@@ -214,18 +209,18 @@ impl MainState {
             presented_time,
             manual_ambience_sound,
         ) {
-            eprintln!("could not change location ambience: {}", error);
+            log::warn!("could not change location ambience: {}", error);
         }
         self.update_pending_movie_audio(ctx);
 
         for id in interaction::take_dev_clicks() {
             if let Some((cx, cy)) = interaction::click_target(&id) {
-                println!("dev api: clicking '{}' at ({:.0}, {:.0})", id, cx, cy);
+                log::info!("dev api: clicking '{}' at ({:.0}, {:.0})", id, cx, cy);
                 self.mouse_button_down_event(ctx, event::MouseButton::Left, cx, cy)?;
                 self.mouse_button_up_event(ctx, event::MouseButton::Left, cx, cy)?;
                 self.dirty = true;
             } else {
-                println!("dev api: unknown button id '{}'", id);
+                log::warn!("dev api: unknown button id '{}'", id);
             }
         }
         for (from, to) in interaction::take_dev_drags() {
@@ -234,9 +229,14 @@ impl MainState {
                 interaction::click_target(&to),
             ) {
                 (Some((fx, fy)), Some((tx, ty))) => {
-                    println!(
+                    log::info!(
                         "dev api: dragging '{}' ({:.0}, {:.0}) -> '{}' ({:.0}, {:.0})",
-                        from, fx, fy, to, tx, ty
+                        from,
+                        fx,
+                        fy,
+                        to,
+                        tx,
+                        ty
                     );
                     self.mouse_button_down_event(ctx, event::MouseButton::Left, fx, fy)?;
                     self.mouse_button_up_event(ctx, event::MouseButton::Left, tx, ty)?;
@@ -244,22 +244,22 @@ impl MainState {
                 }
                 (from_target, _) => {
                     let missing = if from_target.is_none() { &from } else { &to };
-                    println!("dev api: unknown button id '{}'", missing);
+                    log::warn!("dev api: unknown button id '{}'", missing);
                 }
             }
         }
         for id in interaction::take_dev_hovers() {
             if let Some((cx, cy)) = interaction::click_target(&id) {
-                println!("dev api: hovering '{}' at ({:.0}, {:.0})", id, cx, cy);
+                log::info!("dev api: hovering '{}' at ({:.0}, {:.0})", id, cx, cy);
                 self.mouse_motion_event(ctx, cx, cy, 0.0, 0.0)?;
                 interaction::update_hover(cx, cy);
                 self.dirty = true;
             } else {
-                println!("dev api: unknown button id '{}'", id);
+                log::warn!("dev api: unknown button id '{}'", id);
             }
         }
         for text in interaction::take_dev_text() {
-            println!("dev api: typing '{}'", text);
+            log::info!("dev api: typing '{}'", text);
             for character in text.chars() {
                 self.text_input_event(ctx, character)?;
             }
@@ -280,12 +280,12 @@ impl MainState {
                 "o" => Some(KeyCode::O),
                 "n" => Some(KeyCode::N),
                 other => {
-                    println!("dev api: unknown key '{}'", other);
+                    log::warn!("dev api: unknown key '{}'", other);
                     None
                 }
             };
             if let Some(keycode) = keycode {
-                println!("dev api: pressing '{}'", key);
+                log::info!("dev api: pressing '{}'", key);
                 let input = KeyInput {
                     scancode: 0,
                     keycode: Some(keycode),
@@ -304,39 +304,30 @@ impl MainState {
         }
 
         if self.player.dev_mode {
-            println!("🕹️ Updating dev mode");
+            log::trace!("🕹️ Updating dev mode");
         }
 
         // Save/load requests raised by the dialogue screen's buttons. Saves go through the
         // capture pipeline so the save file carries a screenshot of the moment.
-        if let Some(dialogue_state) = self
-            .current_state
-            .as_any_mut()
-            .downcast_mut::<DialogueState>()
-        {
-            if let Some(request) = dialogue_state.take_menu_request() {
-                match request {
-                    dialogue::DialogueMenuRequest::QuickSave(saved) => {
-                        self.pending_capture = Some(CaptureRequest::QuickSave {
-                            dialogue: Some(saved),
-                        });
-                    }
-                    dialogue::DialogueMenuRequest::OpenSaveMenu(saved) => {
-                        self.pending_capture = Some(CaptureRequest::OpenSaveMenu {
-                            dialogue: Some(saved),
-                        });
-                    }
-                    dialogue::DialogueMenuRequest::OpenLoadMenu(saved) => {
-                        // Remember where to come back to when the player backs out of the menu.
-                        self.dialogue_resume = Some(saved);
-                        self.transition_state(
-                            ctx,
-                            GameStateType::SaveLoadMenu { save_mode: false },
-                        )?;
-                    }
+        if let Some(request) = self.current_state.take_save_request() {
+            match request {
+                dialogue::DialogueMenuRequest::QuickSave(saved) => {
+                    self.pending_capture = Some(CaptureRequest::QuickSave {
+                        dialogue: Some(saved),
+                    });
                 }
-                self.dirty = true;
+                dialogue::DialogueMenuRequest::OpenSaveMenu(saved) => {
+                    self.pending_capture = Some(CaptureRequest::OpenSaveMenu {
+                        dialogue: Some(saved),
+                    });
+                }
+                dialogue::DialogueMenuRequest::OpenLoadMenu(saved) => {
+                    // Remember where to come back to when the player backs out of the menu.
+                    self.dialogue_resume = Some(saved);
+                    self.transition_state(ctx, GameStateType::SaveLoadMenu { save_mode: false })?;
+                }
             }
+            self.dirty = true;
         }
         // A pending capture needs a rendered frame to grab, and a pending readback needs one
         // more frame to collect the pixels.
@@ -344,9 +335,7 @@ impl MainState {
             self.dirty = true;
         }
 
-        if self.current_state.as_any().is::<WorldState>()
-            || self.current_state.as_any().is::<TileMapState>()
-        {
+        if self.current_state.traits().navigation {
             let _ = self.update_phone(ctx);
         }
 
@@ -382,33 +371,28 @@ impl MainState {
             }
 
             if let Some(new_music) = &ui_change.music_change {
-                let result = if self.current_state.as_any().is::<DialogueState>() {
+                let result = if self.current_state.staging().is_some() {
                     self.audio_manager
                         .set_dialogue_music(ctx, new_music.clone())
                 } else {
                     self.audio_manager.set_music(ctx, new_music.clone())
                 };
                 if let Err(error) = result {
-                    eprintln!("could not change music to {:?}: {}", new_music, error);
+                    log::warn!("could not change music to {:?}: {}", new_music, error);
                 }
             }
             for command in ui_change.audio_commands {
                 if let Err(error) = self.audio_manager.process_command(ctx, command) {
-                    eprintln!("audio command failed: {}", error);
+                    log::warn!("audio command failed: {}", error);
                 }
             }
             if ui_change.dirty {
-                if let Some(dialogue) = self.current_state.as_any().downcast_ref::<DialogueState>()
-                {
-                    let image_paths =
-                        dialogue.asset_paths_ahead(12, &self.player.day_background_overrides);
-                    for path in image_paths {
-                        self.image_cache.request(&path);
-                    }
-                    let paths = dialogue.audio_paths_ahead(12);
-                    self.audio_manager
-                        .preload(ctx, paths.iter().map(String::as_str));
+                for path in self.current_state.prefetch_images(&self.player) {
+                    self.image_cache.request(&path);
                 }
+                let paths = self.current_state.prefetch_audio();
+                self.audio_manager
+                    .preload(ctx, paths.iter().map(String::as_str));
             }
 
             if let Some(offsets) = ui_change.offsets {
@@ -418,10 +402,7 @@ impl MainState {
             if let Some(sleep_time) = ui_change.sleep_time {
                 if sleep_time {
                     self.time = 0;
-                    self.player.day_of_the_week += 1;
-                    println!("transitioning to world");
-                    println!("player day of the week: {:?}", self.player.day_of_the_week);
-                    println!("player time: {:?}", self.player.time);
+                    self.player.advance_day();
                     self.transition_state(ctx, GameStateType::World)?;
                 }
             }
@@ -440,9 +421,10 @@ impl MainState {
                         self.player.time = updated_location_building.2;
                     }
                     Err(error) => {
-                        eprintln!(
+                        log::warn!(
                             "location background failed during UI location update: {} — {}",
-                            bg_path, error
+                            bg_path,
+                            error
                         );
                         self.background = bg_path.clone();
                         self.player.time = updated_location_building.2;
@@ -543,7 +525,7 @@ impl MainState {
                             if let Err(error) =
                                 self.audio_manager.set_video_audio_looped(ctx, looped)
                             {
-                                eprintln!("could not update movie audio looping: {}", error);
+                                log::warn!("could not update movie audio looping: {}", error);
                             }
                             if let Some(pending) = &mut self.pending_movie_audio {
                                 pending.looped = looped;
@@ -562,7 +544,7 @@ impl MainState {
                 self.pending_movie_audio = None;
                 self.audio_manager.end_movie_music_mix();
                 if let Err(error) = self.audio_manager.stop_video_audio(ctx) {
-                    eprintln!("could not stop movie audio: {}", error);
+                    log::warn!("could not stop movie audio: {}", error);
                 }
                 if let Some(current) = &mut self.movie_playing_state.current_movie {
                     current.stop(&mut self.movie_playing_state.movies);
@@ -571,11 +553,9 @@ impl MainState {
             }
 
             if let Some(pos) = ui_change.new_character_position {
-                if self.current_state.as_any().is::<WorldState>() {
-                    self.activated_characters.iter_mut().for_each(|character| {
-                        character.position = pos.clone();
-                    });
-                }
+                self.activated_characters.iter_mut().for_each(|character| {
+                    character.position = pos.clone();
+                });
             }
 
             // if let Some(updated_time) = ui_change.updated_time {
@@ -588,7 +568,7 @@ impl MainState {
         {
             if *time_before_fade > 0.0 {
                 *time_before_fade -= ctx.time.delta().as_millis() as f32;
-                println!(
+                log::trace!(
                     "⏳ Phone message time before fade: {} ms",
                     *time_before_fade
                 );
@@ -633,7 +613,7 @@ impl MainState {
                 self.pending_movie_audio = None;
                 self.audio_manager.end_movie_music_mix();
                 if let Err(error) = self.audio_manager.stop_video_audio(ctx) {
-                    eprintln!("could not stop movie audio: {}", error);
+                    log::warn!("could not stop movie audio: {}", error);
                 }
             }
 
@@ -710,7 +690,7 @@ impl MainState {
         }
 
         // simulate new location to cache images for new location
-        if self.simulating_new_location && !game_config::is_tilemap_overworld(&self.player.building)
+        if self.simulating_new_location && !game_config::is_overworld_screen(&self.player.building)
         {
             let mut simul_player = self.player.clone();
             let pre_location = get_location(&simul_player);

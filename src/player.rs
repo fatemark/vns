@@ -1,1005 +1,38 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-use std::default::Default;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::dialogue::{SavedDialogue, SavedDialogueV3};
+use crate::dialogue::SavedDialogue;
 use crate::locations::DisabledGateway;
 use crate::message_script::ContactMessageFlowState;
 use crate::phone_apps::messages::{Message, Messages};
 use crate::progress::{make_default_progress, AllCharacterStats};
-use crate::quests::{get_first_quest, AllProgress, AllProgressV5, AllProgressV8, Item};
+use crate::quests::{get_first_quest, AllProgress, Item};
 use crate::script_ir::ConditionExpr;
 use crate::tilemapstate::PlayerOwnedTile;
 
-#[derive(Clone, Serialize, Deserialize, Debug)]
-pub struct PlayerStats {
-    pub money: i64,
-    pub elixer: i64,
-    pub max_money: i64,
-    pub max_elixer: i64,
-    // pub health: i64,
-    // pub energy: i64,
-    // pub intelligence: i64,
-    // pub strength: i64,
-    // pub fame: i64,
-    // pub loyalty: i64,
-    // pub infamy: i64,
-}
+// The player's numeric resources (money, energy, keys collected...), keyed by the ids declared
+// in presentation.json `resources`. Limits come from the configuration, so they are never saved.
+pub type Resources = BTreeMap<String, i64>;
 
-impl Default for PlayerStats {
-    fn default() -> Self {
-        PlayerStats {
-            money: 0,
-            elixer: 0,
-            max_money: crate::game_config::get().new_game.max_money,
-            max_elixer: crate::game_config::get().new_game.max_elixer,
-            // health: 0,
-            // energy: 0,
-            // intelligence: 0,
-            // strength: 0,
-            // fame: 0,
-            // loyalty: 0,
-            // infamy: 0,
-        }
-    }
-}
-
+// A save file: magic + format version, then the save as JSON, then the optional PNG thumbnail.
+// JSON carries field names, so new fields only need a `#[serde(default)]`; bincode-era saves
+// (format versions up to 10) are read by `save_legacy` and upgraded on load.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct GameSave {
     pub player: Player,
     pub save_name: String,
+    #[serde(default)]
     pub cached_dialogue_state: Option<SavedDialogue>,
+    #[serde(default)]
     pub timestamp: u64,
+    // Stored as raw bytes after the JSON document instead of inside it.
+    #[serde(skip)]
     pub thumbnail_png: Option<Vec<u8>>,
 }
 
-// Byte-for-byte layout of save files written before the versioned header existed. Kept so old
-// saves migrate instead of silently resetting the player to a fresh game.
-#[derive(Deserialize)]
-struct LegacyGameSave {
-    player: PlayerV2,
-    save_name: String,
-    cached_dialogue_state: Option<LegacySavedDialogue>,
-}
-
-#[derive(Deserialize)]
-struct GameSaveV2 {
-    player: PlayerV2,
-    save_name: String,
-    cached_dialogue_state: Option<SavedDialogueV3>,
-    timestamp: u64,
-    thumbnail_png: Option<Vec<u8>>,
-}
-
-// Save version 6 predates persistent scripted phone-message flows. Keep its exact Player layout
-// because bincode fields are positional.
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct GameSaveV6 {
-    player: PlayerV6,
-    save_name: String,
-    cached_dialogue_state: Option<SavedDialogue>,
-    timestamp: u64,
-    thumbnail_png: Option<Vec<u8>>,
-}
-
-// Save version 8 predates quest-step staging (AllProgress.step_staging) and named stage
-// positions on presences. Keep the exact positional layout because bincode is positional.
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct GameSaveV8 {
-    player: PlayerV8,
-    save_name: String,
-    cached_dialogue_state: Option<SavedDialogue>,
-    timestamp: u64,
-    thumbnail_png: Option<Vec<u8>>,
-}
-
-// Save version 9 predates the separation of replaceable common nouns from proper names.
-// Keep its exact positional layout because bincode fields are positional.
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct GameSaveV9 {
-    player: PlayerV9,
-    save_name: String,
-    cached_dialogue_state: Option<SavedDialogue>,
-    timestamp: u64,
-    thumbnail_png: Option<Vec<u8>>,
-}
-
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct PlayerV9 {
-    save: u64,
-    names: HashMap<String, String>,
-    location: String,
-    building: String,
-    inventory: Vec<Item>,
-    player_stats: PlayerStats,
-    time: u8,
-    active_dialogue: String,
-    in_dialogue: bool,
-    active_quest_id: Option<i32>,
-    in_quest_story_progress: Option<i32>,
-    main_story_progress: i32,
-    character_stats: AllCharacterStats,
-    all_quests: AllProgress,
-    dev_mode: bool,
-    phone_dev_mode: bool,
-    dialogue_dev_mode: bool,
-    day_of_the_week: u8,
-    phone_state: PhoneState,
-    character_activations: HashMap<(String, String), CharacterActivation>,
-    character_presences: HashMap<String, CharacterPresence>,
-    interaction_overrides: HashMap<String, InteractionOverride>,
-    disabled_gateways: Vec<DisabledGateway>,
-    exit_lock: bool,
-    day_background_overrides: Vec<String>,
-    owned_tiles: HashMap<(i32, i32), PlayerOwnedTile>,
-    known_characters: HashSet<String>,
-    script_variables: HashMap<String, i64>,
-    bank_history: Vec<BankTransaction>,
-    message_script_flows: HashMap<String, ContactMessageFlowState>,
-}
-
-impl From<PlayerV9> for Player {
-    fn from(mut old: PlayerV9) -> Self {
-        let words = take_legacy_words(&mut old.names);
-        Self {
-            save: old.save,
-            names: old.names,
-            words,
-            location: old.location,
-            building: old.building,
-            inventory: old.inventory,
-            player_stats: old.player_stats,
-            time: old.time,
-            active_dialogue: old.active_dialogue,
-            in_dialogue: old.in_dialogue,
-            active_quest_id: old.active_quest_id,
-            in_quest_story_progress: old.in_quest_story_progress,
-            main_story_progress: old.main_story_progress,
-            character_stats: old.character_stats,
-            all_quests: old.all_quests,
-            dev_mode: old.dev_mode,
-            phone_dev_mode: old.phone_dev_mode,
-            dialogue_dev_mode: old.dialogue_dev_mode,
-            day_of_the_week: old.day_of_the_week,
-            phone_state: old.phone_state,
-            character_activations: old.character_activations,
-            character_presences: old.character_presences,
-            interaction_overrides: old.interaction_overrides,
-            disabled_gateways: old.disabled_gateways,
-            exit_lock: old.exit_lock,
-            day_background_overrides: old.day_background_overrides,
-            owned_tiles: old.owned_tiles,
-            known_characters: old.known_characters,
-            script_variables: old.script_variables,
-            bank_history: old.bank_history,
-            message_script_flows: old.message_script_flows,
-        }
-    }
-}
-
-#[cfg(test)]
-impl From<&Player> for PlayerV9 {
-    fn from(player: &Player) -> Self {
-        Self {
-            save: player.save,
-            names: player.names.clone(),
-            location: player.location.clone(),
-            building: player.building.clone(),
-            inventory: player.inventory.clone(),
-            player_stats: player.player_stats.clone(),
-            time: player.time,
-            active_dialogue: player.active_dialogue.clone(),
-            in_dialogue: player.in_dialogue,
-            active_quest_id: player.active_quest_id,
-            in_quest_story_progress: player.in_quest_story_progress,
-            main_story_progress: player.main_story_progress,
-            character_stats: player.character_stats.clone(),
-            all_quests: player.all_quests.clone(),
-            dev_mode: player.dev_mode,
-            phone_dev_mode: player.phone_dev_mode,
-            dialogue_dev_mode: player.dialogue_dev_mode,
-            day_of_the_week: player.day_of_the_week,
-            phone_state: player.phone_state.clone(),
-            character_activations: player.character_activations.clone(),
-            character_presences: player.character_presences.clone(),
-            interaction_overrides: player.interaction_overrides.clone(),
-            disabled_gateways: player.disabled_gateways.clone(),
-            exit_lock: player.exit_lock,
-            day_background_overrides: player.day_background_overrides.clone(),
-            owned_tiles: player.owned_tiles.clone(),
-            known_characters: player.known_characters.clone(),
-            script_variables: player.script_variables.clone(),
-            bank_history: player.bank_history.clone(),
-            message_script_flows: player.message_script_flows.clone(),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct PlayerV8 {
-    save: u64,
-    names: HashMap<String, String>,
-    location: String,
-    building: String,
-    inventory: Vec<Item>,
-    player_stats: PlayerStats,
-    time: u8,
-    active_dialogue: String,
-    in_dialogue: bool,
-    active_quest_id: Option<i32>,
-    in_quest_story_progress: Option<i32>,
-    main_story_progress: i32,
-    character_stats: AllCharacterStats,
-    all_quests: AllProgressV8,
-    dev_mode: bool,
-    phone_dev_mode: bool,
-    dialogue_dev_mode: bool,
-    day_of_the_week: u8,
-    phone_state: PhoneState,
-    character_activations: HashMap<(String, String), CharacterActivation>,
-    character_presences: HashMap<String, CharacterPresenceV8>,
-    interaction_overrides: HashMap<String, InteractionOverride>,
-    disabled_gateways: Vec<DisabledGateway>,
-    exit_lock: bool,
-    day_background_overrides: Vec<String>,
-    owned_tiles: HashMap<(i32, i32), PlayerOwnedTile>,
-    known_characters: HashSet<String>,
-    script_variables: HashMap<String, i64>,
-    bank_history: Vec<BankTransaction>,
-    message_script_flows: HashMap<String, ContactMessageFlowState>,
-}
-
-// CharacterPresence before it carried a named stage position.
-#[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct CharacterPresenceV8 {
-    id: String,
-    character: String,
-    displayed_characters: Vec<(String, String)>,
-    building: String,
-    location: String,
-    times: Vec<u8>,
-    days: Option<Vec<u8>>,
-    dialogue_id: Option<String>,
-    priority: i32,
-    condition: Option<ConditionExpr>,
-}
-
-impl From<CharacterPresenceV8> for CharacterPresence {
-    fn from(old: CharacterPresenceV8) -> Self {
-        CharacterPresence {
-            id: old.id,
-            character: old.character,
-            displayed_characters: old.displayed_characters,
-            building: old.building,
-            location: old.location,
-            times: old.times,
-            days: old.days,
-            dialogue_id: old.dialogue_id,
-            priority: old.priority,
-            condition: old.condition,
-            position: None,
-        }
-    }
-}
-
-#[cfg(test)]
-impl From<&CharacterPresence> for CharacterPresenceV8 {
-    fn from(presence: &CharacterPresence) -> Self {
-        Self {
-            id: presence.id.clone(),
-            character: presence.character.clone(),
-            displayed_characters: presence.displayed_characters.clone(),
-            building: presence.building.clone(),
-            location: presence.location.clone(),
-            times: presence.times.clone(),
-            days: presence.days.clone(),
-            dialogue_id: presence.dialogue_id.clone(),
-            priority: presence.priority,
-            condition: presence.condition.clone(),
-        }
-    }
-}
-
-impl From<PlayerV8> for Player {
-    fn from(mut old: PlayerV8) -> Self {
-        let words = take_legacy_words(&mut old.names);
-        Player {
-            save: old.save,
-            names: old.names,
-            words,
-            location: old.location,
-            building: old.building,
-            inventory: old.inventory,
-            player_stats: old.player_stats,
-            time: old.time,
-            active_dialogue: old.active_dialogue,
-            in_dialogue: old.in_dialogue,
-            active_quest_id: old.active_quest_id,
-            in_quest_story_progress: old.in_quest_story_progress,
-            main_story_progress: old.main_story_progress,
-            character_stats: old.character_stats,
-            all_quests: old.all_quests.into(),
-            dev_mode: old.dev_mode,
-            phone_dev_mode: old.phone_dev_mode,
-            dialogue_dev_mode: old.dialogue_dev_mode,
-            day_of_the_week: old.day_of_the_week,
-            phone_state: old.phone_state,
-            character_activations: old.character_activations,
-            character_presences: old
-                .character_presences
-                .into_iter()
-                .map(|(id, presence)| (id, presence.into()))
-                .collect(),
-            interaction_overrides: old.interaction_overrides,
-            disabled_gateways: old.disabled_gateways,
-            exit_lock: old.exit_lock,
-            day_background_overrides: old.day_background_overrides,
-            owned_tiles: old.owned_tiles,
-            known_characters: old.known_characters,
-            script_variables: old.script_variables,
-            bank_history: old.bank_history,
-            message_script_flows: old.message_script_flows,
-        }
-    }
-}
-
-#[cfg(test)]
-impl From<&Player> for PlayerV8 {
-    fn from(player: &Player) -> Self {
-        Self {
-            save: player.save,
-            names: player.names.clone(),
-            location: player.location.clone(),
-            building: player.building.clone(),
-            inventory: player.inventory.clone(),
-            player_stats: player.player_stats.clone(),
-            time: player.time,
-            active_dialogue: player.active_dialogue.clone(),
-            in_dialogue: player.in_dialogue,
-            active_quest_id: player.active_quest_id,
-            in_quest_story_progress: player.in_quest_story_progress,
-            main_story_progress: player.main_story_progress,
-            character_stats: player.character_stats.clone(),
-            all_quests: AllProgressV8::from(&player.all_quests),
-            dev_mode: player.dev_mode,
-            phone_dev_mode: player.phone_dev_mode,
-            dialogue_dev_mode: player.dialogue_dev_mode,
-            day_of_the_week: player.day_of_the_week,
-            phone_state: player.phone_state.clone(),
-            character_activations: player.character_activations.clone(),
-            character_presences: player
-                .character_presences
-                .iter()
-                .map(|(id, presence)| (id.clone(), CharacterPresenceV8::from(presence)))
-                .collect(),
-            interaction_overrides: player.interaction_overrides.clone(),
-            disabled_gateways: player.disabled_gateways.clone(),
-            exit_lock: player.exit_lock,
-            day_background_overrides: player.day_background_overrides.clone(),
-            owned_tiles: player.owned_tiles.clone(),
-            known_characters: player.known_characters.clone(),
-            script_variables: player.script_variables.clone(),
-            bank_history: player.bank_history.clone(),
-            message_script_flows: player.message_script_flows.clone(),
-        }
-    }
-}
-
-// Save version 7 predates scheduled multi-presence records and scoped interaction overrides.
-// Keep the exact positional layout because bincode does not carry field names.
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct GameSaveV7 {
-    player: PlayerV7,
-    save_name: String,
-    cached_dialogue_state: Option<SavedDialogue>,
-    timestamp: u64,
-    thumbnail_png: Option<Vec<u8>>,
-}
-
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct PlayerV7 {
-    save: u64,
-    names: HashMap<String, String>,
-    location: String,
-    building: String,
-    inventory: Vec<Item>,
-    player_stats: PlayerStats,
-    time: u8,
-    active_dialogue: String,
-    in_dialogue: bool,
-    active_quest_id: Option<i32>,
-    in_quest_story_progress: Option<i32>,
-    main_story_progress: i32,
-    character_stats: AllCharacterStats,
-    all_quests: AllProgressV8,
-    dev_mode: bool,
-    phone_dev_mode: bool,
-    dialogue_dev_mode: bool,
-    day_of_the_week: u8,
-    phone_state: PhoneState,
-    character_activations: HashMap<(String, String), CharacterActivation>,
-    disabled_gateways: Vec<DisabledGateway>,
-    exit_lock: bool,
-    day_background_overrides: Vec<String>,
-    owned_tiles: HashMap<(i32, i32), PlayerOwnedTile>,
-    known_characters: HashSet<String>,
-    script_variables: HashMap<String, i64>,
-    bank_history: Vec<BankTransaction>,
-    message_script_flows: HashMap<String, ContactMessageFlowState>,
-}
-
-impl From<PlayerV7> for Player {
-    fn from(mut old: PlayerV7) -> Self {
-        let words = take_legacy_words(&mut old.names);
-        Player {
-            save: old.save,
-            names: old.names,
-            words,
-            location: old.location,
-            building: old.building,
-            inventory: old.inventory,
-            player_stats: old.player_stats,
-            time: old.time,
-            active_dialogue: old.active_dialogue,
-            in_dialogue: old.in_dialogue,
-            active_quest_id: old.active_quest_id,
-            in_quest_story_progress: old.in_quest_story_progress,
-            main_story_progress: old.main_story_progress,
-            character_stats: old.character_stats,
-            all_quests: old.all_quests.into(),
-            dev_mode: old.dev_mode,
-            phone_dev_mode: old.phone_dev_mode,
-            dialogue_dev_mode: old.dialogue_dev_mode,
-            day_of_the_week: old.day_of_the_week,
-            phone_state: old.phone_state,
-            character_activations: old.character_activations,
-            character_presences: HashMap::new(),
-            interaction_overrides: HashMap::new(),
-            disabled_gateways: old.disabled_gateways,
-            exit_lock: old.exit_lock,
-            day_background_overrides: old.day_background_overrides,
-            owned_tiles: old.owned_tiles,
-            known_characters: old.known_characters,
-            script_variables: old.script_variables,
-            bank_history: old.bank_history,
-            message_script_flows: old.message_script_flows,
-        }
-    }
-}
-
-#[cfg(test)]
-impl From<&Player> for PlayerV7 {
-    fn from(player: &Player) -> Self {
-        Self {
-            save: player.save,
-            names: player.names.clone(),
-            location: player.location.clone(),
-            building: player.building.clone(),
-            inventory: player.inventory.clone(),
-            player_stats: player.player_stats.clone(),
-            time: player.time,
-            active_dialogue: player.active_dialogue.clone(),
-            in_dialogue: player.in_dialogue,
-            active_quest_id: player.active_quest_id,
-            in_quest_story_progress: player.in_quest_story_progress,
-            main_story_progress: player.main_story_progress,
-            character_stats: player.character_stats.clone(),
-            all_quests: AllProgressV8::from(&player.all_quests),
-            dev_mode: player.dev_mode,
-            phone_dev_mode: player.phone_dev_mode,
-            dialogue_dev_mode: player.dialogue_dev_mode,
-            day_of_the_week: player.day_of_the_week,
-            phone_state: player.phone_state.clone(),
-            character_activations: player.character_activations.clone(),
-            disabled_gateways: player.disabled_gateways.clone(),
-            exit_lock: player.exit_lock,
-            day_background_overrides: player.day_background_overrides.clone(),
-            owned_tiles: player.owned_tiles.clone(),
-            known_characters: player.known_characters.clone(),
-            script_variables: player.script_variables.clone(),
-            bank_history: player.bank_history.clone(),
-            message_script_flows: player.message_script_flows.clone(),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct PlayerV6 {
-    save: u64,
-    names: HashMap<String, String>,
-    location: String,
-    building: String,
-    inventory: Vec<Item>,
-    player_stats: PlayerStats,
-    time: u8,
-    active_dialogue: String,
-    in_dialogue: bool,
-    active_quest_id: Option<i32>,
-    in_quest_story_progress: Option<i32>,
-    main_story_progress: i32,
-    character_stats: AllCharacterStats,
-    all_quests: AllProgressV8,
-    dev_mode: bool,
-    phone_dev_mode: bool,
-    dialogue_dev_mode: bool,
-    day_of_the_week: u8,
-    phone_state: PhoneState,
-    character_activations: HashMap<(String, String), CharacterActivation>,
-    disabled_gateways: Vec<DisabledGateway>,
-    exit_lock: bool,
-    day_background_overrides: Vec<String>,
-    owned_tiles: HashMap<(i32, i32), PlayerOwnedTile>,
-    known_characters: HashSet<String>,
-    script_variables: HashMap<String, i64>,
-    bank_history: Vec<BankTransaction>,
-}
-
-impl From<PlayerV6> for Player {
-    fn from(mut old: PlayerV6) -> Self {
-        let words = take_legacy_words(&mut old.names);
-        Player {
-            save: old.save,
-            names: old.names,
-            words,
-            location: old.location,
-            building: old.building,
-            inventory: old.inventory,
-            player_stats: old.player_stats,
-            time: old.time,
-            active_dialogue: old.active_dialogue,
-            in_dialogue: old.in_dialogue,
-            active_quest_id: old.active_quest_id,
-            in_quest_story_progress: old.in_quest_story_progress,
-            main_story_progress: old.main_story_progress,
-            character_stats: old.character_stats,
-            all_quests: old.all_quests.into(),
-            dev_mode: old.dev_mode,
-            phone_dev_mode: old.phone_dev_mode,
-            dialogue_dev_mode: old.dialogue_dev_mode,
-            day_of_the_week: old.day_of_the_week,
-            phone_state: old.phone_state,
-            character_activations: old.character_activations,
-            character_presences: HashMap::new(),
-            interaction_overrides: HashMap::new(),
-            disabled_gateways: old.disabled_gateways,
-            exit_lock: old.exit_lock,
-            day_background_overrides: old.day_background_overrides,
-            owned_tiles: old.owned_tiles,
-            known_characters: old.known_characters,
-            script_variables: old.script_variables,
-            bank_history: old.bank_history,
-            message_script_flows: HashMap::new(),
-        }
-    }
-}
-
-#[cfg(test)]
-impl From<&Player> for PlayerV6 {
-    fn from(player: &Player) -> Self {
-        PlayerV6 {
-            save: player.save,
-            names: player.names.clone(),
-            location: player.location.clone(),
-            building: player.building.clone(),
-            inventory: player.inventory.clone(),
-            player_stats: player.player_stats.clone(),
-            time: player.time,
-            active_dialogue: player.active_dialogue.clone(),
-            in_dialogue: player.in_dialogue,
-            active_quest_id: player.active_quest_id,
-            in_quest_story_progress: player.in_quest_story_progress,
-            main_story_progress: player.main_story_progress,
-            character_stats: player.character_stats.clone(),
-            all_quests: AllProgressV8::from(&player.all_quests),
-            dev_mode: player.dev_mode,
-            phone_dev_mode: player.phone_dev_mode,
-            dialogue_dev_mode: player.dialogue_dev_mode,
-            day_of_the_week: player.day_of_the_week,
-            phone_state: player.phone_state.clone(),
-            character_activations: player.character_activations.clone(),
-            disabled_gateways: player.disabled_gateways.clone(),
-            exit_lock: player.exit_lock,
-            day_background_overrides: player.day_background_overrides.clone(),
-            owned_tiles: player.owned_tiles.clone(),
-            known_characters: player.known_characters.clone(),
-            script_variables: player.script_variables.clone(),
-            bank_history: player.bank_history.clone(),
-        }
-    }
-}
-
-// Byte-for-byte layout of save version 5 (before quest activation conditions were stored beside
-// quest progress). Player itself already had bank_history in this version.
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct GameSaveV5 {
-    player: PlayerV5,
-    save_name: String,
-    cached_dialogue_state: Option<SavedDialogue>,
-    timestamp: u64,
-    thumbnail_png: Option<Vec<u8>>,
-}
-
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct PlayerV5 {
-    save: u64,
-    names: HashMap<String, String>,
-    location: String,
-    building: String,
-    inventory: Vec<Item>,
-    player_stats: PlayerStats,
-    time: u8,
-    active_dialogue: String,
-    in_dialogue: bool,
-    active_quest_id: Option<i32>,
-    in_quest_story_progress: Option<i32>,
-    main_story_progress: i32,
-    character_stats: AllCharacterStats,
-    all_quests: AllProgressV5,
-    dev_mode: bool,
-    phone_dev_mode: bool,
-    dialogue_dev_mode: bool,
-    day_of_the_week: u8,
-    phone_state: PhoneState,
-    character_activations: HashMap<(String, String), CharacterActivation>,
-    disabled_gateways: Vec<DisabledGateway>,
-    exit_lock: bool,
-    day_background_overrides: Vec<String>,
-    owned_tiles: HashMap<(i32, i32), PlayerOwnedTile>,
-    known_characters: HashSet<String>,
-    script_variables: HashMap<String, i64>,
-    bank_history: Vec<BankTransaction>,
-}
-
-impl From<PlayerV5> for Player {
-    fn from(mut old: PlayerV5) -> Self {
-        let words = take_legacy_words(&mut old.names);
-        Player {
-            save: old.save,
-            names: old.names,
-            words,
-            location: old.location,
-            building: old.building,
-            inventory: old.inventory,
-            player_stats: old.player_stats,
-            time: old.time,
-            active_dialogue: old.active_dialogue,
-            in_dialogue: old.in_dialogue,
-            active_quest_id: old.active_quest_id,
-            in_quest_story_progress: old.in_quest_story_progress,
-            main_story_progress: old.main_story_progress,
-            character_stats: old.character_stats,
-            all_quests: old.all_quests.into(),
-            dev_mode: old.dev_mode,
-            phone_dev_mode: old.phone_dev_mode,
-            dialogue_dev_mode: old.dialogue_dev_mode,
-            day_of_the_week: old.day_of_the_week,
-            phone_state: old.phone_state,
-            character_activations: old.character_activations,
-            character_presences: HashMap::new(),
-            interaction_overrides: HashMap::new(),
-            disabled_gateways: old.disabled_gateways,
-            exit_lock: old.exit_lock,
-            day_background_overrides: old.day_background_overrides,
-            owned_tiles: old.owned_tiles,
-            known_characters: old.known_characters,
-            script_variables: old.script_variables,
-            bank_history: old.bank_history,
-            message_script_flows: HashMap::new(),
-        }
-    }
-}
-
-// Byte-for-byte layout of save version 4 (before Player.bank_history existed). Saves are
-// bincode, which is positional: a new Player field always needs a new save version plus one
-// of these frozen layouts, `#[serde(default)]` alone cannot migrate them.
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct GameSaveV4 {
-    player: PlayerV4,
-    save_name: String,
-    cached_dialogue_state: Option<SavedDialogue>,
-    timestamp: u64,
-    thumbnail_png: Option<Vec<u8>>,
-}
-
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(Serialize))]
-struct PlayerV4 {
-    save: u64,
-    names: HashMap<String, String>,
-    location: String,
-    building: String,
-    inventory: Vec<Item>,
-    player_stats: PlayerStats,
-    time: u8,
-    active_dialogue: String,
-    in_dialogue: bool,
-    active_quest_id: Option<i32>,
-    in_quest_story_progress: Option<i32>,
-    main_story_progress: i32,
-    character_stats: AllCharacterStats,
-    all_quests: AllProgressV5,
-    dev_mode: bool,
-    phone_dev_mode: bool,
-    dialogue_dev_mode: bool,
-    day_of_the_week: u8,
-    phone_state: PhoneState,
-    character_activations: HashMap<(String, String), CharacterActivation>,
-    disabled_gateways: Vec<DisabledGateway>,
-    exit_lock: bool,
-    day_background_overrides: Vec<String>,
-    owned_tiles: HashMap<(i32, i32), PlayerOwnedTile>,
-    known_characters: HashSet<String>,
-    script_variables: HashMap<String, i64>,
-}
-
-impl From<PlayerV4> for Player {
-    fn from(mut old: PlayerV4) -> Self {
-        let words = take_legacy_words(&mut old.names);
-        Player {
-            save: old.save,
-            names: old.names,
-            words,
-            location: old.location,
-            building: old.building,
-            inventory: old.inventory,
-            player_stats: old.player_stats,
-            time: old.time,
-            active_dialogue: old.active_dialogue,
-            in_dialogue: old.in_dialogue,
-            active_quest_id: old.active_quest_id,
-            in_quest_story_progress: old.in_quest_story_progress,
-            main_story_progress: old.main_story_progress,
-            character_stats: old.character_stats,
-            all_quests: old.all_quests.into(),
-            dev_mode: old.dev_mode,
-            phone_dev_mode: old.phone_dev_mode,
-            dialogue_dev_mode: old.dialogue_dev_mode,
-            day_of_the_week: old.day_of_the_week,
-            phone_state: old.phone_state,
-            character_activations: old.character_activations,
-            character_presences: HashMap::new(),
-            interaction_overrides: HashMap::new(),
-            disabled_gateways: old.disabled_gateways,
-            exit_lock: old.exit_lock,
-            day_background_overrides: old.day_background_overrides,
-            owned_tiles: old.owned_tiles,
-            known_characters: old.known_characters,
-            script_variables: old.script_variables,
-            bank_history: Vec::new(),
-            message_script_flows: HashMap::new(),
-        }
-    }
-}
-
-// Byte-for-byte layout of save version 3 (before Player.script_variables and
-// SavedDialogue.call_stack existed).
-#[derive(Deserialize)]
-struct GameSaveV3 {
-    player: PlayerV3,
-    save_name: String,
-    cached_dialogue_state: Option<SavedDialogueV3>,
-    timestamp: u64,
-    thumbnail_png: Option<Vec<u8>>,
-}
-
-#[derive(Deserialize)]
-struct PlayerV3 {
-    save: u64,
-    names: HashMap<String, String>,
-    location: String,
-    building: String,
-    inventory: Vec<Item>,
-    player_stats: PlayerStats,
-    time: u8,
-    active_dialogue: String,
-    in_dialogue: bool,
-    active_quest_id: Option<i32>,
-    in_quest_story_progress: Option<i32>,
-    main_story_progress: i32,
-    character_stats: AllCharacterStats,
-    all_quests: AllProgressV5,
-    dev_mode: bool,
-    phone_dev_mode: bool,
-    dialogue_dev_mode: bool,
-    day_of_the_week: u8,
-    phone_state: PhoneState,
-    character_activations: HashMap<(String, String), CharacterActivation>,
-    disabled_gateways: Vec<DisabledGateway>,
-    exit_lock: bool,
-    day_background_overrides: Vec<String>,
-    owned_tiles: HashMap<(i32, i32), PlayerOwnedTile>,
-    known_characters: HashSet<String>,
-}
-
-impl From<PlayerV3> for Player {
-    fn from(mut old: PlayerV3) -> Self {
-        let words = take_legacy_words(&mut old.names);
-        Player {
-            save: old.save,
-            names: old.names,
-            words,
-            location: old.location,
-            building: old.building,
-            inventory: old.inventory,
-            player_stats: old.player_stats,
-            time: old.time,
-            active_dialogue: old.active_dialogue,
-            in_dialogue: old.in_dialogue,
-            active_quest_id: old.active_quest_id,
-            in_quest_story_progress: old.in_quest_story_progress,
-            main_story_progress: old.main_story_progress,
-            character_stats: old.character_stats,
-            all_quests: old.all_quests.into(),
-            dev_mode: old.dev_mode,
-            phone_dev_mode: old.phone_dev_mode,
-            dialogue_dev_mode: old.dialogue_dev_mode,
-            day_of_the_week: old.day_of_the_week,
-            phone_state: old.phone_state,
-            character_activations: old.character_activations,
-            character_presences: HashMap::new(),
-            interaction_overrides: HashMap::new(),
-            disabled_gateways: old.disabled_gateways,
-            exit_lock: old.exit_lock,
-            day_background_overrides: old.day_background_overrides,
-            owned_tiles: old.owned_tiles,
-            known_characters: old.known_characters,
-            script_variables: HashMap::new(),
-            bank_history: Vec::new(),
-            message_script_flows: HashMap::new(),
-        }
-    }
-}
-
-// Player layout used by headerless saves and version 2. Keeping it explicit lets the new resource
-// capacities migrate without making bincode interpret the old PlayerStats as the new layout.
-#[derive(Deserialize)]
-struct PlayerStatsV2 {
-    money: i64,
-    elixer: i64,
-}
-
-#[derive(Deserialize)]
-struct PlayerV2 {
-    save: u64,
-    names: HashMap<String, String>,
-    location: String,
-    building: String,
-    inventory: Vec<Item>,
-    player_stats: PlayerStatsV2,
-    time: u8,
-    active_dialogue: String,
-    in_dialogue: bool,
-    active_quest_id: Option<i32>,
-    in_quest_story_progress: Option<i32>,
-    main_story_progress: i32,
-    character_stats: AllCharacterStats,
-    all_quests: AllProgressV5,
-    dev_mode: bool,
-    phone_dev_mode: bool,
-    dialogue_dev_mode: bool,
-    day_of_the_week: u8,
-    phone_state: PhoneState,
-    character_activations: HashMap<(String, String), CharacterActivation>,
-    disabled_gateways: Vec<DisabledGateway>,
-    exit_lock: bool,
-    day_background_overrides: Vec<String>,
-    owned_tiles: HashMap<(i32, i32), PlayerOwnedTile>,
-    known_characters: HashSet<String>,
-}
-
-impl From<PlayerV2> for Player {
-    fn from(mut old: PlayerV2) -> Self {
-        let words = take_legacy_words(&mut old.names);
-        Player {
-            save: old.save,
-            names: old.names,
-            words,
-            location: old.location,
-            building: old.building,
-            inventory: old.inventory,
-            player_stats: PlayerStats {
-                money: old.player_stats.money,
-                elixer: old.player_stats.elixer,
-                ..PlayerStats::default()
-            },
-            time: old.time,
-            active_dialogue: old.active_dialogue,
-            in_dialogue: old.in_dialogue,
-            active_quest_id: old.active_quest_id,
-            in_quest_story_progress: old.in_quest_story_progress,
-            main_story_progress: old.main_story_progress,
-            character_stats: old.character_stats,
-            all_quests: old.all_quests.into(),
-            dev_mode: old.dev_mode,
-            phone_dev_mode: old.phone_dev_mode,
-            dialogue_dev_mode: old.dialogue_dev_mode,
-            day_of_the_week: old.day_of_the_week,
-            phone_state: old.phone_state,
-            character_activations: old.character_activations,
-            character_presences: HashMap::new(),
-            interaction_overrides: HashMap::new(),
-            disabled_gateways: old.disabled_gateways,
-            exit_lock: old.exit_lock,
-            day_background_overrides: old.day_background_overrides,
-            owned_tiles: old.owned_tiles,
-            known_characters: old.known_characters,
-            script_variables: HashMap::new(),
-            bank_history: Vec::new(),
-            message_script_flows: HashMap::new(),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct LegacySavedDialogue {
-    current_dialogue_index: usize,
-    choices_history: Vec<(usize, usize)>,
-    dialogue_file_path: String,
-    saved_quest_item_id: Option<i32>,
-    saved_quest_character: Option<String>,
-}
-
-// Versioned save container: magic + format version, then the bincode payload. Bincode is not
-// self-describing, so without this header any change to GameSave would corrupt every existing
-// save into a default player.
-const SAVE_MAGIC: &[u8; 4] = b"SHSV";
-const SAVE_VERSION: u32 = 10;
-
-const LEGACY_WORD_KEYS: &[&str] = &[
-    "mom",
-    "son",
-    "mother",
-    "mothers",
-    "half-brother",
-    "half-sister",
-    "half-sisters",
-    "sister",
-    "sisters",
-    "sis",
-    "father",
-    "dad",
-    "bro",
-    "brother",
-];
-
-fn take_legacy_words(names: &mut HashMap<String, String>) -> HashMap<String, String> {
-    LEGACY_WORD_KEYS
-        .iter()
-        .map(|key| {
-            (
-                (*key).to_string(),
-                names
-                    .remove(*key)
-                    .unwrap_or_else(|| if *key == "mom" { "?" } else { *key }.to_string()),
-            )
-        })
-        .collect()
-}
-
-fn normalize_word_storage(player: &mut Player) {
-    if !player.words.contains_key("mom") {
-        let value = player
-            .names
-            .remove("mom")
-            .unwrap_or_else(|| "?".to_string());
-        player.words.insert("mom".to_string(), value);
-    } else {
-        player.names.remove("mom");
-    }
-}
+const SAVE_MAGIC: &[u8; 4] = crate::save_legacy::SAVE_MAGIC;
+const SAVE_VERSION: u32 = 11;
 
 pub struct SaveSummary {
     pub path: std::path::PathBuf,
@@ -1052,6 +85,7 @@ pub fn sanitize_save_stem(name: &str) -> String {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Player {
     pub save: u64,
     pub names: HashMap<String, String>,
@@ -1059,8 +93,11 @@ pub struct Player {
     pub location: String,
     pub building: String,
     pub inventory: Vec<Item>,
-    pub player_stats: PlayerStats,
-    pub time: u8, // 0 for morning, 1 for afternoon, 2 for evening, 3 for night
+    // Current value of every declared resource. Read and change it through `resource` /
+    // `change_resource` so the configured limits always apply.
+    pub resources: Resources,
+    // Index into tuning.json's time periods (0 = the first period of the day).
+    pub time: u8,
     pub active_dialogue: String,
     pub in_dialogue: bool,
     pub active_quest_id: Option<i32>,
@@ -1068,11 +105,20 @@ pub struct Player {
     pub main_story_progress: i32,
     pub character_stats: AllCharacterStats,
     pub all_quests: AllProgress,
+    // Command-line switches: they describe this run of the program, not the playthrough, so
+    // they are never written into a save.
+    #[serde(skip)]
     pub dev_mode: bool,
+    #[serde(skip)]
     pub phone_dev_mode: bool,
+    #[serde(skip)]
     pub dialogue_dev_mode: bool,
+    // Weekday index, 0..tuning.days_per_week; schedules (`$days`) match against it.
     pub day_of_the_week: u8,
+    // Days slept since the game started; never wraps.
+    pub days_elapsed: u32,
     pub phone_state: PhoneState,
+    #[serde(with = "crate::serde_pairs")]
     pub character_activations: HashMap<(String, String), CharacterActivation>,
     // New authored presence records use stable ids, allowing more than one independently
     // clickable character and more than one schedule at the same building/location. The old map
@@ -1083,17 +129,24 @@ pub struct Player {
     pub disabled_gateways: Vec<DisabledGateway>,
     pub exit_lock: bool,
     pub day_background_overrides: Vec<String>,
+    #[serde(with = "crate::serde_pairs")]
     pub owned_tiles: HashMap<(i32, i32), PlayerOwnedTile>,
     pub known_characters: HashSet<String>,
     // General-purpose script variables written by the $set dialogue directive and read by
     // "$if var <name> ..." conditions. Unset names read as 0.
     pub script_variables: HashMap<String, i64>,
-    // Money ledger shown by the phone's bank app, newest entry last. Added in save version 5;
-    // older saves migrate through PlayerV4 with an empty ledger.
+    // Ledger of the bank resource (presentation.json `bank_resource`) shown by the phone's bank
+    // app, newest entry last.
     pub bank_history: Vec<BankTransaction>,
     // Completed bubbles remain in phone_state.messages. Only resumable script anchors and
     // same-contact queues are stored here.
     pub message_script_flows: HashMap<String, ContactMessageFlowState>,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        default_player()
+    }
 }
 
 // One money change as the bank app displays it. `day`/`time` are the in-game moment the
@@ -1111,24 +164,60 @@ pub struct BankTransaction {
 const BANK_HISTORY_LIMIT: usize = 40;
 
 impl Player {
-    pub fn pay(&mut self, money_cost: i64, elixer_cost: i64, label: &str) -> bool {
-        if self.player_stats.money >= money_cost && self.player_stats.elixer >= elixer_cost {
-            self.player_stats.elixer -= elixer_cost;
-            self.player_stats.money -= money_cost;
-            self.record_bank_transaction(-money_cost, label);
-            true
-        } else {
-            false
+    /// Current value of a resource (0 when it was never set).
+    pub fn resource(&self, id: &str) -> i64 {
+        self.resources
+            .get(&id.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Adds `delta` to a resource, clamped to its configured limits. Returns the change that was
+    /// actually applied.
+    pub fn change_resource(&mut self, id: &str, delta: i64) -> i64 {
+        let id = id.to_ascii_lowercase();
+        let (min, max) = crate::game_config::resource_limits(&id);
+        let before = self.resource(&id);
+        let after = before.saturating_add(delta).clamp(min, max.max(min));
+        self.resources.insert(id, after);
+        after - before
+    }
+
+    /// Sets a resource to `value`, clamped to its configured limits.
+    pub fn set_resource(&mut self, id: &str, value: i64) {
+        let id = id.to_ascii_lowercase();
+        let (min, max) = crate::game_config::resource_limits(&id);
+        self.resources.insert(id, value.clamp(min, max.max(min)));
+    }
+
+    /// Takes every cost at once, or nothing when any of them is unaffordable. A change of the
+    /// bank resource is recorded in the bank ledger under `label`.
+    pub fn pay(&mut self, costs: &[(String, i64)], label: &str) -> bool {
+        if costs
+            .iter()
+            .any(|(id, amount)| *amount > 0 && self.resource(id) < *amount)
+        {
+            return false;
         }
+        for (id, amount) in costs {
+            let applied = self.change_resource(id, -amount);
+            if crate::game_config::is_bank_resource(id) {
+                self.record_bank_transaction(applied, label);
+            }
+        }
+        true
     }
 
     pub fn record_bank_transaction(&mut self, amount: i64, label: &str) {
         if amount == 0 {
             return;
         }
+        let balance_after = crate::game_config::bank_resource()
+            .map(|id| self.resource(id))
+            .unwrap_or(0);
         self.bank_history.push(BankTransaction {
             amount,
-            balance_after: self.player_stats.money,
+            balance_after,
             label: label.to_string(),
             day: self.day_of_the_week,
             time: self.time,
@@ -1136,6 +225,34 @@ impl Player {
         if self.bank_history.len() > BANK_HISTORY_LIMIT {
             let excess = self.bank_history.len() - BANK_HISTORY_LIMIT;
             self.bank_history.drain(0..excess);
+        }
+    }
+
+    /// Moves to the next day: the weekday wraps around tuning.json's `days_per_week`, the
+    /// elapsed-day counter keeps counting.
+    pub fn advance_day(&mut self) {
+        let days_per_week = crate::game_config::get().tuning.days_per_week.max(1);
+        self.day_of_the_week = ((self.day_of_the_week as u32 + 1) % days_per_week as u32) as u8;
+        self.days_elapsed = self.days_elapsed.saturating_add(1);
+    }
+
+    /// Brings a loaded player in line with the current configuration: characters, stats and
+    /// resources added to the game after the save was made get their starting values, and values
+    /// outside changed limits are clamped.
+    pub fn reconcile_with_config(&mut self) {
+        let defaults = default_resources();
+        for (id, value) in defaults {
+            self.resources.entry(id).or_insert(value);
+        }
+        let ids: Vec<String> = self.resources.keys().cloned().collect();
+        for id in ids {
+            let value = self.resource(&id);
+            self.set_resource(&id, value);
+        }
+        self.character_stats.reconcile_with_config();
+        let days_per_week = crate::game_config::get().tuning.days_per_week.max(1);
+        if self.day_of_the_week as u32 >= days_per_week as u32 {
+            self.day_of_the_week = (self.day_of_the_week as u32 % days_per_week as u32) as u8;
         }
     }
 
@@ -1274,20 +391,6 @@ impl InteractionOverride {
     }
 }
 
-pub fn add_player_stats(player_stats: &mut PlayerStats, rewards: &PlayerStats) {
-    player_stats.money =
-        (player_stats.money + rewards.money).clamp(0, player_stats.max_money.max(0));
-    player_stats.elixer =
-        (player_stats.elixer + rewards.elixer).clamp(0, player_stats.max_elixer.max(0));
-    // player_stats.health += rewards.health;
-    // player_stats.energy += rewards.energy;
-    // player_stats.intelligence += rewards.intelligence;
-    // player_stats.strength += rewards.strength;
-    // player_stats.fame += rewards.fame;
-    // player_stats.loyalty += rewards.loyalty;
-    // player_stats.infamy += rewards.infamy;
-}
-
 pub fn add_player_items(player_items: &mut Vec<Item>, rewards: &[Item]) {
     for reward in rewards {
         // Check if an item with the same name already exists
@@ -1384,31 +487,35 @@ fn default_game_save() -> GameSave {
     }
 }
 
-// Write a save to saves/<file_stem>.save with the versioned header.
-pub fn write_game_save(file_stem: &str, save: &GameSave) {
-    let payload: Vec<u8> = match bincode::serialize(save) {
-        Ok(encoded) => encoded,
-        Err(err) => {
-            eprintln!("SAVE FAILED: could not serialize save: {}", err);
-            return;
-        }
-    };
-    let mut encoded = Vec::with_capacity(payload.len() + 8);
+// Write a save to <user dir>/saves/<file_stem>.save. Returns a message describing the failure
+// so callers can tell the player instead of losing the save silently.
+pub fn write_game_save(file_stem: &str, save: &GameSave) -> Result<(), String> {
+    let encoded = encode_game_save(save)?;
+    let saves_dir = crate::paths::saves_dir();
+    std::fs::create_dir_all(&saves_dir)
+        .map_err(|err| format!("could not create {}: {}", saves_dir.display(), err))?;
+    // Atomic write: a crash mid-write must never corrupt the existing save file.
+    let final_path = saves_dir.join(format!("{}.save", file_stem));
+    let tmp_path = final_path.with_extension("save.tmp");
+    std::fs::write(&tmp_path, encoded)
+        .and_then(|_| std::fs::rename(&tmp_path, &final_path))
+        .map_err(|err| format!("could not write {}: {}", final_path.display(), err))?;
+    log::info!("saved game to {}", final_path.display());
+    Ok(())
+}
+
+fn encode_game_save(save: &GameSave) -> Result<Vec<u8>, String> {
+    let json =
+        serde_json::to_vec(save).map_err(|err| format!("could not encode save: {}", err))?;
+    let json_len = u32::try_from(json.len()).map_err(|_| "save is too large".to_string())?;
+    let thumbnail = save.thumbnail_png.as_deref().unwrap_or(&[]);
+    let mut encoded = Vec::with_capacity(12 + json.len() + thumbnail.len());
     encoded.extend_from_slice(SAVE_MAGIC);
     encoded.extend_from_slice(&SAVE_VERSION.to_le_bytes());
-    encoded.extend_from_slice(&payload);
-
-    let _ = std::fs::create_dir_all("saves");
-    // Atomic write: a crash mid-write must never corrupt the existing save file.
-    let final_path = format!("saves/{}.save", file_stem);
-    let tmp_path = format!("{}.tmp", final_path);
-    let result =
-        std::fs::write(&tmp_path, encoded).and_then(|_| std::fs::rename(&tmp_path, &final_path));
-    if let Err(err) = result {
-        eprintln!("SAVE FAILED: could not write {}: {}", final_path, err);
-    } else {
-        println!("Saved game to {}", final_path);
-    }
+    encoded.extend_from_slice(&json_len.to_le_bytes());
+    encoded.extend_from_slice(&json);
+    encoded.extend_from_slice(thumbnail);
+    Ok(encoded)
 }
 
 // Build and write a save in one step.
@@ -1418,7 +525,7 @@ pub fn save_game(
     file_stem: &str,
     save_name: &str,
     thumbnail_png: Option<Vec<u8>>,
-) {
+) -> Result<(), String> {
     let save = GameSave {
         player: player.clone(),
         save_name: save_name.to_string(),
@@ -1426,129 +533,38 @@ pub fn save_game(
         timestamp: unix_now(),
         thumbnail_png,
     };
-    write_game_save(file_stem, &save);
-}
-
-// Legacy-signature autosave used by code paths that have no thumbnail (phone save app, exits).
-#[allow(dead_code)]
-pub fn save_player(player: &Player, cached_dialogue_state: Option<SavedDialogue>) {
-    let stem = player.save.to_string();
-    save_game(player, cached_dialogue_state, &stem, "Autosave", None);
+    write_game_save(file_stem, &save)
 }
 
 fn decode_game_save(bytes: &[u8]) -> Option<GameSave> {
-    if bytes.len() > 8 && &bytes[0..4] == SAVE_MAGIC {
-        let version = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
-        let mut save = match version {
-            SAVE_VERSION => bincode::deserialize(&bytes[8..]).ok(),
-            9 => {
-                let old: GameSaveV9 = bincode::deserialize(&bytes[8..]).ok()?;
-                Some(GameSave {
-                    player: old.player.into(),
-                    save_name: old.save_name,
-                    cached_dialogue_state: old.cached_dialogue_state,
-                    timestamp: old.timestamp,
-                    thumbnail_png: old.thumbnail_png,
-                })
+    let mut save = if bytes.len() >= 12
+        && &bytes[0..4] == SAVE_MAGIC
+        && u32::from_le_bytes(bytes[4..8].try_into().ok()?) == SAVE_VERSION
+    {
+        let json_len = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
+        let json = bytes.get(12..12 + json_len)?;
+        let mut save: GameSave = match serde_json::from_slice(json) {
+            Ok(save) => save,
+            Err(err) => {
+                log::warn!("save could not be read: {}", err);
+                return None;
             }
-            8 => {
-                let old: GameSaveV8 = bincode::deserialize(&bytes[8..]).ok()?;
-                Some(GameSave {
-                    player: old.player.into(),
-                    save_name: old.save_name,
-                    cached_dialogue_state: old.cached_dialogue_state,
-                    timestamp: old.timestamp,
-                    thumbnail_png: old.thumbnail_png,
-                })
+        };
+        let thumbnail = &bytes[12 + json_len..];
+        save.thumbnail_png = (!thumbnail.is_empty()).then(|| thumbnail.to_vec());
+        save
+    } else {
+        // Saves from before the JSON format: decode the frozen bincode layout, then upgrade it.
+        let legacy = crate::save_legacy::decode_game_save(bytes)?;
+        match crate::save_legacy::upgrade(legacy) {
+            Ok(save) => save,
+            Err(err) => {
+                log::warn!("old save could not be upgraded: {}", err);
+                return None;
             }
-            6 => {
-                let old: GameSaveV6 = bincode::deserialize(&bytes[8..]).ok()?;
-                Some(GameSave {
-                    player: old.player.into(),
-                    save_name: old.save_name,
-                    cached_dialogue_state: old.cached_dialogue_state,
-                    timestamp: old.timestamp,
-                    thumbnail_png: old.thumbnail_png,
-                })
-            }
-            7 => {
-                let old: GameSaveV7 = bincode::deserialize(&bytes[8..]).ok()?;
-                Some(GameSave {
-                    player: old.player.into(),
-                    save_name: old.save_name,
-                    cached_dialogue_state: old.cached_dialogue_state,
-                    timestamp: old.timestamp,
-                    thumbnail_png: old.thumbnail_png,
-                })
-            }
-            5 => {
-                let old: GameSaveV5 = bincode::deserialize(&bytes[8..]).ok()?;
-                Some(GameSave {
-                    player: old.player.into(),
-                    save_name: old.save_name,
-                    cached_dialogue_state: old.cached_dialogue_state,
-                    timestamp: old.timestamp,
-                    thumbnail_png: old.thumbnail_png,
-                })
-            }
-            4 => {
-                let old: GameSaveV4 = bincode::deserialize(&bytes[8..]).ok()?;
-                Some(GameSave {
-                    player: old.player.into(),
-                    save_name: old.save_name,
-                    cached_dialogue_state: old.cached_dialogue_state,
-                    timestamp: old.timestamp,
-                    thumbnail_png: old.thumbnail_png,
-                })
-            }
-            3 => {
-                let old: GameSaveV3 = bincode::deserialize(&bytes[8..]).ok()?;
-                Some(GameSave {
-                    player: old.player.into(),
-                    save_name: old.save_name,
-                    cached_dialogue_state: old.cached_dialogue_state.map(Into::into),
-                    timestamp: old.timestamp,
-                    thumbnail_png: old.thumbnail_png,
-                })
-            }
-            2 => {
-                let old: GameSaveV2 = bincode::deserialize(&bytes[8..]).ok()?;
-                Some(GameSave {
-                    player: old.player.into(),
-                    save_name: old.save_name,
-                    cached_dialogue_state: old.cached_dialogue_state.map(Into::into),
-                    timestamp: old.timestamp,
-                    thumbnail_png: old.thumbnail_png,
-                })
-            }
-            _ => {
-                eprintln!("save has unknown version {}", version);
-                None
-            }
-        }?;
-        normalize_word_storage(&mut save.player);
-        save.player.phone_state.messages.normalize_contact_threads();
-        crate::message_script::normalize_flow_contacts(&mut save.player.message_script_flows);
-        return Some(save);
-    }
-    // Headerless file: a save from before the versioned format. Migrate it.
-    let legacy: LegacyGameSave = bincode::deserialize(bytes).ok()?;
-    let mut save = GameSave {
-        player: legacy.player.into(),
-        save_name: legacy.save_name,
-        cached_dialogue_state: legacy.cached_dialogue_state.map(|old| {
-            SavedDialogue::from_legacy(
-                old.current_dialogue_index,
-                old.choices_history,
-                old.dialogue_file_path,
-                old.saved_quest_item_id,
-                old.saved_quest_character,
-            )
-        }),
-        timestamp: 0,
-        thumbnail_png: None,
+        }
     };
-    normalize_word_storage(&mut save.player);
+    save.player.reconcile_with_config();
     save.player.phone_state.messages.normalize_contact_threads();
     crate::message_script::normalize_flow_contacts(&mut save.player.message_script_flows);
     Some(save)
@@ -1561,14 +577,11 @@ pub fn read_save_file(path: &std::path::Path) -> Option<GameSave> {
 
 #[allow(dead_code)] // Convenience API retained for alternate quick-load front ends.
 pub fn read_quicksave() -> Option<GameSave> {
-    read_save_file(std::path::Path::new(&format!(
-        "saves/{}.save",
-        QUICKSAVE_STEM
-    )))
+    read_save_file(&crate::paths::saves_dir().join(format!("{}.save", QUICKSAVE_STEM)))
 }
 
 fn save_file_paths() -> Vec<std::path::PathBuf> {
-    let Ok(entries) = std::fs::read_dir("saves") else {
+    let Ok(entries) = std::fs::read_dir(crate::paths::saves_dir()) else {
         return Vec::new();
     };
     entries
@@ -1649,8 +662,8 @@ pub fn delete_save(path: &std::path::Path) -> std::io::Result<()> {
 // Specific save by legacy numeric id, or the most recent save of any kind (continue).
 pub fn read_player(save: Option<&u64>) -> GameSave {
     let mut game_save = if let Some(save) = save {
-        let path = format!("saves/{}.save", save);
-        read_save_file(std::path::Path::new(&path)).unwrap_or_else(default_game_save)
+        let path = crate::paths::saves_dir().join(format!("{}.save", save));
+        read_save_file(&path).unwrap_or_else(default_game_save)
     } else {
         list_saves()
             .first()
@@ -1662,11 +675,19 @@ pub fn read_player(save: Option<&u64>) -> GameSave {
 }
 
 fn sync_tile_purchase_variables(player: &mut Player) {
-    let map_name = &crate::game_config::get().new_game.map;
+    if crate::game_config::get().world_rules.overworld_mode != "tilemap" {
+        return;
+    }
+    let map_name = crate::tilemapstate::configured_map_name();
     let Ok(map) = crate::mapdef::load_map_definition(map_name) else {
         return;
     };
-    for development in map.developments {
+    sync_tile_purchase_variables_from(player, &map);
+}
+
+// A tile bought before its development declared `purchase_variable` still sets it.
+fn sync_tile_purchase_variables_from(player: &mut Player, map: &crate::mapdef::MapDefinition) {
+    for development in map.developments.iter().cloned() {
         let Some(variable) = development.purchase_variable else {
             continue;
         };
@@ -1682,50 +703,73 @@ fn sync_tile_purchase_variables(player: &mut Player) {
 }
 
 pub fn alter_player_names(player: &mut Player, character: &str, new_name: &str) {
-    // `mom` used to live in the names map. Keep old dialogue scripts working while storing and
-    // formatting it as the common noun it is.
-    if character == "mom" {
-        alter_player_words(player, character, new_name);
-        return;
-    }
-
-    // Sanitize new_name: trim spaces and remove newlines
     let sanitized_name = new_name.trim().replace(['\n', '\r'], "");
-
-    println!("Before alteration: {:?}", player.names);
-
     if let Some(name) = player.names.get_mut(character) {
-        *name = sanitized_name.clone();
-        println!("Altered name of {} to {}", character, sanitized_name);
+        *name = sanitized_name;
+    } else if player.words.contains_key(character) {
+        // A `$change_name` aimed at a replaceable word (older scripts did this) edits the word.
+        alter_player_words(player, character, &sanitized_name);
     } else {
-        println!("Character '{}' not found in names map!", character);
+        log::warn!(
+            "$change_name: '{}' is not declared in new_game.json names",
+            character
+        );
     }
-
-    println!("Sanitized name: {}", sanitized_name);
-
-    println!("After alteration: {:?}", player.names);
 }
 
 pub fn alter_player_words(player: &mut Player, word: &str, new_word: &str) {
     let sanitized_word = new_word.trim().replace(['\n', '\r'], "");
-
     if let Some(value) = player.words.get_mut(word) {
         *value = sanitized_word.clone();
-    } else if word == "mom" {
-        player
-            .words
-            .insert(word.to_string(), sanitized_word.clone());
     } else {
-        println!("Word '{}' not found in words map!", word);
+        log::warn!(
+            "$change_word: '{}' is not declared in new_game.json words",
+            word
+        );
+        return;
     }
+    apply_word_rules(player, word, &sanitized_word);
+}
 
-    if word == "mom" {
-        if sanitized_word.to_lowercase() != "mom" && sanitized_word.to_lowercase() != "mother" {
-            step_names(player);
-        } else {
-            regular_names(player);
+// new_game.json `word_rules`: changing one word can rewrite a set of related words, e.g. naming
+// a character "Alice" instead of "mom" can turn "sister" into "stepsister" everywhere.
+fn apply_word_rules(player: &mut Player, word: &str, value: &str) {
+    apply_word_rules_from(&crate::game_config::get().new_game.word_rules, player, word, value);
+}
+
+fn apply_word_rules_from(
+    rules: &[crate::game_config::WordRule],
+    player: &mut Player,
+    word: &str,
+    value: &str,
+) {
+    for rule in rules {
+        if !rule.word.eq_ignore_ascii_case(word) {
+            continue;
+        }
+        let matched = rule
+            .values
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(value));
+        let replacements = if matched { &rule.then } else { &rule.otherwise };
+        for (key, replacement) in replacements {
+            player.words.insert(key.clone(), replacement.clone());
         }
     }
+}
+
+// Starting value of every declared resource.
+pub(crate) fn default_resources() -> Resources {
+    crate::game_config::get()
+        .presentation
+        .resources
+        .iter()
+        .map(|resource| {
+            let id = resource.id.to_ascii_lowercase();
+            let initial = crate::game_config::resource_initial(&id);
+            (id, initial)
+        })
+        .collect()
 }
 
 pub(crate) fn default_player() -> Player {
@@ -1765,12 +809,7 @@ pub(crate) fn default_player() -> Player {
                 amount: item.amount,
             })
             .collect(),
-        player_stats: PlayerStats {
-            money: seed.money,
-            elixer: seed.elixer,
-            max_money: seed.max_money,
-            max_elixer: seed.max_elixer,
-        },
+        resources: default_resources(),
         all_quests: get_first_quest(),
         time: seed.time,
         active_dialogue: seed.dialogue.clone(),
@@ -1783,6 +822,7 @@ pub(crate) fn default_player() -> Player {
         phone_dev_mode: false,
         dialogue_dev_mode: false,
         day_of_the_week: seed.day,
+        days_elapsed: 0,
         phone_state: get_default_phone_state(),
         character_activations: HashMap::new(),
         character_presences: HashMap::new(),
@@ -1798,69 +838,6 @@ pub(crate) fn default_player() -> Player {
     }
 }
 
-fn step_names(player: &mut Player) {
-    alter_player_words(player, "son", "stepson");
-
-    alter_player_words(player, "mother", "stepmother");
-    alter_player_words(player, "mothers", "stepmothers");
-
-    alter_player_words(player, "half-brother", "adopted brother");
-
-    alter_player_words(player, "half-sister", "adopted sister");
-    alter_player_words(player, "half-sisters", "adopted sisters");
-
-    alter_player_words(player, "sister", "stepsister");
-    alter_player_words(player, "sisters", "stepsisters");
-
-    alter_player_words(player, "sis", "stepsis");
-
-    alter_player_words(player, "father", "stepfather");
-    alter_player_words(player, "dad", "stepdad");
-
-    alter_player_words(player, "bro", "stepbro");
-    alter_player_words(player, "brother", "stepbrother");
-}
-
-fn regular_names(player: &mut Player) {
-    player.words.insert("son".to_string(), "son".to_string());
-
-    player
-        .words
-        .insert("mother".to_string(), "mother".to_string());
-    player
-        .words
-        .insert("mothers".to_string(), "mothers".to_string());
-
-    player
-        .words
-        .insert("half-brother".to_string(), "half-brother".to_string());
-
-    player
-        .words
-        .insert("half-sister".to_string(), "half-sister".to_string());
-    player
-        .words
-        .insert("half-sisters".to_string(), "half-sisters".to_string());
-
-    player
-        .words
-        .insert("sister".to_string(), "sister".to_string());
-    player
-        .words
-        .insert("sisters".to_string(), "sisters".to_string());
-    player.words.insert("sis".to_string(), "sis".to_string());
-
-    player
-        .words
-        .insert("father".to_string(), "father".to_string());
-    player.words.insert("dad".to_string(), "dad".to_string());
-
-    player.words.insert("bro".to_string(), "bro".to_string());
-    player
-        .words
-        .insert("brother".to_string(), "brother".to_string());
-}
-
 #[cfg(test)]
 mod bank_ledger_tests {
     use super::*;
@@ -1869,65 +846,101 @@ mod bank_ledger_tests {
     use crate::script_ir::parse_condition_expr;
 
     #[test]
-    fn changing_mom_keeps_relationship_terms_in_words() {
+    fn word_rules_rewrite_related_words() {
         let mut player = default_player();
+        for (key, value) in [("mom", "mom"), ("sister", "sister"), ("son", "son")] {
+            player.words.insert(key.to_string(), value.to_string());
+        }
+        let rule = crate::game_config::WordRule {
+            word: "mom".to_string(),
+            values: vec!["mom".to_string(), "mother".to_string()],
+            then: [("sister", "sister"), ("son", "son")]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            otherwise: [("sister", "stepsister"), ("son", "stepson")]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        };
 
-        alter_player_words(&mut player, "mom", "Alice");
-        assert_eq!(player.words.get("mom").map(String::as_str), Some("Alice"));
-        assert_eq!(
-            player.words.get("mother").map(String::as_str),
-            Some("stepmother")
-        );
+        player.words.insert("mom".to_string(), "Alice".to_string());
+        apply_word_rules_from(std::slice::from_ref(&rule), &mut player, "mom", "Alice");
+        assert_eq!(player.words["sister"], "stepsister");
+        assert_eq!(player.words["son"], "stepson");
+
+        apply_word_rules_from(std::slice::from_ref(&rule), &mut player, "mom", "Mother");
+        assert_eq!(player.words["sister"], "sister");
+        assert_eq!(player.words["son"], "son");
+    }
+
+    #[test]
+    fn change_name_on_a_word_edits_the_word() {
+        let mut player = default_player();
+        player.words.insert("mom".to_string(), "mom".to_string());
+        alter_player_names(&mut player, "mom", "  Mother \n");
+        assert_eq!(player.words["mom"], "Mother");
         assert!(!player.names.contains_key("mom"));
-        assert!(!player.names.contains_key("mother"));
-
-        alter_player_words(&mut player, "mom", "mother");
         assert_eq!(
-            player.words.get("mother").map(String::as_str),
-            Some("mother")
-        );
-        assert_eq!(player.words.get("son").map(String::as_str), Some("son"));
-        assert!(!player.names.contains_key("son"));
-
-        // Old scripts using $change_name mom still delegate to the noun path.
-        alter_player_names(&mut player, "mom", "mom");
-        assert_eq!(player.words.get("mom").map(String::as_str), Some("mom"));
-        assert_eq!(
-            crate::dialogue::replace_text_placeholders(
-                "My [mom] couldn't get over his death.",
-                &player
-            ),
-            "My mom couldn't get over his death."
+            crate::dialogue::replace_text_placeholders("My [mom] called.", &player),
+            "My mother called."
         );
     }
 
     #[test]
     fn purchasing_a_tile_sets_its_configured_script_variable() {
         let mut player = default_player();
-        player
-            .script_variables
-            .insert("rose_house_bought".into(), 0);
+        player.script_variables.insert("harbor_bought".into(), 0);
 
         player.purchase_tile(
             6,
             12,
             PlayerOwnedTile { tile_level: 0 },
-            Some("rose_house_bought"),
+            Some("harbor_bought"),
         );
 
         assert!(player.owned_tiles.contains_key(&(6, 12)));
-        assert_eq!(player.script_variables.get("rose_house_bought"), Some(&1));
+        assert_eq!(player.script_variables.get("harbor_bought"), Some(&1));
     }
 
     #[test]
     fn configured_purchase_variables_backfill_from_owned_tiles() {
+        let mut map = crate::mapdef::load_map_definition("island").unwrap();
+        map.developments.push(
+            serde_json::from_value(serde_json::json!({
+                "x": 6, "y": 12, "max_level": 1, "mandated_building": null, "name": null,
+                "development_time_seconds": 0.0, "purchase_variable": "harbor_bought"
+            }))
+            .unwrap(),
+        );
         let mut player = default_player();
-        player.script_variables.remove("rose_house_bought");
+        player.script_variables.remove("harbor_bought");
         player.receive_tile(6, 12, PlayerOwnedTile { tile_level: 0 });
 
-        sync_tile_purchase_variables(&mut player);
+        sync_tile_purchase_variables_from(&mut player, &map);
 
-        assert_eq!(player.script_variables.get("rose_house_bought"), Some(&1));
+        assert_eq!(player.script_variables.get("harbor_bought"), Some(&1));
+    }
+
+    #[test]
+    fn resources_are_clamped_to_their_configured_limits() {
+        let mut player = default_player();
+        player.set_resource("money", 10);
+        assert_eq!(player.change_resource("money", -50), -10);
+        assert_eq!(player.resource("money"), 0);
+        let (_, max) = crate::game_config::resource_limits("money");
+        player.set_resource("money", max);
+        assert_eq!(player.change_resource("money", 1), 0);
+    }
+
+    #[test]
+    fn days_wrap_around_the_configured_week() {
+        let mut player = default_player();
+        player.day_of_the_week = crate::game_config::get().tuning.days_per_week - 1;
+        let elapsed = player.days_elapsed;
+        player.advance_day();
+        assert_eq!(player.day_of_the_week, 0);
+        assert_eq!(player.days_elapsed, elapsed + 1);
     }
 
     #[test]
@@ -1944,270 +957,15 @@ mod bank_ledger_tests {
         assert_eq!(player.bank_history.len(), 40);
         assert_eq!(player.bank_history.last().unwrap().label, "t44");
 
-        player.player_stats.money = 100;
-        assert!(player.pay(30, 0, "Snack"));
+        player.set_resource("money", 100);
+        assert!(player.pay(&[("money".to_string(), 30)], "Snack"));
         let last = player.bank_history.last().unwrap();
         assert_eq!(last.amount, -30);
         assert_eq!(last.balance_after, 70);
 
         // A refused payment must not create a ledger entry.
-        assert!(!player.pay(1000, 0, "Too expensive"));
+        assert!(!player.pay(&[("money".to_string(), 1000)], "Too expensive"));
         assert_eq!(player.bank_history.last().unwrap().label, "Snack");
-    }
-
-    // bank_history was added in save version 5; a version-4 byte stream must still decode,
-    // arriving with an empty ledger and everything else intact.
-    #[test]
-    fn version_4_saves_migrate_with_empty_ledger() {
-        let player = default_player();
-        let v4 = PlayerV4 {
-            save: player.save,
-            names: player.names.clone(),
-            location: player.location.clone(),
-            building: player.building.clone(),
-            inventory: player.inventory.clone(),
-            player_stats: player.player_stats.clone(),
-            time: player.time,
-            active_dialogue: player.active_dialogue.clone(),
-            in_dialogue: player.in_dialogue,
-            active_quest_id: player.active_quest_id,
-            in_quest_story_progress: player.in_quest_story_progress,
-            main_story_progress: player.main_story_progress,
-            character_stats: player.character_stats.clone(),
-            all_quests: AllProgressV5::from(&player.all_quests),
-            dev_mode: player.dev_mode,
-            phone_dev_mode: player.phone_dev_mode,
-            dialogue_dev_mode: player.dialogue_dev_mode,
-            day_of_the_week: player.day_of_the_week,
-            phone_state: player.phone_state.clone(),
-            character_activations: player.character_activations.clone(),
-            disabled_gateways: player.disabled_gateways.clone(),
-            exit_lock: player.exit_lock,
-            day_background_overrides: player.day_background_overrides.clone(),
-            owned_tiles: player.owned_tiles.clone(),
-            known_characters: player.known_characters.clone(),
-            script_variables: player.script_variables.clone(),
-        };
-        let save = GameSaveV4 {
-            player: v4,
-            save_name: "migration-test".to_string(),
-            cached_dialogue_state: None,
-            timestamp: 7,
-            thumbnail_png: None,
-        };
-
-        let payload = bincode::serialize(&save).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(SAVE_MAGIC);
-        bytes.extend_from_slice(&4u32.to_le_bytes());
-        bytes.extend_from_slice(&payload);
-
-        let decoded = decode_game_save(&bytes).expect("version 4 save must still decode");
-        assert!(decoded.player.bank_history.is_empty());
-        assert_eq!(decoded.player.player_stats.money, player.player_stats.money);
-        assert_eq!(decoded.save_name, "migration-test");
-        assert_eq!(decoded.timestamp, 7);
-    }
-
-    #[test]
-    fn version_5_saves_migrate_with_empty_quest_activation_conditions() {
-        let mut player = default_player();
-        player.record_bank_transaction(25, "Migration test");
-        let v5 = PlayerV5 {
-            save: player.save,
-            names: player.names.clone(),
-            location: player.location.clone(),
-            building: player.building.clone(),
-            inventory: player.inventory.clone(),
-            player_stats: player.player_stats.clone(),
-            time: player.time,
-            active_dialogue: player.active_dialogue.clone(),
-            in_dialogue: player.in_dialogue,
-            active_quest_id: player.active_quest_id,
-            in_quest_story_progress: player.in_quest_story_progress,
-            main_story_progress: player.main_story_progress,
-            character_stats: player.character_stats.clone(),
-            all_quests: AllProgressV5::from(&player.all_quests),
-            dev_mode: player.dev_mode,
-            phone_dev_mode: player.phone_dev_mode,
-            dialogue_dev_mode: player.dialogue_dev_mode,
-            day_of_the_week: player.day_of_the_week,
-            phone_state: player.phone_state.clone(),
-            character_activations: player.character_activations.clone(),
-            disabled_gateways: player.disabled_gateways.clone(),
-            exit_lock: player.exit_lock,
-            day_background_overrides: player.day_background_overrides.clone(),
-            owned_tiles: player.owned_tiles.clone(),
-            known_characters: player.known_characters.clone(),
-            script_variables: player.script_variables.clone(),
-            bank_history: player.bank_history.clone(),
-        };
-        let save = GameSaveV5 {
-            player: v5,
-            save_name: "v5-migration-test".to_string(),
-            cached_dialogue_state: None,
-            timestamp: 8,
-            thumbnail_png: None,
-        };
-
-        let payload = bincode::serialize(&save).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(SAVE_MAGIC);
-        bytes.extend_from_slice(&5u32.to_le_bytes());
-        bytes.extend_from_slice(&payload);
-
-        let decoded = decode_game_save(&bytes).expect("version 5 save must still decode");
-        assert!(decoded.player.all_quests.activation_conditions.is_empty());
-        assert_eq!(decoded.player.bank_history.len(), 1);
-        assert_eq!(decoded.player.bank_history[0].label, "Migration test");
-        assert_eq!(decoded.save_name, "v5-migration-test");
-        assert_eq!(decoded.timestamp, 8);
-    }
-
-    #[test]
-    fn version_6_saves_migrate_with_empty_message_script_flows() {
-        let player = default_player();
-        let save = GameSaveV6 {
-            player: PlayerV6::from(&player),
-            save_name: "v6-message-migration".to_string(),
-            cached_dialogue_state: None,
-            timestamp: 10,
-            thumbnail_png: None,
-        };
-        let payload = bincode::serialize(&save).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(SAVE_MAGIC);
-        bytes.extend_from_slice(&6u32.to_le_bytes());
-        bytes.extend_from_slice(&payload);
-
-        let decoded = decode_game_save(&bytes).expect("version 6 save must still decode");
-        assert!(decoded.player.message_script_flows.is_empty());
-        assert_eq!(decoded.save_name, "v6-message-migration");
-    }
-
-    #[test]
-    fn version_7_saves_migrate_with_empty_interaction_state() {
-        let player = default_player();
-        let save = GameSaveV7 {
-            player: PlayerV7::from(&player),
-            save_name: "v7-interaction-migration".to_string(),
-            cached_dialogue_state: None,
-            timestamp: 12,
-            thumbnail_png: None,
-        };
-        let payload = bincode::serialize(&save).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(SAVE_MAGIC);
-        bytes.extend_from_slice(&7u32.to_le_bytes());
-        bytes.extend_from_slice(&payload);
-
-        let decoded = decode_game_save(&bytes).expect("version 7 save must still decode");
-        assert!(decoded.player.character_presences.is_empty());
-        assert!(decoded.player.interaction_overrides.is_empty());
-        assert_eq!(decoded.save_name, "v7-interaction-migration");
-    }
-
-    #[test]
-    fn version_8_saves_migrate_presences_without_stage_positions() {
-        let mut player = default_player();
-        player.character_presences.insert(
-            "mina-evening".to_string(),
-            CharacterPresence {
-                id: "mina-evening".to_string(),
-                character: "mina".to_string(),
-                displayed_characters: vec![("mina".to_string(), "default".to_string())],
-                building: "mina_home".to_string(),
-                location: "living_room".to_string(),
-                times: vec![2],
-                days: None,
-                dialogue_id: None,
-                priority: 5,
-                condition: None,
-                // Dropped by the V8 freeze: the old layout had no position field.
-                position: Some("left".to_string()),
-            },
-        );
-        let save = GameSaveV8 {
-            player: PlayerV8::from(&player),
-            save_name: "v8-staging-migration".to_string(),
-            cached_dialogue_state: None,
-            timestamp: 13,
-            thumbnail_png: None,
-        };
-        let payload = bincode::serialize(&save).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(SAVE_MAGIC);
-        bytes.extend_from_slice(&8u32.to_le_bytes());
-        bytes.extend_from_slice(&payload);
-
-        let decoded = decode_game_save(&bytes).expect("version 8 save must still decode");
-        let presence = &decoded.player.character_presences["mina-evening"];
-        assert_eq!(presence.character, "mina");
-        assert_eq!(presence.position, None);
-        assert!(decoded.player.all_quests.step_staging.is_empty());
-        assert_eq!(decoded.save_name, "v8-staging-migration");
-    }
-
-    #[test]
-    fn version_9_saves_move_relationship_nouns_out_of_names() {
-        let player = default_player();
-        let mut legacy_player = PlayerV9::from(&player);
-        legacy_player
-            .names
-            .insert("mother".to_string(), "stepmother".to_string());
-        legacy_player
-            .names
-            .insert("son".to_string(), "stepson".to_string());
-        let save = GameSaveV9 {
-            player: legacy_player,
-            save_name: "v9-word-migration".to_string(),
-            cached_dialogue_state: None,
-            timestamp: 14,
-            thumbnail_png: None,
-        };
-        let payload = bincode::serialize(&save).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(SAVE_MAGIC);
-        bytes.extend_from_slice(&9u32.to_le_bytes());
-        bytes.extend_from_slice(&payload);
-
-        let decoded = decode_game_save(&bytes).expect("version 9 save must still decode");
-        assert_eq!(
-            decoded.player.words.get("mother").map(String::as_str),
-            Some("stepmother")
-        );
-        assert_eq!(
-            decoded.player.words.get("son").map(String::as_str),
-            Some("stepson")
-        );
-        assert!(!decoded.player.names.contains_key("mother"));
-        assert_eq!(decoded.save_name, "v9-word-migration");
-    }
-
-    #[test]
-    fn version_10_saves_from_the_initial_word_feature_move_mom_to_words() {
-        let mut player = default_player();
-        player.words.remove("mom");
-        player.names.insert("mom".to_string(), "mother".to_string());
-        let save = GameSave {
-            player,
-            save_name: "v10-mom-repair".to_string(),
-            cached_dialogue_state: None,
-            timestamp: 15,
-            thumbnail_png: None,
-        };
-        let payload = bincode::serialize(&save).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(SAVE_MAGIC);
-        bytes.extend_from_slice(&SAVE_VERSION.to_le_bytes());
-        bytes.extend_from_slice(&payload);
-
-        let decoded = decode_game_save(&bytes).expect("version 10 save must still decode");
-        assert_eq!(
-            decoded.player.words.get("mom").map(String::as_str),
-            Some("mother")
-        );
-        assert!(!decoded.player.names.contains_key("mom"));
     }
 
     #[test]
@@ -2231,11 +989,7 @@ mod bank_ledger_tests {
             timestamp: 11,
             thumbnail_png: None,
         };
-        let payload = bincode::serialize(&save).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(SAVE_MAGIC);
-        bytes.extend_from_slice(&SAVE_VERSION.to_le_bytes());
-        bytes.extend_from_slice(&payload);
+        let bytes = encode_game_save(&save).unwrap();
 
         let decoded = decode_game_save(&bytes).expect("current save must decode");
         assert_eq!(
@@ -2289,11 +1043,7 @@ mod bank_ledger_tests {
             timestamp: 13,
             thumbnail_png: None,
         };
-        let payload = bincode::serialize(&save).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(SAVE_MAGIC);
-        bytes.extend_from_slice(&SAVE_VERSION.to_le_bytes());
-        bytes.extend_from_slice(&payload);
+        let bytes = encode_game_save(&save).unwrap();
 
         let decoded = decode_game_save(&bytes).expect("current interaction save must decode");
         assert_eq!(decoded.player.character_presences.len(), 1);
@@ -2321,11 +1071,7 @@ mod bank_ledger_tests {
             thumbnail_png: None,
         };
 
-        let payload = bincode::serialize(&save).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(SAVE_MAGIC);
-        bytes.extend_from_slice(&SAVE_VERSION.to_le_bytes());
-        bytes.extend_from_slice(&payload);
+        let bytes = encode_game_save(&save).unwrap();
 
         let mut decoded = decode_game_save(&bytes).expect("current save must decode");
         let condition = decoded
@@ -2381,10 +1127,10 @@ mod bank_ledger_tests {
         let mut player = default_player();
         player.phone_state.messages.messages = HashMap::from([
             (
-                "rose".to_string(),
+                "ava".to_string(),
                 MessagesBySender {
                     messages: vec![Message {
-                        sender: "rose".to_string(),
+                        sender: "ava".to_string(),
                         message: "one".to_string(),
                         timestamp: 1,
                         ..Message::default()
@@ -2393,10 +1139,10 @@ mod bank_ledger_tests {
                 },
             ),
             (
-                "Rose".to_string(),
+                "Ava".to_string(),
                 MessagesBySender {
                     messages: vec![Message {
-                        sender: "Rose".to_string(),
+                        sender: "Ava".to_string(),
                         message: "two".to_string(),
                         timestamp: 2,
                         ..Message::default()
@@ -2412,20 +1158,16 @@ mod bank_ledger_tests {
             timestamp: 10,
             thumbnail_png: None,
         };
-        let payload = bincode::serialize(&save).unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(SAVE_MAGIC);
-        bytes.extend_from_slice(&SAVE_VERSION.to_le_bytes());
-        bytes.extend_from_slice(&payload);
+        let bytes = encode_game_save(&save).unwrap();
 
         let decoded = decode_game_save(&bytes).expect("current save must decode");
         assert_eq!(decoded.player.phone_state.messages.messages.len(), 1);
-        let thread = &decoded.player.phone_state.messages.messages["Rose"];
+        let thread = &decoded.player.phone_state.messages.messages["Ava"];
         assert_eq!(thread.messages.len(), 2);
         assert!(thread
             .messages
             .iter()
-            .all(|message| message.sender == "Rose"));
+            .all(|message| message.sender == "Ava"));
     }
 }
 
@@ -2437,7 +1179,7 @@ mod save_migration_tests {
     // developer's actual saves when they exist and is a no-op in a clean checkout.
     #[test]
     fn existing_save_files_migrate() {
-        let Ok(entries) = std::fs::read_dir("saves") else {
+        let Ok(entries) = std::fs::read_dir(crate::paths::saves_dir()) else {
             return;
         };
         for entry in entries.filter_map(Result::ok) {
@@ -2455,7 +1197,7 @@ mod save_migration_tests {
                     assert!(save.player.all_quests.activation_conditions.is_empty());
                 }
             }
-            println!("migrated {} ok (name: {})", path.display(), save.save_name);
+            log::info!("migrated {} ok (name: {})", path.display(), save.save_name);
         }
     }
 }

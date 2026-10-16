@@ -1,5 +1,3 @@
-use std::any::Any;
-
 use ggez::event::MouseButton;
 use ggez::graphics;
 use ggez::input::keyboard::{KeyCode, KeyInput};
@@ -14,13 +12,13 @@ use crate::player::Player;
 use crate::{GameState, GameStateType, Shaders, UIChange};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct MiniGameOptions {
+pub struct MiniGameOptions {
     pub allow_escape_to_world: bool,
     pub return_to: MiniGameReturnTarget,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum MiniGameReturnTarget {
+pub enum MiniGameReturnTarget {
     #[default]
     World,
     Dialogue,
@@ -62,10 +60,6 @@ impl MiniGameState {
 
     pub(crate) fn allows_escape_to_world(&self) -> bool {
         self.options.allow_escape_to_world
-    }
-
-    pub(crate) fn returns_to_dialogue(&self) -> bool {
-        self.options.return_to == MiniGameReturnTarget::Dialogue
     }
 
     fn return_state(&self) -> GameStateType {
@@ -206,12 +200,17 @@ impl GameState for MiniGameState {
         self.requested_state.clone()
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
+    fn label(&self) -> String {
+        format!("minigame:{}", self.id())
     }
 
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+    fn dev_shortcuts(&self) -> Vec<String> {
+        vec![if self.allows_escape_to_world() {
+            "Esc: leave minigame early"
+        } else {
+            "Esc: disabled for this minigame"
+        }
+        .to_string()]
     }
 
     fn request_ui_change(&mut self) -> Option<UIChange> {

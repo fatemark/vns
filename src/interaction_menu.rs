@@ -1,4 +1,3 @@
-use std::any::Any;
 
 use ggez::event::MouseButton;
 use ggez::graphics::{self, Color, DrawParam, Drawable, Text, TextFragment};
@@ -131,7 +130,7 @@ impl GameState for InteractionMenuState {
             .map(|definition| definition.display_name.as_str())
             .unwrap_or(&self.character);
         let title = Text::new(
-            TextFragment::new(format!("Talk to {}", display_name))
+            TextFragment::new(crate::ui_text::format("talk_to", &[("name", display_name)]))
                 .scale(h * 0.043)
                 .font("acme-regular")
                 .color(Color::WHITE),
@@ -311,13 +310,18 @@ impl GameState for InteractionMenuState {
         self.requested.clone()
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
+    fn traits(&self) -> crate::game_state::ScreenTraits {
+        crate::game_state::ScreenTraits {
+            shared_background: true,
+            location_ambience: true,
+            ..Default::default()
+        }
     }
 
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+    fn label(&self) -> String {
+        "interaction_menu".to_string()
     }
+
 }
 
 #[cfg(test)]

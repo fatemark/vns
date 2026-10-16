@@ -65,13 +65,15 @@ pub(crate) enum FlowTarget {
     Label(String),
     Call(String),
     Return,
+    // A compiled-in jump to a line index (how a choice option continues after its menu).
+    Index(usize),
 }
 
 impl FlowTarget {
     pub(crate) fn label(&self) -> Option<&str> {
         match self {
             FlowTarget::Label(name) | FlowTarget::Call(name) => Some(name),
-            FlowTarget::Return => None,
+            FlowTarget::Return | FlowTarget::Index(_) => None,
         }
     }
 }
@@ -104,17 +106,21 @@ pub struct ConditionExpr {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum ConditionSubject {
+    // Read from saves written before resources were configurable; new scripts compile to
+    // `Resource("money")` / `Resource("elixer")`.
     Money,
     Elixer,
     Item(String),
     Progress(String),
-    // change_stats field (love/lust/energy/submissiveness) of a character
+    // A stat declared in presentation.json `stats`, of one character.
     Stat { character: String, stat: String },
     // General-purpose script variable ($set), default 0 when never set.
     Var(String),
     // Rolled fresh on every evaluation: a uniform value in 0..100. "$if chance < 30 jump x"
     // passes 30% of the time; "$random 30 jump x" is sugar for exactly that.
     Chance,
+    // A resource declared in presentation.json `resources`.
+    Resource(String),
 }
 
 // $set: mutate a script variable when the reader passes the line this directive follows.
@@ -134,14 +140,13 @@ pub(crate) enum VarOp {
     AddVar { name: String, negate: bool },
 }
 
-// A named value a $set can read: money/elixer are the player stats, anything else is a
-// script variable (default 0 when never set).
+// A named value a $set can read: a declared resource, otherwise a script variable (default 0
+// when never set).
 fn resolve_value_source(name: &str, player: &Player) -> i64 {
-    match name {
-        "money" => player.player_stats.money,
-        "elixer" => player.player_stats.elixer,
-        _ => player.script_variables.get(name).copied().unwrap_or(0),
+    if crate::game_config::is_resource(name) {
+        return player.resource(name);
     }
+    player.script_variables.get(name).copied().unwrap_or(0)
 }
 
 impl VariableSet {
@@ -150,12 +155,12 @@ impl VariableSet {
         &self.name
     }
 
-    // The script variable this $set reads (a var-to-var assign or add), if any. The money and
-    // elixer builtins always exist, so they never count as an unwritten read.
+    // The script variable this $set reads (a var-to-var assign or add), if any. Resources
+    // always exist, so they never count as an unwritten read.
     pub(crate) fn variable_read(&self) -> Option<&str> {
         match &self.op {
             VarOp::AssignVar(name) | VarOp::AddVar { name, .. }
-                if name != "money" && name != "elixer" =>
+                if !crate::game_config::is_resource(name) =>
             {
                 Some(name)
             }
@@ -243,14 +248,26 @@ pub(crate) fn parse_set_directive(parts: &[&str]) -> Result<VariableSet, String>
 }
 
 // Parse one comparison clause starting at parts[start]:
-//   money >= 100 | elixer < 5 | item rose >= 1 | progress mina >= 3 |
-//   stat mina love >= 10 | var flag == 1 | chance < 30
+//   money >= 100 | resource money >= 100 | item rose >= 1 | progress mina >= 3 |
+//   stat mina trust >= 10 | var flag == 1 | chance < 30
+// A bare declared resource id (`money`) is short for `resource money`.
 // Returns the clause and the index of the first token after it.
 fn parse_condition_clause(parts: &[&str], start: usize) -> Result<(JumpCondition, usize), String> {
     let (subject, mut index) = match parts.get(start) {
-        Some(&"money") => (ConditionSubject::Money, start + 1),
-        Some(&"elixer") => (ConditionSubject::Elixer, start + 1),
         Some(&"chance") => (ConditionSubject::Chance, start + 1),
+        Some(&"resource") => {
+            let id = parts
+                .get(start + 1)
+                .ok_or("$if resource needs a resource id")?
+                .to_ascii_lowercase();
+            if !crate::game_config::is_resource(&id) {
+                return Err(format!(
+                    "$if: unknown resource '{}' (declare it in presentation.json resources)",
+                    id
+                ));
+            }
+            (ConditionSubject::Resource(id), start + 2)
+        }
         Some(&"item") => {
             let name = parts.get(start + 1).ok_or("$if item needs an item name")?;
             (ConditionSubject::Item(name.to_string()), start + 2)
@@ -259,6 +276,7 @@ fn parse_condition_clause(parts: &[&str], start: usize) -> Result<(JumpCondition
             let character = parts
                 .get(start + 1)
                 .ok_or("$if progress needs a character")?;
+            check_character(character)?;
             (
                 ConditionSubject::Progress(character.to_lowercase()),
                 start + 2,
@@ -268,7 +286,9 @@ fn parse_condition_clause(parts: &[&str], start: usize) -> Result<(JumpCondition
             let character = parts.get(start + 1).ok_or("$if stat needs a character")?;
             let stat = parts
                 .get(start + 2)
-                .ok_or("$if stat needs a stat name (love/lust/energy/submissiveness)")?;
+                .ok_or("$if stat needs a stat id (declared in presentation.json stats)")?;
+            check_character(character)?;
+            check_stat(stat)?;
             (
                 ConditionSubject::Stat {
                     character: character.to_lowercase(),
@@ -283,9 +303,13 @@ fn parse_condition_clause(parts: &[&str], start: usize) -> Result<(JumpCondition
                 .ok_or("$if var needs a variable name")?;
             (ConditionSubject::Var(name.to_lowercase()), start + 2)
         }
+        Some(id) if crate::game_config::is_resource(id) => (
+            ConditionSubject::Resource(id.to_ascii_lowercase()),
+            start + 1,
+        ),
         other => {
             return Err(format!(
-                "$if: unknown subject {:?} (expected money/elixer/item/progress/stat/var/chance)",
+                "$if: unknown subject {:?} (expected a resource id, resource/item/progress/stat/var/chance)",
                 other
             ))
         }
@@ -391,10 +415,42 @@ fn parse_random_directive(parts: &[&str]) -> Result<DialogueJump, String> {
     })
 }
 
+// A character id, alias or display name that characters.json declares.
+pub(crate) fn check_character(who: &str) -> Result<(), String> {
+    if crate::game_config::character(who).is_some() {
+        Ok(())
+    } else {
+        Err(format!(
+            "unknown character '{}' (not an id, alias or name in characters.json)",
+            who
+        ))
+    }
+}
+
+// A stat id that presentation.json `stats` declares.
+pub(crate) fn check_stat(stat: &str) -> Result<(), String> {
+    if crate::game_config::is_stat(stat) {
+        Ok(())
+    } else {
+        let declared: Vec<&str> = crate::game_config::get()
+            .presentation
+            .stats
+            .iter()
+            .map(|stat| stat.id.as_str())
+            .collect();
+        Err(format!(
+            "unknown stat '{}' (declared stats: {})",
+            stat,
+            declared.join(", ")
+        ))
+    }
+}
+
 pub(crate) fn eval_jump_condition(condition: &JumpCondition, player: &Player) -> bool {
     let actual: i64 = match &condition.subject {
-        ConditionSubject::Money => player.player_stats.money,
-        ConditionSubject::Elixer => player.player_stats.elixer,
+        ConditionSubject::Money => player.resource("money"),
+        ConditionSubject::Elixer => player.resource("elixer"),
+        ConditionSubject::Resource(id) => player.resource(id),
         ConditionSubject::Chance => rand::thread_rng().gen_range(0..100),
         ConditionSubject::Item(name) => player
             .inventory
@@ -404,23 +460,13 @@ pub(crate) fn eval_jump_condition(condition: &JumpCondition, player: &Player) ->
             .unwrap_or(0),
         ConditionSubject::Progress(character) => player
             .character_stats
-            .characters
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(character))
-            .map(|(_, stats)| stats.character_progress as i64)
+            .find(character)
+            .map(|stats| stats.character_progress as i64)
             .unwrap_or(0),
         ConditionSubject::Stat { character, stat } => player
             .character_stats
-            .characters
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(character))
-            .map(|(_, stats)| match stat.as_str() {
-                "love" => stats.change_stats.love as i64,
-                "lust" => stats.change_stats.lust as i64,
-                "energy" => stats.change_stats.energy as i64,
-                "submissiveness" => stats.change_stats.submissiveness as i64,
-                _ => 0,
-            })
+            .find(character)
+            .map(|stats| stats.stat(stat) as i64)
             .unwrap_or(0),
         ConditionSubject::Var(name) => player.script_variables.get(name).copied().unwrap_or(0),
     };
@@ -570,6 +616,8 @@ pub(crate) enum ScriptInstruction {
     Cutaway(String),
     Choices(usize),
     Minigame(MiniGameId),
+    // `$screen <name>`: hand over to a screen the game registered.
+    Screen(String),
     // Contextual lines: compile checks the syntax, from_file builds the payload.
     Say,
     Scene,
@@ -625,8 +673,16 @@ pub(crate) fn compile_instruction(parts: &[&str]) -> Result<ScriptInstruction, S
             require(2, "$unlock_app <app-id>")?;
             exactly(2, "$unlock_app accepts exactly one app id")?;
             let id = parts[1].to_ascii_lowercase();
-            if crate::phone::PhoneApp::from_config_id(&id).is_none() {
-                return Err(format!("unknown phone app '{}'", parts[1]));
+            if !crate::game_config::get()
+                .presentation
+                .phone_apps
+                .iter()
+                .any(|app| app.eq_ignore_ascii_case(&id))
+            {
+                return Err(format!(
+                    "unknown phone app '{}' (not in presentation.json phone_apps)",
+                    parts[1]
+                ));
             }
             Ok(ScriptInstruction::UnlockApp(id))
         }
@@ -637,16 +693,24 @@ pub(crate) fn compile_instruction(parts: &[&str]) -> Result<ScriptInstruction, S
         }
         "$clear_sound" => Ok(ScriptInstruction::ClearSound),
         "$music" => {
-            require(2, "$music <dark|energetic|excited|happy|none|sad>")?;
-            match parts[1].to_ascii_lowercase().as_str() {
-                "dark" => Ok(ScriptInstruction::Music(MusicType::Dark)),
-                "energetic" => Ok(ScriptInstruction::Music(MusicType::Energetic)),
-                "excited" => Ok(ScriptInstruction::Music(MusicType::Excited)),
-                "happy" => Ok(ScriptInstruction::Music(MusicType::Happy)),
-                "none" => Ok(ScriptInstruction::Music(MusicType::None)),
-                "sad" => Ok(ScriptInstruction::Music(MusicType::Sad)),
-                other => Err(format!("unknown music type '{}'", other)),
-            }
+            require(2, "$music <cue id from presentation.json music.tracks | none>")?;
+            MusicType::from_config_id(parts[1])
+                .map(ScriptInstruction::Music)
+                .ok_or_else(|| {
+                    let mut cues: Vec<&str> = crate::game_config::get()
+                        .presentation
+                        .music
+                        .tracks
+                        .keys()
+                        .map(String::as_str)
+                        .collect();
+                    cues.sort_unstable();
+                    format!(
+                        "unknown music cue '{}' (configured: {}, none)",
+                        parts[1],
+                        cues.join(", ")
+                    )
+                })
         }
         "$ambience" => {
             require(2, "$ambience <on|off>")?;
@@ -703,6 +767,20 @@ pub(crate) fn compile_instruction(parts: &[&str]) -> Result<ScriptInstruction, S
             exactly(2, "$minigame accepts exactly one configured minigame id")?;
             MiniGameId::configured(parts[1]).map(ScriptInstruction::Minigame)
         }
+        "$screen" => {
+            require(2, "$screen <registered screen name>")?;
+            exactly(2, "$screen accepts exactly one screen name")?;
+            if crate::game_state::screen_factory(parts[1]).is_none() {
+                let mut known = crate::game_state::screen_names();
+                known.sort_unstable();
+                return Err(format!(
+                    "unknown screen '{}' (registered by this game's binary: {})",
+                    parts[1],
+                    if known.is_empty() { "none".to_string() } else { known.join(", ") }
+                ));
+            }
+            Ok(ScriptInstruction::Screen(parts[1].to_string()))
+        }
         "$character_activation" | "$activate_character" => {
             require(
                 5,
@@ -711,9 +789,9 @@ pub(crate) fn compile_instruction(parts: &[&str]) -> Result<ScriptInstruction, S
             let time = parts[3]
                 .parse::<u8>()
                 .map_err(|_| format!("invalid activation time '{}'", parts[3]))?;
-            if time > 3 {
+            if !crate::game_config::is_valid_time(time) {
                 return Err(format!(
-                    "invalid activation time '{}' (expected 0..3)",
+                    "invalid activation time '{}' (outside tuning.json time_period_count)",
                     parts[3]
                 ));
             }
@@ -914,16 +992,22 @@ pub(crate) fn compile_instruction(parts: &[&str]) -> Result<ScriptInstruction, S
             ))
         }
         "$time" => {
-            require(2, "$time <0..3>")?;
+            require(2, "$time <period> [sticky]")?;
             if parts.len() > 3 || (parts.len() == 3 && parts[2] != "sticky") {
-                return Err("$time expects $time <0..3> [sticky]".to_string());
+                return Err("$time expects $time <period> [sticky]".to_string());
             }
             match parts[1].parse::<u8>() {
-                Ok(value @ 0..=3) => Ok(ScriptInstruction::Time {
-                    value,
-                    sticky: parts.get(2) == Some(&"sticky"),
-                }),
-                _ => Err(format!("invalid time '{}' (expected 0..3)", parts[1])),
+                Ok(value) if crate::game_config::is_valid_time(value) => {
+                    Ok(ScriptInstruction::Time {
+                        value,
+                        sticky: parts.get(2) == Some(&"sticky"),
+                    })
+                }
+                _ => Err(format!(
+                    "invalid time '{}' (expected 0..{}, see tuning.json time_period_count)",
+                    parts[1],
+                    crate::game_config::time_period_count().saturating_sub(1)
+                )),
             }
         }
         "$outfits" => {
@@ -1052,6 +1136,9 @@ pub(crate) fn validate_script_instruction(parts: &[&str]) -> Result<(), String> 
     compile_instruction(parts).map(|_| ())
 }
 
+// Choice consequence line: "<character> <stat> [mode] <signed value> [range curve] ..." groups.
+// Characters must exist in characters.json and stats in presentation.json; a typo is an error
+// instead of a change that silently never happens.
 pub(crate) fn validate_consequence_instruction(parts: &[&str]) -> Result<(), String> {
     // "none" marks an option with no stat consequences.
     if parts == ["none"] {
@@ -1068,6 +1155,8 @@ pub(crate) fn validate_consequence_instruction(parts: &[&str]) -> Result<(), Str
         let stat = parts
             .get(index + 1)
             .ok_or("choice consequence needs a stat")?;
+        check_character(character)?;
+        check_stat(stat)?;
         let (change, _, next) = crate::reward::parse_reward_value(
             parts,
             index + 2,
@@ -1093,17 +1182,17 @@ mod tests {
     #[test]
     fn unlock_app_accepts_only_known_app_ids() {
         assert!(matches!(
-            compile("$unlock_app bank"),
-            Ok(ScriptInstruction::UnlockApp(id)) if id == "bank"
+            compile("$unlock_app progress"),
+            Ok(ScriptInstruction::UnlockApp(id)) if id == "progress"
         ));
-        // Ids are case-insensitive; unknown apps and wrong arity are writer errors.
+        // Ids are case-insensitive; apps the game does not list and wrong arity are writer errors.
         assert!(matches!(
-            compile("$unlock_app BANK"),
-            Ok(ScriptInstruction::UnlockApp(id)) if id == "bank"
+            compile("$unlock_app PROGRESS"),
+            Ok(ScriptInstruction::UnlockApp(id)) if id == "progress"
         ));
         assert!(compile("$unlock_app atm").is_err());
         assert!(compile("$unlock_app").is_err());
-        assert!(compile("$unlock_app bank extra").is_err());
+        assert!(compile("$unlock_app progress extra").is_err());
     }
 
     #[test]
@@ -1137,8 +1226,9 @@ mod tests {
         ));
         assert!(matches!(
             compile("$music happy"),
-            Ok(ScriptInstruction::Music(MusicType::Happy))
+            Ok(ScriptInstruction::Music(cue)) if cue == MusicType::named("happy")
         ));
+        assert!(compile("$music battle").is_err());
         assert!(matches!(
             compile("$time 2"),
             Ok(ScriptInstruction::Time {
@@ -1202,13 +1292,14 @@ mod tests {
         assert!(compile("$stats money random 100 1.5 0.5 2.0").is_err());
         assert!(compile("$stats money random 100 0.5 1.5 0").is_err());
 
-        assert!(validate_consequence_instruction(&["mina", "love", "5"]).is_ok());
+        assert!(validate_consequence_instruction(&["ava", "love", "5"]).is_ok());
         assert!(validate_consequence_instruction(&[
-            "mina", "love", "random", "5", "0.8", "1.4", "1.8", "mina", "lust", "absolute", "-3",
+            "ava", "love", "random", "5", "0.8", "1.4", "1.8", "ava", "lust", "absolute", "-3",
         ])
         .is_ok());
         // Legacy ignored stats remain syntactically valid.
-        assert!(validate_consequence_instruction(&["mc", "fame", "-5"]).is_ok());
+        // Stats a game does not declare are rejected instead of silently ignored.
+        assert!(validate_consequence_instruction(&["mc", "fame", "-5"]).is_err());
     }
 
     #[test]

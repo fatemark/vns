@@ -8,6 +8,13 @@ under `target/package/` (gitignored). Point `PACKAGE_OUT` somewhere else to chan
 PACKAGE_OUT=~/Desktop/dist scripts/package_macos.sh
 ```
 
+The game is read from `resources/` unless `GAME_ROOT` names another directory; whichever it
+is, the package always contains it as `resources/`, where the shipped binary looks:
+
+```
+GAME_ROOT=resources_example scripts/package_macos.sh
+```
+
 ## Quick start
 
 macOS (run on a Mac with the normal build setup — Homebrew FFmpeg):
@@ -25,15 +32,19 @@ powershell -ExecutionPolicy Bypass -File scripts\package_windows.ps1        # ->
 powershell -ExecutionPolicy Bypass -File scripts\package_windows.ps1 -Zip
 ```
 
-The app/folder name and icon come from `resources/game/presentation.json` (`window.title`,
+The app/folder name and icon come from `<GAME_ROOT>/game/presentation.json` (`window.title`,
 `window.icon`), so renaming the game does not require touching the scripts.
+
+Both scripts package the stock `game` binary. A game with its own Rust extensions (see the
+top-level README) builds its own binary instead; point the scripts at it by building that
+binary as `game`, or adapt the `cargo build` line.
 
 ## How "only used files" is decided
 
 `game --export-assets [output.json]` is a new offline mode (alongside `--lint` /
 `--check-dialogue`) that computes the exact file set and writes a manifest
 (`target/package/used_assets.json`). Because it runs inside the game it reuses the real
-parser, the compiled game config, and the real path-resolution rules:
+parser, the validated game config, and the real path-resolution rules:
 
 - **Dialogue scripts**: every script is parsed and every branch walked (choices and responses
   included), collecting scenes, character images, backgrounds, props, voice/sfx, ambience
@@ -64,7 +75,7 @@ tolerates those the same way, and `--check-dialogue` remains the strict gate.
 
 After staging, the packager runs the staged binary's `--lint` **inside the package** and
 compares its missing-file warnings against the dev tree's. Any file lint can see in the dev
-tree but not in the package fails the build. Compiling the game config at startup additionally
+tree but not in the package fails the build. Validating the game config at startup additionally
 hard-fails if any config-referenced asset is absent. (This is how a missing FFmpeg sub-library
 was caught during development of these scripts.)
 
@@ -80,6 +91,9 @@ launch (or `xattr -dr com.apple.quarantine "<Title>.app"`).
 build FFmpeg differently (e.g. static vcpkg), the warning about a missing `FFMPEG_DIR` can be
 ignored. The exe currently ships without an embedded icon (would need a `winres` build step).
 
-**Saves and settings** are written next to the game (macOS: inside
-`<Title>.app/Contents/Resources`), matching how the dev build works. Players who delete the
-app/folder delete their saves with it — worth revisiting if the game is ever notarized.
+**Saves and settings** go to the player's per-user data directory, named after
+presentation.json `window.author` and `window.id` (macOS: `~/Library/Application Support/<author>.<id>`,
+Windows: `%APPDATA%\<author>\<id>\data`). The package itself is never written to, so it can be
+installed read-only or signed, and deleting the app keeps the player's saves. Saves that older
+builds wrote next to the game are copied there on first start. `--user-dir <dir>` or
+`VNS_USER_DIR` overrides the location (`VNS_USER_DIR=.` restores the old layout).

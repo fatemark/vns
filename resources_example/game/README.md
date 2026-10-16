@@ -1,25 +1,30 @@
 # Game configuration
 
-`manifest.json` is the only entry point. Paths in it are relative to this directory and every
-referenced file participates in startup cache invalidation.
+`manifest.json` is the only entry point. Paths in it are relative to this directory, and every
+referenced file is validated at startup.
 
 - `characters.json` defines the cast, asset IDs, dialogue presentation, aliases, initial contact
-  state, default relationship stats, and named temporary height factors such as
-  `"kneeling_height": 0.5`.
+  state, starting values for the stats declared in presentation.json, and named temporary height
+  factors such as `"kneeling_height": 0.5`. Top-level `player` (default `"mc"`) and `narrator`
+  (default `"nar"`) name the speaker ids used for the player character (`[mc]` in text,
+  `mc_thoughts` lines) and for unnamed narration.
 - `ambience.json` maps buildings and locations to looping sounds under `resources/sounds/`.
   Each building can define a `default`, plus grouped `overrides` whose `locations` share one
   `sound`. Paths are relative to `resources/sounds`, and a location override wins over its
   building default. Both building entries and location overrides may define `time_overrides`
-  using keys `"0"` through `"3"`; a sound path replaces the base sound at that time, while
+  keyed by time period (`"0"` up to `time_period_count - 1`); a sound path replaces the base sound at that time, while
   `null` explicitly selects silence.
-- `new_game.json` defines the initial player, location, quest dialogue, currencies, inventory,
-  names, variables, and enabled game modes.
+- `new_game.json` defines the initial player, location, quest dialogue, starting `resources`
+  (by id, overriding presentation.json `initial`), inventory, names, words, variables, enabled
+  game modes, `word_rules`, and — for the tile-map overworld — the `map` to load
+  (`maps/<map>.json`). The older `money`/`elixer`/`max_money`/`max_elixer` keys still work.
 - `quests/*.json` defines quest and step IDs, requirements, locations, optional dialogue paths,
   and completion messages.
-- `phone.json` defines locked apps, wallpapers, and initial message threads.
-- `world_rules.json` defines entrances, closures, day-background exceptions, and gateway locks.
-  Its `overworld_mode` is either `tilemap` (the overworld has no location assets) or `location`
-  (the overworld is loaded like an ordinary location).
+- `phone.json` defines locked apps, wallpapers, and initial message threads. `"enabled": false`
+  removes the phone from the game, along with every phone asset requirement. The manifest's
+  `phone` entry may also be omitted.
+- `world_rules.json` defines entrances, closures, day-background exceptions, gateway locks, and
+  the overworld — see [The overworld](#the-overworld).
 
 Gateway artwork lives under a source location's `gateways/` or `night_gateways/` directory.
 Existing same-building gateways remain flat (`gateways/<gateway>.webp`). A gateway into another
@@ -63,9 +68,92 @@ authoring once.
 
 - `presentation.json` defines fonts, music, the home page, dialogue boxes, themes and
   toolbar, window identity, UI/app ordering, the inventory item catalog (names, descriptions,
-  and icons), resource and stat styling, editor positions, developer-action menus, localized UI
-  text, asset templates, ambience mixing, reward randomization and rarity tiers, and grid
-  layouts.
+  and icons), the game's resources and stats (see [Game vocabulary](#game-vocabulary)), editor
+  positions, developer-action menus, UI text overrides, asset templates, ambience mixing, reward
+  randomization and rarity tiers, and grid layouts.
+- `tuning.json` defines the clock (`time_period_count`, `night_time`, `days_per_week`, and the
+  optional `time_period_names` and `time_period_art`) and gameplay timings.
+
+## Game vocabulary
+
+The engine has no built-in resources, stats, music moods or times of day: the game declares
+them, and scripts may use whatever it declares.
+
+**Resources** (`presentation.json` `resources`) are the player's amounts — money, energy,
+reputation, anything. Each entry has an `id`, `icon`, `primary_color`/`secondary_color` (the HUD
+bar), and optionally a display `name`, a `symbol` drawn before the amount (`"$"`), `initial`,
+`min` and `max`, and `"hud": false` to keep it out of the top-left bars. Scripts change them with
+`$stats <id> <amount>`, gate on them with `$if <id> >= 10` (or `resource <id>`), and quest steps
+can require them. `bank_resource` picks the resource the phone's bank app shows (default:
+`money`, when declared).
+
+**Stats** (`presentation.json` `stats`) are per-character values such as affection or trust:
+`id`, `color`, and optionally `name`, `default`, `min` (default 0) and `max` (default 100).
+characters.json sets each character's starting values by stat id. Choice consequences and
+`$if <character> <stat> ...` conditions accept any declared stat.
+
+**Music cues** are the keys of `presentation.json` `music.tracks`; `music.default` is the cue
+that plays automatically. `$music <cue>` accepts any key, plus `silence`.
+
+**Time of day**: `tuning.json` `time_period_count` periods per day, the first `night_time`
+period onward counting as night. `time_period_names` names them in the UI, and
+`time_period_art` gives each period's art variant: location backgrounds load
+`<variant>.webp`, gateways `<variant>_gateways/`, outfits `<outfit>_<variant>.webp`, tiles
+`<tile>_<variant>.png`, each falling back to the default art. Without it, periods before
+`night_time` use the default art and the rest use `night` (`night.webp`, `night_gateways/`,
+`<outfit>_night.webp`). Passing the last period starts a new day; `days_per_week` (default 7)
+sets when weekday schedules wrap.
+
+**Word rules** (`new_game.json` `word_rules`) let one word the player chooses rewrite others.
+When `$change_word` (or `$change_name`) sets `word`, the rule applies `then` if the new value is
+one of `values` (case-insensitive) and `otherwise` if not:
+
+```json
+"word_rules": [
+  {"word": "mom", "values": ["stepmom", "stepmother"],
+   "then": {"son": "stepson", "mother": "stepmother"},
+   "otherwise": {"son": "son", "mother": "mother"}}
+]
+```
+
+**UI text**: every string the engine itself draws (menu labels, save-menu prompts, the bank app,
+error screens) has an English default and a key. `presentation.json` `text` overrides any of
+them by key, which is also how a game is translated. The full key list is in `src/ui_text.rs`;
+unknown keys are reported at startup.
+
+## The overworld
+
+The overworld is the screen the player returns to between buildings. `world_rules.json`
+`overworld_mode` picks it and `overworld_settings` configures it:
+
+- `location`: an ordinary location (`world_building`/`world_location`) with gateways.
+- `tilemap`: the isometric tile map in `maps/<new_game.json map>.json`, with purchasable
+  developments (see below) and tile art in `tiles/`.
+- `pin_map`: a picture with a clickable pin per destination. `x`/`y` are fractions of the
+  picture; a pin enters `location`, or the building's `default_entry_location` when it has none.
+  It respects building closures, shows a badge while a quest step waits in its building, and is
+  hidden while its `requires` condition is false:
+
+  ```json
+  "overworld_mode": "pin_map",
+  "overworld_settings": {
+    "background": "/maps/island.webp",
+    "pin_icon": "/ui/pin.png",
+    "pin_size": 0.06,
+    "pins": [
+      {"label": "Cottage", "building": "cottage", "x": 0.42, "y": 0.55},
+      {"label": "Lighthouse", "building": "lighthouse", "location": "stairs",
+       "x": 0.8, "y": 0.2, "requires": "var met_ava == 1"}
+    ]
+  }
+  ```
+
+- any kind a game registers in Rust with `Engine::overworld` (see the top-level README), which
+  receives `overworld_settings` and validates it at startup.
+
+Background music plays automatically on the overworld (and the home page), but not in ordinary
+rooms. Rooms resolve ambience from the live player building, location and time. Dialogue
+`$music` directives remain explicit overrides.
 
 ## Home page
 
@@ -218,13 +306,13 @@ fixed integer or an emitted metric, for example:
 
 Script variables written by outcomes must be declared in `new_game.json`, so dialogue can branch
 on them with the ordinary `$if var ...` syntax. Adding a configured variant requires only its JSON
-file and a manifest entry. Adding a new Rust implementation requires a module implementing
-`MiniGame` and one entry in `src/minigame/mod.rs`'s registry; it requires no changes to
-`dialogue.rs`, `script_ir.rs`, or `main.rs`.
+file and a manifest entry. Adding a new Rust implementation requires a type implementing
+`vns::MiniGame` and a `vns::MiniGameRegistration` passed to `Engine::minigame` in your game's
+binary (see the top-level README); no engine source changes.
 
 An implementation may also make dynamic changes that cannot be known in shared configuration.
 Every callback receives a `MiniGameContext`: it exposes the full `Player` immutably, plus validated
-commands for inventory, money/elixer, character stats, and script variables. Commands are committed
+commands for inventory, the declared resources, character stats, and script variables. Commands are committed
 by the engine after the callback. Its query helpers include changes already queued in that callback,
 so repeated spends cannot underflow.
 
@@ -289,17 +377,13 @@ Use `$at left`, `$at center`, or `$at right` to choose a named entry in
 `stage_positions.json`. Each entry's `mirrored` value supplies its default orientation; mirroring
 flips the whole cast arrangement, and the built-in `right` position faces left.
 
-At startup the engine validates these files and their cross-references. Valid data is compiled to
-`target/game_config.bin`. The cache is rebuilt only when a source file, schema version, or compiler
-version changes. It is safe to delete. Invalid configuration stops startup with diagnostics; the
-engine does not fall back to stale data or hidden Rust defaults.
+At startup the engine validates these files and their cross-references. Invalid configuration
+stops startup with diagnostics; the engine does not fall back to stale data or hidden Rust
+defaults.
 
-Configuration seeds new games. Existing save files retain their stored progress and continue to
-use the existing versioned save migration path.
-
-Automatic background music is enabled on the tile map (and the separately configured homepage),
-but not on ordinary world/location screens. Those screens resolve ambience from the live player
-building, location, and time. Dialogue `$music` directives remain explicit overrides.
+Configuration seeds new games. Loading a save reconciles it with the current configuration: a
+newly declared resource or stat starts at its configured value, and values are clamped to their
+declared limits. Saves from every earlier engine version still load.
 
 ## Reward randomization and rarity
 

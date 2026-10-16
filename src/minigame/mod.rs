@@ -17,10 +17,10 @@ pub(crate) mod traffic_runner;
 /// The ID used by dialogue and state transitions. It identifies a configured instance, not a
 /// Rust implementation, so several IDs may reuse one implementation with different settings.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct MiniGameId(String);
+pub struct MiniGameId(String);
 
 impl MiniGameId {
-    pub(crate) fn configured(value: &str) -> Result<Self, String> {
+    pub fn configured(value: &str) -> Result<Self, String> {
         let id = value.trim().to_ascii_lowercase();
         if !is_valid_id(&id) {
             return Err(format!(
@@ -39,7 +39,7 @@ impl MiniGameId {
         Self(value.to_string())
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -212,42 +212,37 @@ impl MiniGameValue {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MiniGameOutcome {
+pub struct MiniGameOutcome {
     pub name: String,
     pub metrics: HashMap<String, i64>,
 }
 
 impl MiniGameOutcome {
-    pub(crate) fn new(name: impl Into<String>) -> Self {
+    pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             metrics: HashMap::new(),
         }
     }
 
-    pub(crate) fn with_metric(mut self, name: impl Into<String>, value: i64) -> Self {
+    pub fn with_metric(mut self, name: impl Into<String>, value: i64) -> Self {
         self.metrics.insert(name.into(), value);
         self
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum MiniGameAction {
+pub enum MiniGameAction {
     None,
     Finish(MiniGameOutcome),
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct MiniGameViewport {
-    pub width: f32,
-    pub height: f32,
-    pub offset_x: f32,
-    pub offset_y: f32,
-}
+/// The 16:9 area a minigame draws into (see [`crate::Viewport`]).
+pub type MiniGameViewport = crate::ui_draw::Viewport;
 
 #[derive(Clone, Debug)]
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) enum MiniGameCommand {
+pub enum MiniGameCommand {
     ChangeItem {
         item: String,
         amount: i32,
@@ -271,14 +266,14 @@ pub(crate) enum MiniGameCommand {
 /// Read-only access to the live player plus a validated command queue. Query helpers include
 /// changes already queued during the current callback, preventing repeated spends from underflowing
 /// before MainState commits the batch.
-pub(crate) struct MiniGameContext<'a> {
+pub struct MiniGameContext<'a> {
     player: &'a Player,
     commands: Vec<MiniGameCommand>,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl<'a> MiniGameContext<'a> {
-    pub(crate) fn new(player: &'a Player) -> Self {
+    pub fn new(player: &'a Player) -> Self {
         Self {
             player,
             commands: Vec::new(),
@@ -286,11 +281,11 @@ impl<'a> MiniGameContext<'a> {
     }
 
     /// Full immutable access supports game-specific reads without exposing save mutation.
-    pub(crate) fn player(&self) -> &Player {
+    pub fn player(&self) -> &Player {
         self.player
     }
 
-    pub(crate) fn item_count(&self, item: &str) -> i64 {
+    pub fn item_count(&self, item: &str) -> i64 {
         let owned = self
             .player
             .inventory
@@ -312,7 +307,7 @@ impl<'a> MiniGameContext<'a> {
         owned + queued
     }
 
-    pub(crate) fn give_item(&mut self, item: impl Into<String>, amount: i32) -> GameResult {
+    pub fn give_item(&mut self, item: impl Into<String>, amount: i32) -> GameResult {
         let item = item.into();
         if item.trim().is_empty() || amount <= 0 {
             return Err(GameError::CustomError(
@@ -332,7 +327,7 @@ impl<'a> MiniGameContext<'a> {
     }
 
     /// Returns false without queuing anything when the player lacks the requested amount.
-    pub(crate) fn try_consume_item(&mut self, item: &str, amount: i32) -> GameResult<bool> {
+    pub fn try_consume_item(&mut self, item: &str, amount: i32) -> GameResult<bool> {
         if item.trim().is_empty() || amount <= 0 {
             return Err(GameError::CustomError(
                 "minigame item consumption needs a non-empty id and positive amount".into(),
@@ -348,18 +343,15 @@ impl<'a> MiniGameContext<'a> {
         Ok(true)
     }
 
-    pub(crate) fn resource_amount(&self, resource: &str) -> GameResult<i64> {
+    pub fn resource_amount(&self, resource: &str) -> GameResult<i64> {
         let resource = resource.to_ascii_lowercase();
-        let owned = match resource.as_str() {
-            "money" => self.player.player_stats.money,
-            "elixer" => self.player.player_stats.elixer,
-            _ => {
-                return Err(GameError::CustomError(format!(
-                    "minigame requested unknown player resource '{}'",
-                    resource
-                )))
-            }
-        };
+        if !crate::game_config::is_resource(&resource) {
+            return Err(GameError::CustomError(format!(
+                "minigame requested unknown player resource '{}'",
+                resource
+            )));
+        }
+        let owned = self.player.resource(&resource);
         let queued = self
             .commands
             .iter()
@@ -379,7 +371,7 @@ impl<'a> MiniGameContext<'a> {
 
     /// Queues an exact resource delta. Out-of-range changes return false and do not partially
     /// apply; positive rewards therefore cannot silently overflow configured maxima either.
-    pub(crate) fn try_change_resource(
+    pub fn try_change_resource(
         &mut self,
         resource: &str,
         amount: i64,
@@ -387,15 +379,11 @@ impl<'a> MiniGameContext<'a> {
     ) -> GameResult<bool> {
         let resource = resource.to_ascii_lowercase();
         let current = self.resource_amount(&resource)?;
-        let maximum = match resource.as_str() {
-            "money" => self.player.player_stats.max_money,
-            "elixer" => self.player.player_stats.max_elixer,
-            _ => unreachable!("resource_amount checked the id"),
-        };
+        let (minimum, maximum) = crate::game_config::resource_limits(&resource);
         let Some(next) = current.checked_add(amount) else {
             return Ok(false);
         };
-        if next < 0 || next > maximum.max(0) {
+        if next < minimum || next > maximum.max(minimum) {
             return Ok(false);
         }
         self.commands.push(MiniGameCommand::ChangeResource {
@@ -406,33 +394,21 @@ impl<'a> MiniGameContext<'a> {
         Ok(true)
     }
 
-    pub(crate) fn character_stat(&self, character: &str, stat: &str) -> GameResult<i32> {
-        let stats = self
-            .player
-            .character_stats
-            .characters
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(character))
-            .map(|(_, stats)| stats)
-            .ok_or_else(|| {
-                GameError::CustomError(format!(
-                    "minigame requested unknown character '{}'",
-                    character
-                ))
-            })?;
+    pub fn character_stat(&self, character: &str, stat: &str) -> GameResult<i32> {
+        let stats = self.player.character_stats.find(character).ok_or_else(|| {
+            GameError::CustomError(format!(
+                "minigame requested unknown character '{}'",
+                character
+            ))
+        })?;
         let stat = stat.to_ascii_lowercase();
-        let owned = match stat.as_str() {
-            "love" => stats.change_stats.love,
-            "lust" => stats.change_stats.lust,
-            "energy" => stats.change_stats.energy,
-            "submissiveness" => stats.change_stats.submissiveness,
-            _ => {
-                return Err(GameError::CustomError(format!(
-                    "minigame requested unknown character stat '{}'",
-                    stat
-                )))
-            }
-        };
+        if !crate::game_config::is_stat(&stat) {
+            return Err(GameError::CustomError(format!(
+                "minigame requested unknown character stat '{}'",
+                stat
+            )));
+        }
+        let owned = stats.stat(&stat);
         let queued = self
             .commands
             .iter()
@@ -457,7 +433,7 @@ impl<'a> MiniGameContext<'a> {
             .map_err(|_| GameError::CustomError("minigame character stat amount overflowed".into()))
     }
 
-    pub(crate) fn try_change_character_stat(
+    pub fn try_change_character_stat(
         &mut self,
         character: &str,
         stat: &str,
@@ -468,7 +444,8 @@ impl<'a> MiniGameContext<'a> {
         let Some(next) = current.checked_add(amount) else {
             return Ok(false);
         };
-        if !(0..=100).contains(&next) {
+        let (minimum, maximum) = crate::game_config::stat_limits(&stat);
+        if !(minimum..=maximum).contains(&next) {
             return Ok(false);
         }
         self.commands.push(MiniGameCommand::ChangeCharacterStat {
@@ -479,7 +456,7 @@ impl<'a> MiniGameContext<'a> {
         Ok(true)
     }
 
-    pub(crate) fn script_variable(&self, name: &str) -> i64 {
+    pub fn script_variable(&self, name: &str) -> i64 {
         self.commands
             .iter()
             .rev()
@@ -499,7 +476,7 @@ impl<'a> MiniGameContext<'a> {
             })
     }
 
-    pub(crate) fn set_script_variable(&mut self, name: &str, value: i64) -> GameResult {
+    pub fn set_script_variable(&mut self, name: &str, value: i64) -> GameResult {
         if !is_valid_variable_name(name) {
             return Err(GameError::CustomError(format!(
                 "minigame requested invalid script variable '{}'",
@@ -531,55 +508,24 @@ pub(crate) fn apply_runtime_commands(
                 resource,
                 amount,
                 label,
-            } => match resource.as_str() {
-                "money" => {
-                    player.player_stats.money = player
-                        .player_stats
-                        .money
-                        .checked_add(amount)
-                        .ok_or_else(|| {
-                            GameError::CustomError("minigame money change overflowed".into())
-                        })?;
-                    player.record_bank_transaction(amount, &label);
+            } => {
+                let applied = player.change_resource(&resource, amount);
+                if crate::game_config::is_bank_resource(&resource) {
+                    player.record_bank_transaction(applied, &label);
                 }
-                "elixer" => {
-                    player.player_stats.elixer = player
-                        .player_stats
-                        .elixer
-                        .checked_add(amount)
-                        .ok_or_else(|| {
-                            GameError::CustomError("minigame elixer change overflowed".into())
-                        })?;
-                }
-                _ => unreachable!("MiniGameContext validates resource ids"),
-            },
+            }
             MiniGameCommand::ChangeCharacterStat {
                 character,
                 stat,
                 amount,
             } => {
-                let stats = player
-                    .character_stats
-                    .characters
-                    .iter_mut()
-                    .find(|(name, _)| name.eq_ignore_ascii_case(&character))
-                    .map(|(_, stats)| stats)
-                    .ok_or_else(|| {
-                        GameError::CustomError(format!(
-                            "minigame character '{}' disappeared before commit",
-                            character
-                        ))
-                    })?;
-                let target = match stat.as_str() {
-                    "love" => &mut stats.change_stats.love,
-                    "lust" => &mut stats.change_stats.lust,
-                    "energy" => &mut stats.change_stats.energy,
-                    "submissiveness" => &mut stats.change_stats.submissiveness,
-                    _ => unreachable!("MiniGameContext validates character stat ids"),
-                };
-                *target = target.checked_add(amount).ok_or_else(|| {
-                    GameError::CustomError("minigame character stat change overflowed".into())
+                let stats = player.character_stats.find_mut(&character).ok_or_else(|| {
+                    GameError::CustomError(format!(
+                        "minigame character '{}' disappeared before commit",
+                        character
+                    ))
                 })?;
+                stats.change_stat(&stat, amount);
             }
             MiniGameCommand::SetVariable { name, value } => {
                 player.script_variables.insert(name, value);
@@ -589,7 +535,7 @@ pub(crate) fn apply_runtime_commands(
     Ok(())
 }
 
-pub(crate) trait MiniGame {
+pub trait MiniGame {
     /// Returning an action from update allows timer-driven games to finish without faking input.
     fn update(
         &mut self,
@@ -638,25 +584,45 @@ pub(crate) trait MiniGame {
     }
 }
 
-pub(crate) struct MiniGameRegistration {
+/// One Rust minigame implementation. Configured minigames (game/minigames.json) name it through
+/// `implementation`, so several configured variants can share one registration.
+#[derive(Clone, Copy)]
+pub struct MiniGameRegistration {
     pub implementation: &'static str,
+    /// Outcome names the implementation emits; config may attach effects to each.
     pub outcomes: &'static [&'static str],
+    /// Metric names outcomes carry (usable as `{metric}` values in configured effects).
     pub metrics: &'static [&'static str],
     pub create: fn(&Value) -> Result<Box<dyn MiniGame>, String>,
     pub validate_settings: fn(&Value) -> Result<(), String>,
 }
 
-/// This is the only list a new Rust implementation joins. Configured variants need no Rust edits.
-#[cfg(has_crown_court)]
-const REGISTRATIONS: &[MiniGameRegistration] =
-    &[traffic_runner::REGISTRATION, crown_court::REGISTRATION];
-#[cfg(not(has_crown_court))]
-const REGISTRATIONS: &[MiniGameRegistration] = &[traffic_runner::REGISTRATION];
+/// The engine's own implementations; games add theirs with [`register`].
+fn builtin_registrations() -> Vec<MiniGameRegistration> {
+    #[allow(unused_mut)]
+    let mut registrations = vec![traffic_runner::REGISTRATION];
+    #[cfg(has_crown_court)]
+    registrations.push(crown_court::REGISTRATION);
+    registrations
+}
 
-fn registration(implementation: &str) -> Option<&'static MiniGameRegistration> {
+static REGISTRATIONS: std::sync::LazyLock<std::sync::RwLock<Vec<MiniGameRegistration>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(builtin_registrations()));
+
+/// Adds (or replaces) an implementation. Call before the game configuration is loaded.
+pub(crate) fn register(registration: MiniGameRegistration) {
+    let mut registrations = REGISTRATIONS.write().unwrap();
+    registrations.retain(|entry| entry.implementation != registration.implementation);
+    registrations.push(registration);
+}
+
+fn registration(implementation: &str) -> Option<MiniGameRegistration> {
     REGISTRATIONS
+        .read()
+        .unwrap()
         .iter()
         .find(|entry| entry.implementation == implementation)
+        .copied()
 }
 
 pub(crate) fn create(definition: &MiniGameDefinition) -> GameResult<Box<dyn MiniGame>> {
@@ -959,9 +925,7 @@ mod tests {
             .next()
             .unwrap()
             .clone();
-        let love = player.character_stats.characters[&character]
-            .change_stats
-            .love;
+        let love = player.character_stats.characters[&character].stat("love");
 
         let commands = {
             let mut context = MiniGameContext::new(&player);

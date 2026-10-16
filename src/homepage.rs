@@ -1,14 +1,13 @@
 use crate::image_cache::ImageCache;
 use crate::player::Player;
 use crate::{
-    check_image_cache, draw_glass_panel, GameState, GameStateType, GlassStyle, Shaders, UIChange,
+    check_image_cache, draw_glass_panel, GameState, GameStateType, GlassBackdrop, GlassStyle,
+    Shaders, UIChange,
 };
 use ggez::event::MouseButton;
 use ggez::graphics::DrawParam;
 use ggez::input::keyboard::KeyInput;
 use ggez::{graphics, Context, GameResult};
-
-use std::any::Any;
 
 use crate::constants::{background_height, background_width};
 
@@ -174,10 +173,12 @@ impl GameState for HomePageState {
                     draw_glass_panel(
                         ctx,
                         canvas,
-                        &shaders.glass_shader,
                         image_cache,
-                        &scene_img,
-                        (window_width, window_height),
+                        &GlassBackdrop {
+                            shader: &shaders.glass_shader,
+                            image: &scene_img,
+                            resolution: (window_width, window_height),
+                        },
                         rect,
                         presentation.corner_radius * scale_y,
                         &glass_style,
@@ -340,12 +341,17 @@ impl GameState for HomePageState {
         Ok(())
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
+    fn traits(&self) -> crate::game_state::ScreenTraits {
+        crate::game_state::ScreenTraits {
+            shared_background: true,
+            automatic_music: true,
+            title_screen: true,
+            ..Default::default()
+        }
     }
 
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+    fn label(&self) -> String {
+        "homepage".to_string()
     }
 
     fn request_ui_change(&mut self) -> Option<UIChange> {

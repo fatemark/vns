@@ -144,7 +144,7 @@ pub fn get_location(player: &Player) -> Location {
     // A tile-map overworld is a navigation state, not a filesystem-backed location. Returning a
     // synthetic location here also protects prefetch and developer tooling from probing
     // resources/locations/<overworld>/.
-    if crate::game_config::is_tilemap_overworld(&player.building) {
+    if crate::game_config::is_overworld_screen(&player.building) {
         return Location {
             name: crate::game_config::get().world_rules.world_location.clone(),
             characters: None,
@@ -155,7 +155,12 @@ pub fn get_location(player: &Player) -> Location {
         };
     }
 
-    let gateways = get_gateways(&player.building, &player.location, &player.time);
+    let art = crate::game_config::art_variant(
+        player.time,
+        &player.building,
+        &player.day_background_overrides,
+    );
+    let gateways = get_gateways(&player.building, &player.location, art);
 
     let mut exit = false;
     let mut exit_location = None;
@@ -189,7 +194,7 @@ pub fn get_location(player: &Player) -> Location {
     }
 
     let characters = if player.dev_mode {
-        println!("getting dev mode characters");
+        log::debug!("getting dev mode characters");
         get_dev_mode_characters(player)
     } else {
         // Positions are viewport-fraction stage slots (see stage_positions.rs); WorldState
@@ -416,7 +421,7 @@ pub fn active_character_activations(player: &Player) -> Vec<CharacterActivation>
                 .find(|definition| definition.id.eq_ignore_ascii_case(name))
                 .map(|definition| definition.id.clone())
             else {
-                println!("Quest cast character '{}' is not defined; skipping", name);
+                log::warn!("Quest cast character '{}' is not defined; skipping", name);
                 continue;
             };
             if !displayed
@@ -509,10 +514,10 @@ pub fn remove_character_activation(
 }
 
 pub fn get_exit(location: &str, building: &str) -> Result<(bool, String), std::io::Error> {
-    let path = format!(
-        "resources/locations/{}/{}_location_exits.json",
+    let path = crate::paths::game_path_string(format!(
+        "locations/{}/{}_location_exits.json",
         building, building
-    );
+    ));
     match std::fs::read_to_string(&path) {
         Ok(content) => {
             let config: Result<ExitConfig, _> = serde_json::from_str(&content);
@@ -521,96 +526,131 @@ pub fn get_exit(location: &str, building: &str) -> Result<(bool, String), std::i
                     // Look for the current location in the hashmap
                     if let Some(exits) = exit_config.locations.get(location) {
                         if let Some(first_exit) = exits.first() {
-                            println!("Found exit for {}: {}", path, first_exit);
+                            log::debug!("Found exit for {}: {}", path, first_exit);
                             Ok((true, first_exit.clone()))
                         } else {
-                            println!("No exits found for {} in config", path);
+                            log::warn!("No exits found for {} in config", path);
                             Ok((false, String::new()))
                         }
                     } else {
-                        println!("No exit config found for {} in config", path);
+                        log::warn!("No exit config found for {} in config", path);
                         Ok((false, String::new()))
                     }
                 }
                 Err(e) => {
-                    println!("Error parsing exit config for {}: {}", path, e);
+                    log::warn!("Error parsing exit config for {}: {}", path, e);
                     Ok((false, String::new()))
                 }
             }
         }
         Err(e) => {
             if e.kind() == std::io::ErrorKind::NotFound {
-                println!("Exit config file not found for {}: {}", path, e);
+                log::warn!("Exit config file not found for {}: {}", path, e);
                 Ok((false, String::new()))
             } else {
-                println!("Error reading exit config for {}: {}", path, e);
+                log::warn!("Error reading exit config for {}: {}", path, e);
                 Err(e)
             }
         }
     }
 }
 
-fn time_gateway_directory(time: u8) -> &'static str {
-    if crate::game_config::is_day(time) {
-        "gateways"
+// Gateways for the time period's art variant: `gateways/` for the default art, `<art>_gateways/`
+// (for example `night_gateways/`) otherwise.
+fn time_gateway_directory(time: u8) -> String {
+    gateway_directory_for_art(crate::game_config::time_period_art(time))
+}
+
+/// The gateway folder a location uses for an art variant: `<art>_gateways/` when the location
+/// has one, otherwise the default `gateways/`.
+pub fn gateway_directory(building: &str, location: &str, art: &str) -> String {
+    let directory = gateway_directory_for_art(art);
+    if art != "default"
+        && !crate::paths::game_path(format!(
+            "locations/{}/{}/{}",
+            building.to_lowercase(),
+            location.to_lowercase(),
+            directory
+        ))
+        .is_dir()
+    {
+        return gateway_directory_for_art("default");
+    }
+    directory
+}
+
+fn gateway_directory_for_art(art: &str) -> String {
+    if art == "default" {
+        "gateways".to_string()
     } else {
-        "night_gateways"
+        format!("{}_gateways", art)
     }
 }
 
 fn gateways_config_path(building: &str, location: &str, directory: &str) -> String {
-    format!(
-        "resources/locations/{}/{}/{}/gateways_config.json",
+    crate::paths::game_path_string(format!(
+        "locations/{}/{}/{}/gateways_config.json",
         building,
         location.to_lowercase(),
         directory,
-    )
+    ))
 }
 
-pub fn get_gateways(building: &str, location: &str, time: &u8) -> Option<Vec<GateWay>> {
-    let directory = time_gateway_directory(*time);
-    let path = gateways_config_path(building, location, directory);
+pub fn get_gateways(building: &str, location: &str, art: &str) -> Option<Vec<GateWay>> {
+    let directory = gateway_directory(building, location, art);
+    let path = gateways_config_path(building, location, &directory);
 
-    // Try to read existing config file first
-    let mut existing_gateways = if let Ok(gateways) = std::fs::read_to_string(&path) {
-        serde_json::from_str(&gateways).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-
-    // Get all .webp files from directory
-    let gateway_dir = format!(
-        "resources/locations/{}/{}/{}",
+    let gateway_dir = crate::paths::game_path(format!(
+        "locations/{}/{}/{}",
         building,
         location.to_lowercase(),
         directory,
-    );
-    let gateway_path = std::path::Path::new(&gateway_dir);
-    if !gateway_path.exists() {
+    ));
+    if !gateway_dir.exists() {
         return None;
     }
 
-    let gateways_changed = discover_gateway_assets(&mut existing_gateways, gateway_path);
+    // A config that exists but does not parse is an authoring mistake: report it and use no
+    // gateways, but never rewrite the file, which would replace hand-placed positions with
+    // defaults.
+    let mut config_is_authoritative = true;
+    let mut existing_gateways = match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(gateways) => gateways,
+            Err(error) => {
+                log::error!("{} is not valid gateway JSON ({}); fix it by hand", path, error);
+                config_is_authoritative = false;
+                Vec::new()
+            }
+        },
+        Err(_) => Vec::new(),
+    };
+
+    let gateways_changed = discover_gateway_assets(&mut existing_gateways, &gateway_dir);
 
     if existing_gateways.is_empty() {
-        println!("existing_gateways is empty");
-        None
-    } else {
-        println!("existing_gateways is not empty");
-        // Only rewrite authored JSON when discovery actually added an asset. Besides avoiding
-        // needless filesystem churn, this preserves legacy field names until a config changes.
-        if gateways_changed {
-            if let Some(dir) = std::path::Path::new(&path).parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let json = serde_json::to_string_pretty(&existing_gateways).unwrap_or_default();
-            let _ = std::fs::write(&path, json + "\n");
-        }
-
-        Some(existing_gateways)
+        return None;
     }
+    // Write back only when discovery added an asset to a config that parsed. Besides avoiding
+    // needless filesystem churn, this preserves legacy field names until a config changes.
+    if gateways_changed && config_is_authoritative {
+        if let Some(dir) = std::path::Path::new(&path).parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match serde_json::to_string_pretty(&existing_gateways) {
+            Ok(json) => {
+                if let Err(error) = std::fs::write(&path, json + "\n") {
+                    log::warn!("could not update {}: {}", path, error);
+                }
+            }
+            Err(error) => log::warn!("could not encode {}: {}", path, error),
+        }
+    }
+    Some(existing_gateways)
 }
 
+// Image files in a gateway folder are gateways too: `hall.webp` leads to location `hall`, and
+// `<building>/hall.webp` to `hall` in another building.
 fn discover_gateway_assets(gateways: &mut Vec<GateWay>, gateway_path: &std::path::Path) -> bool {
     let mut changed = false;
     let mut entries: Vec<_> = std::fs::read_dir(gateway_path)
@@ -693,8 +733,8 @@ fn add_discovered_gateway(
 }
 
 pub fn write_gateways(building: &str, location: &str, time: u8, gateways: &[GateWay]) {
-    let path = gateways_config_path(building, location, time_gateway_directory(time));
-    println!("Saving location to {}", path);
+    let path = gateways_config_path(building, location, &time_gateway_directory(time));
+    log::info!("saving gateways to {}", path);
     write_gateways_config(&path, gateways);
 }
 
@@ -727,19 +767,30 @@ pub fn sync_arrow_gateways_to_other_time(
     time: u8,
     gateways: &[GateWay],
 ) {
-    let other_directory = if crate::game_config::is_day(time) {
-        "night_gateways"
-    } else {
-        "gateways"
-    };
-    let path = gateways_config_path(building, location, other_directory);
-    let existing: Vec<GateWay> = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default();
-    let merged = merge_arrow_gateways(existing, gateways);
-    println!("Syncing arrow gateways to {}", path);
-    write_gateways_config(&path, &merged);
+    // Every other art variant this game uses.
+    let current = crate::game_config::time_period_art(time);
+    let mut variants: Vec<&str> = (0..crate::game_config::time_period_count())
+        .map(crate::game_config::time_period_art)
+        .filter(|art| *art != current)
+        .collect();
+    variants.sort_unstable();
+    variants.dedup();
+    for art in variants {
+        let path = gateways_config_path(building, location, &gateway_directory_for_art(art));
+        let existing: Vec<GateWay> = match std::fs::read_to_string(&path) {
+            Ok(json) => match serde_json::from_str(&json) {
+                Ok(gateways) => gateways,
+                Err(error) => {
+                    log::error!("not syncing arrows into {}: {}", path, error);
+                    continue;
+                }
+            },
+            Err(_) => Vec::new(),
+        };
+        let merged = merge_arrow_gateways(existing, gateways);
+        log::info!("syncing arrow gateways to {}", path);
+        write_gateways_config(&path, &merged);
+    }
 }
 
 #[allow(dead_code)] // Compatibility helper retained for game-specific gateway filtering.
@@ -776,21 +827,18 @@ mod tests {
 
     #[test]
     fn dev_mode_exit_uses_the_authored_location_route() {
-        let player = dev_player("school", "sophia_classroom");
+        let player = dev_player("cottage", "den");
 
         let location = get_location(&player);
 
         assert!(location.exit);
-        assert_eq!(
-            location.exit_location.as_deref(),
-            Some("school_main_hallway")
-        );
-        assert_eq!(location.exit_building.as_deref(), Some("school"));
+        assert_eq!(location.exit_location.as_deref(), Some("facade"));
+        assert_eq!(location.exit_building.as_deref(), Some("cottage"));
     }
 
     #[test]
     fn dev_mode_facade_exit_uses_the_overworld_route() {
-        let player = dev_player("school", "facade");
+        let player = dev_player("cottage", "facade");
         let rules = &crate::game_config::get().world_rules;
 
         let location = get_location(&player);
@@ -808,7 +856,7 @@ mod tests {
 
     fn player_with_quest_activator(initiator: &str) -> Player {
         let mut player = crate::player::default_player();
-        player.building = "mina_home".to_string();
+        player.building = "ava_home".to_string();
         player.location = "living_room".to_string();
         player.time = 2;
         player.character_activations.clear();
@@ -832,14 +880,14 @@ mod tests {
 
     #[test]
     fn character_quest_activator_gets_default_appearance_without_persisting() {
-        let player = player_with_quest_activator("MiNa");
+        let player = player_with_quest_activator("AvA");
 
-        let activation = check_character_activation(&player).expect("Mina should be visible");
+        let activation = check_character_activation(&player).expect("Ava should be visible");
 
-        assert_eq!(activation.character, "mina");
+        assert_eq!(activation.character, "ava");
         assert_eq!(
             activation.displayed_characters,
-            vec![("mina".to_string(), "default".to_string())]
+            vec![("ava".to_string(), "default".to_string())]
         );
         assert!(player.character_activations.is_empty());
     }
@@ -853,38 +901,38 @@ mod tests {
 
     #[test]
     fn matching_explicit_activation_preserves_appearance_details() {
-        let mut player = player_with_quest_activator("mina");
+        let mut player = player_with_quest_activator("ava");
         player.day_of_the_week = 2;
         player.character_activations.insert(
             (player.building.clone(), player.location.clone()),
             CharacterActivation {
-                character: "mina".to_string(),
-                displayed_characters: vec![("mina".to_string(), "pajamas".to_string())],
+                character: "ava".to_string(),
+                displayed_characters: vec![("ava".to_string(), "pajamas".to_string())],
                 time: player.time,
                 days: Some(vec![2, 4]),
                 position: None,
             },
         );
 
-        let activation = check_character_activation(&player).expect("Mina should be visible");
+        let activation = check_character_activation(&player).expect("Ava should be visible");
 
         assert_eq!(
             activation.displayed_characters,
-            vec![("mina".to_string(), "pajamas".to_string())]
+            vec![("ava".to_string(), "pajamas".to_string())]
         );
         assert_eq!(activation.days, Some(vec![2, 4]));
     }
 
     #[test]
     fn explicit_activation_days_are_enforced() {
-        let mut player = player_with_quest_activator("mina");
+        let mut player = player_with_quest_activator("ava");
         player.day_of_the_week = 3;
         player.all_quests.quests.clear();
         player.character_activations.insert(
             (player.building.clone(), player.location.clone()),
             CharacterActivation {
-                character: "mina".to_string(),
-                displayed_characters: vec![("mina".to_string(), "pajamas".to_string())],
+                character: "ava".to_string(),
+                displayed_characters: vec![("ava".to_string(), "pajamas".to_string())],
                 time: player.time,
                 days: Some(vec![2, 4]),
                 position: None,
@@ -896,12 +944,12 @@ mod tests {
 
     #[test]
     fn different_explicit_character_is_kept_beside_quest_activator() {
-        let mut player = player_with_quest_activator("mina");
+        let mut player = player_with_quest_activator("ava");
         player.character_activations.insert(
             (player.building.clone(), player.location.clone()),
             CharacterActivation {
-                character: "susie".to_string(),
-                displayed_characters: vec![("susie".to_string(), "casual".to_string())],
+                character: "finn".to_string(),
+                displayed_characters: vec![("finn".to_string(), "casual".to_string())],
                 time: player.time,
                 days: None,
                 position: None,
@@ -910,19 +958,19 @@ mod tests {
 
         let activation = check_character_activation(&player).expect("the cast should be visible");
 
-        assert_eq!(activation.character, "mina");
+        assert_eq!(activation.character, "ava");
         assert_eq!(
             activation.displayed_characters,
             vec![
-                ("susie".to_string(), "casual".to_string()),
-                ("mina".to_string(), "default".to_string()),
+                ("finn".to_string(), "casual".to_string()),
+                ("ava".to_string(), "default".to_string()),
             ]
         );
     }
 
     #[test]
     fn implicit_character_disappears_when_quest_step_is_completed() {
-        let mut player = player_with_quest_activator("mina");
+        let mut player = player_with_quest_activator("ava");
         player.all_quests.quests.get_mut("main").unwrap()[0].quest_item[0].completed = true;
 
         assert!(check_character_activation(&player).is_none());
@@ -932,7 +980,7 @@ mod tests {
     fn multiple_scheduled_presences_are_independently_resolved() {
         let mut player = player_with_quest_activator("sleep");
         player.day_of_the_week = 2;
-        for character in ["mina", "susie"] {
+        for character in ["ava", "finn"] {
             let id = format!("living-room-{}", character);
             player.character_presences.insert(
                 id.clone(),
@@ -954,15 +1002,15 @@ mod tests {
 
         let active = active_character_activations(&player);
         assert_eq!(active.len(), 2);
-        assert!(active.iter().any(|entry| entry.character == "mina"));
-        assert!(active.iter().any(|entry| entry.character == "susie"));
+        assert!(active.iter().any(|entry| entry.character == "ava"));
+        assert!(active.iter().any(|entry| entry.character == "finn"));
     }
 
     #[test]
     fn independent_groups_never_share_a_stage_slot() {
         let mut player = player_with_quest_activator("sleep");
         player.day_of_the_week = 2;
-        for character in ["mina", "susie"] {
+        for character in ["ava", "finn"] {
             let id = format!("living-room-{}", character);
             player.character_presences.insert(
                 id.clone(),
@@ -993,43 +1041,43 @@ mod tests {
 
     #[test]
     fn quest_cast_stands_beside_the_initiator_as_one_group() {
-        let mut player = player_with_quest_activator("mina");
+        let mut player = player_with_quest_activator("ava");
         player.all_quests.step_staging.insert(
             ("main".to_string(), 0, 0),
             crate::quests::QuestStepStaging {
-                cast: vec!["mina".to_string(), "susie".to_string()],
+                cast: vec!["ava".to_string(), "finn".to_string()],
                 position: None,
             },
         );
 
         let active = active_character_activations(&player);
         assert_eq!(active.len(), 1);
-        assert_eq!(active[0].character, "mina");
+        assert_eq!(active[0].character, "ava");
         assert_eq!(
             active[0].displayed_characters,
             vec![
-                ("mina".to_string(), "default".to_string()),
-                ("susie".to_string(), "default".to_string()),
+                ("ava".to_string(), "default".to_string()),
+                ("finn".to_string(), "default".to_string()),
             ]
         );
     }
 
     #[test]
     fn quest_cast_suppresses_an_ambient_activation_for_the_same_character() {
-        let mut player = player_with_quest_activator("mina");
+        let mut player = player_with_quest_activator("ava");
         player.all_quests.step_staging.insert(
             ("main".to_string(), 0, 0),
             crate::quests::QuestStepStaging {
-                cast: vec!["mina".to_string(), "susie".to_string()],
+                cast: vec!["ava".to_string(), "finn".to_string()],
                 position: None,
             },
         );
         player.character_presences.insert(
-            "ambient-susie".to_string(),
+            "ambient-finn".to_string(),
             crate::player::CharacterPresence {
-                id: "ambient-susie".to_string(),
-                character: "susie".to_string(),
-                displayed_characters: vec![("susie".to_string(), "casual".to_string())],
+                id: "ambient-finn".to_string(),
+                character: "finn".to_string(),
+                displayed_characters: vec![("finn".to_string(), "casual".to_string())],
                 building: player.building.clone(),
                 location: player.location.clone(),
                 times: vec![player.time],
@@ -1044,19 +1092,19 @@ mod tests {
 
         let active = active_character_activations(&player);
         assert_eq!(active.len(), 1);
-        assert_eq!(active[0].character, "mina");
+        assert_eq!(active[0].character, "ava");
         assert_eq!(
             active[0].displayed_characters,
             vec![
-                ("mina".to_string(), "default".to_string()),
-                ("susie".to_string(), "default".to_string()),
+                ("ava".to_string(), "default".to_string()),
+                ("finn".to_string(), "default".to_string()),
             ]
         );
     }
 
     #[test]
     fn quest_step_position_selects_its_stage_slot() {
-        let mut player = player_with_quest_activator("mina");
+        let mut player = player_with_quest_activator("ava");
         player.all_quests.step_staging.insert(
             ("main".to_string(), 0, 0),
             crate::quests::QuestStepStaging {
@@ -1066,7 +1114,7 @@ mod tests {
         );
 
         let location = get_location(&player);
-        let characters = location.characters.expect("mina should be placed");
+        let characters = location.characters.expect("ava should be placed");
         let expected = crate::stage_positions::get("right").expect("right slot must exist");
         assert_eq!(characters[0].position.x, expected.x);
         assert_eq!(characters[0].position.y, expected.y);
@@ -1162,8 +1210,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(gateway.gateway_id(), "ardulin_portal");
-        assert_eq!(gateway.destination_building("mina_home"), "ardulin");
-        assert!(gateway.leads_to_another_building("mina_home"));
+        assert_eq!(gateway.destination_building("ava_home"), "ardulin");
+        assert!(gateway.leads_to_another_building("ava_home"));
     }
 
     #[test]
@@ -1185,7 +1233,7 @@ mod tests {
         assert!(discover_gateway_assets(&mut gateways, &root));
         assert_eq!(gateways.len(), 1);
         assert_eq!(gateways[0].gateway_id(), "courtyard");
-        assert_eq!(gateways[0].destination_building("mina_home"), "ardulin");
+        assert_eq!(gateways[0].destination_building("ava_home"), "ardulin");
 
         std::fs::remove_dir_all(root).unwrap();
     }

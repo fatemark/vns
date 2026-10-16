@@ -22,7 +22,7 @@ use crate::player::Player;
 
 #[derive(Default)]
 struct Collector {
-    // Repository-relative paths with forward slashes, e.g. "resources/scenes/intro.webp".
+    // Game-root-relative paths with forward slashes, e.g. "scenes/intro.webp".
     files: BTreeSet<String>,
     // Referenced but absent on disk: runtime path -> what referenced it. Informational: the
     // dev build tolerates these the same way, and --check-dialogue remains the strict gate.
@@ -34,7 +34,10 @@ impl Collector {
         if !path.is_file() {
             return false;
         }
-        let normalized = path
+        let relative = path
+            .strip_prefix(crate::paths::game_root())
+            .unwrap_or(path);
+        let normalized = relative
             .to_string_lossy()
             .replace('\\', "/")
             .trim_start_matches("./")
@@ -43,7 +46,7 @@ impl Collector {
         true
     }
 
-    // `runtime` uses the engine's resource form: "/scenes/x.webp" under resources/.
+    // `runtime` uses the engine's resource form: "/scenes/x.webp" under the game root.
     fn add_runtime(&mut self, runtime: &str, origin: &str) {
         if !self.add_disk(&runtime_disk_path(runtime)) {
             self.missing
@@ -57,8 +60,9 @@ impl Collector {
         self.add_disk(&runtime_disk_path(runtime));
     }
 
+    // `root` is relative to the game root, e.g. "dialogues".
     fn add_tree(&mut self, root: &str, mut keep: impl FnMut(&Path) -> bool) {
-        for entry in walkdir::WalkDir::new(root)
+        for entry in walkdir::WalkDir::new(crate::paths::game_path(root))
             .into_iter()
             .filter_map(Result::ok)
             .filter(|entry| entry.file_type().is_file())
@@ -76,7 +80,7 @@ impl Collector {
 }
 
 fn runtime_disk_path(runtime: &str) -> PathBuf {
-    Path::new("resources").join(runtime.trim_start_matches('/'))
+    crate::paths::game_path(runtime)
 }
 
 fn extension_is(path: &Path, extensions: &[&str]) -> bool {
@@ -88,7 +92,8 @@ fn extension_is(path: &Path, extensions: &[&str]) -> bool {
 
 // The developer-authored game data the config compiler reads at startup.
 fn collect_game_data(collector: &mut Collector) -> Result<(), String> {
-    let manifest_path = Path::new("resources/game/manifest.json");
+    let manifest_path = crate::paths::game_path("game/manifest.json");
+    let manifest_path = manifest_path.as_path();
     let bytes = std::fs::read(manifest_path)
         .map_err(|error| format!("{}: {}", manifest_path.display(), error))?;
     let manifest: GameManifest = serde_json::from_slice(&bytes)
@@ -108,11 +113,11 @@ fn collect_game_data(collector: &mut Collector) -> Result<(), String> {
         manifest.ambience.clone(),
         manifest.characters.clone(),
         manifest.new_game.clone(),
-        manifest.phone.clone(),
         manifest.world_rules.clone(),
         manifest.presentation.clone(),
         manifest.tuning.clone(),
     ];
+    referenced.extend(manifest.phone.iter().cloned());
     referenced.extend(manifest.quests.iter().cloned());
     referenced.extend(manifest.minigames.iter().cloned());
     for value in referenced {
@@ -124,7 +129,7 @@ fn collect_game_data(collector: &mut Collector) -> Result<(), String> {
         }
     }
 
-    collector.add_disk(Path::new(crate::stage_positions::CONFIG_PATH));
+    collector.add_disk(&crate::stage_positions::config_path());
     Ok(())
 }
 
@@ -245,7 +250,7 @@ fn collect_config_assets(collector: &mut Collector, config: &GameConfig) {
         collector.add_tree(&directory, |_| true);
     }
 
-    // Ambience sounds are authored relative to resources/sounds.
+    // Ambience sounds are authored relative to <game root>/sounds.
     for building in config.ambience.buildings.values() {
         let mut sounds: Vec<&String> = Vec::new();
         sounds.extend(building.default.iter());
@@ -262,22 +267,21 @@ fn collect_config_assets(collector: &mut Collector, config: &GameConfig) {
     // Homepage screen videos: the runtime lists this directory and plays .webm files from it.
     if presentation.homepage.videos_count > 0 {
         if let Some(videos_path) = &presentation.homepage.videos_path {
-            let videos_directory = runtime_disk_path(videos_path);
-            collector.add_tree(&videos_directory.to_string_lossy(), |path| {
+            collector.add_tree(crate::paths::strip_root_prefix(videos_path), |path| {
                 extension_is(path, &["webm"])
             });
         }
     }
 }
 
-// "/phone_ui/small_icons/{id}.webp" -> "resources/phone_ui/small_icons"
+// "/phone_ui/small_icons/{id}.webp" -> "phone_ui/small_icons" (relative to the game root)
 fn template_directory(template: &str) -> Option<String> {
     let prefix = template.split("{id}").next()?;
     let directory = prefix.trim_end_matches('/');
     if directory.is_empty() {
         return None;
     }
-    Some(runtime_disk_path(directory).to_string_lossy().to_string())
+    Some(crate::paths::strip_root_prefix(directory).to_string())
 }
 
 // Minigame definitions reference art by id: every `portrait` anywhere maps to a calling icon,
@@ -321,12 +325,12 @@ fn collect_minigame_assets(collector: &mut Collector, config: &GameConfig) {
         }
     }
     // The crown-court engine plays whatever audio files exist in this directory.
-    collector.add_tree("resources/sounds/crown_court", |_| true);
+    collector.add_tree("sounds/crown_court", |_| true);
 }
 
 fn collect_maps_and_tiles(collector: &mut Collector) {
     let mut map_names = Vec::new();
-    collector.add_tree("resources/maps", |path| {
+    collector.add_tree("maps", |path| {
         if extension_is(path, &["json"]) {
             if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
                 map_names.push(stem.to_string());
@@ -345,11 +349,16 @@ fn collect_maps_and_tiles(collector: &mut Collector) {
                 &format!("/tiles/{}.png", tile_type),
                 &format!("maps/{}.json", name),
             );
-            // Night variants fall back to the day tile when absent.
-            collector.add_runtime_if_present(&format!("/tiles/{}_night.png", tile_type));
+            // Art-variant tiles (`<tile>_night.png`, ...) fall back to the default tile when absent.
+            for time in 0..crate::game_config::time_period_count() {
+                let art = crate::game_config::time_period_art(time);
+                if art != "default" {
+                    collector.add_runtime_if_present(&format!("/tiles/{}_{}.png", tile_type, art));
+                }
+            }
         }
     }
-    collector.add_disk(Path::new("resources/tiles/tilesettings_config.json"));
+    collector.add_disk(&crate::paths::game_path("tiles/tilesettings_config.json"));
 }
 
 // Complete-looking runtime paths hardcoded in production Rust. Everything after the first
@@ -397,10 +406,12 @@ fn collect_source_literals(collector: &mut Collector) -> Result<(), String> {
             && extension.chars().all(|character| character.is_ascii_alphanumeric())
     }
 
-    if !Path::new("src").is_dir() {
-        return Err("src/ not found: run --export-assets from the repository root".to_string());
+    // The engine's own source tree on the machine that built it (packaging always runs there).
+    let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    if !source_root.is_dir() {
+        return Err(format!("{} not found", source_root.display()));
     }
-    for entry in walkdir::WalkDir::new("src")
+    for entry in walkdir::WalkDir::new(&source_root)
         .into_iter()
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_file())
@@ -430,20 +441,20 @@ fn collect_source_literals(collector: &mut Collector) -> Result<(), String> {
 }
 
 // Ship the license/notice files that govern any font or glyph set that ships: every ancestor
-// directory of a shipped file (up to resources/fonts) is checked, so a package license at the
+// directory of a shipped file (up to <game root>/fonts) is checked, so a package license at the
 // root of a glyph collection (twemoji) is included alongside per-family OFL files.
 fn collect_font_licenses(collector: &mut Collector) {
     let mut font_directories: BTreeSet<PathBuf> = BTreeSet::new();
     for file in collector.files.iter() {
-        if !file.starts_with("resources/fonts/") {
+        if !file.starts_with("fonts/") {
             continue;
         }
         let mut ancestor = Path::new(file).parent();
         while let Some(directory) = ancestor {
-            if directory == Path::new("resources") {
+            if directory.as_os_str().is_empty() {
                 break;
             }
-            font_directories.insert(directory.to_path_buf());
+            font_directories.insert(crate::paths::game_root().join(directory));
             ancestor = directory.parent();
         }
     }
@@ -464,8 +475,11 @@ fn collect_font_licenses(collector: &mut Collector) {
 }
 
 pub fn run(output: Option<&str>, player: &Player) -> Result<(), String> {
-    if !Path::new("resources").is_dir() {
-        return Err("resources/ not found: run --export-assets from the repository root".into());
+    if !crate::paths::game_root().is_dir() {
+        return Err(format!(
+            "game root {} not found (pass --game <dir>)",
+            crate::paths::game_root().display()
+        ));
     }
     let config = game_config::get();
     let mut collector = Collector::default();
@@ -478,8 +492,8 @@ pub fn run(output: Option<&str>, player: &Player) -> Result<(), String> {
 
     // Every dialogue and message script: the runtime resolves script files dynamically by
     // character/location/quest, and scripts $include each other, so the whole text tree ships.
-    collector.add_tree("resources/dialogues", |path| extension_is(path, &["txt"]));
-    collector.add_tree("resources/messages", |path| {
+    collector.add_tree("dialogues", |path| extension_is(path, &["txt"]));
+    collector.add_tree("messages", |path| {
         extension_is(path, &["txt"])
             && !path
                 .components()
@@ -487,26 +501,26 @@ pub fn run(output: Option<&str>, player: &Player) -> Result<(), String> {
     });
     // Message attachments are keyed by script-authored names; the id space is not enumerable
     // statically, and the directory holds nothing but shippable attachments.
-    collector.add_tree("resources/messages_images", |_| true);
+    collector.add_tree("messages_images", |_| true);
 
     // Character art: `.webp` only — emotion/outfit fallback and world display pick from the
     // files that exist, and the `.png` siblings are authoring sources by convention.
-    collector.add_tree("resources/characters", |path| extension_is(path, &["webp"]));
+    collector.add_tree("characters", |path| extension_is(path, &["webp"]));
     // Location art and configs: gateway discovery scans directories for `.webp`, dialogue can
     // name any `/locations/{building}/{location}/{image}.webp`, and the JSON files are gateway
     // and exit configs. `.png` siblings are authoring sources.
-    collector.add_tree("resources/locations", |path| {
+    collector.add_tree("locations", |path| {
         extension_is(path, &["webp", "json"])
     });
 
     // Emoji glyphs for phone text: rendered per grapheme from this directory at runtime.
-    collector.add_tree("resources/fonts/twemoji/assets/72x72", |path| {
+    collector.add_tree("fonts/twemoji/assets/72x72", |path| {
         extension_is(path, &["png"])
     });
 
     // All-branch script walk: scenes, character images, backgrounds, props, voice/sfx,
     // ambience overrides, movies and their audio tracks.
-    for (runtime, source) in crate::dialogue::collect_runtime_asset_paths("resources/dialogues", player)
+    for (runtime, source) in crate::dialogue::collect_runtime_asset_paths(crate::paths::game_path("dialogues"), player)
     {
         collector.add_runtime(&runtime, &source);
     }
@@ -521,7 +535,12 @@ pub fn run(output: Option<&str>, player: &Player) -> Result<(), String> {
         .sum();
     let manifest = serde_json::json!({
         "generated_by": "game --export-assets",
-        "root": ".",
+        // Every path in `files` is relative to this directory; the packaging scripts copy them
+        // into the shipped game's `resources/` folder.
+        "root": crate::paths::game_root()
+            .canonicalize()
+            .unwrap_or_else(|_| crate::paths::game_root().to_path_buf())
+            .to_string_lossy(),
         "file_count": collector.files.len(),
         "total_bytes": total_bytes,
         "files": collector.files.iter().collect::<Vec<_>>(),

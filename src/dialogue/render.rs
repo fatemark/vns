@@ -8,11 +8,14 @@ pub(crate) fn draw_random_outcome_reveal(
     canvas: &mut graphics::Canvas,
     image_cache: &mut ImageCache,
     reveal: &OutcomeReveal,
-    viewport_width: f32,
-    viewport_height: f32,
-    offset_x: f32,
-    offset_y: f32,
+    viewport: Viewport,
 ) -> GameResult {
+    let Viewport {
+        width: viewport_width,
+        height: viewport_height,
+        offset_x,
+        offset_y,
+    } = viewport;
     let panel = graphics::Rect::new(
         offset_x + viewport_width * 0.29,
         offset_y + viewport_height * 0.17,
@@ -44,7 +47,7 @@ pub(crate) fn draw_random_outcome_reveal(
     canvas.draw(&border, DrawParam::default());
 
     let title = graphics::Text::new(
-        graphics::TextFragment::new("Random reward")
+        graphics::TextFragment::new(crate::ui_text::get("reward_random_title"))
             .font("HostGroteskBoldExtra")
             .scale((viewport_height * 0.047).max(25.0)),
     );
@@ -147,7 +150,7 @@ pub(crate) fn draw_random_outcome_reveal(
                 graphics::Color::new(1.0, 0.8, 0.3, 1.0),
             )?;
             canvas.draw(&lock, DrawParam::default());
-            "Click or press Space to open"
+            &crate::ui_text::get("reward_open_hint")
         }
         OutcomeRevealPhase::Spinning => {
             let tiers = &crate::game_config::get().presentation.rarity_tiers;
@@ -200,7 +203,7 @@ pub(crate) fn draw_random_outcome_reveal(
                     .dest(center)
                     .rotation(reveal.elapsed * -6.5),
             );
-            "Spinning... click or press Space to skip"
+            &crate::ui_text::get("reward_spinning_hint")
         }
         OutcomeRevealPhase::Revealed => {
             let entry = reveal
@@ -301,7 +304,7 @@ pub(crate) fn draw_random_outcome_reveal(
                     ])
                     .color(configured_color(entry.rarity_color, 1.0)),
             );
-            "Click or press Space to collect"
+            &crate::ui_text::get("reward_collect_hint")
         }
         OutcomeRevealPhase::Summary => unreachable!(),
     };
@@ -329,11 +332,14 @@ pub(crate) fn draw_outcome_reveal(
     canvas: &mut graphics::Canvas,
     image_cache: &mut ImageCache,
     reveal: &OutcomeReveal,
-    viewport_width: f32,
-    viewport_height: f32,
-    offset_x: f32,
-    offset_y: f32,
+    viewport: Viewport,
 ) -> GameResult {
+    let Viewport {
+        width: viewport_width,
+        height: viewport_height,
+        offset_x,
+        offset_y,
+    } = viewport;
     let scrim = graphics::Mesh::new_rectangle(
         ctx,
         graphics::DrawMode::fill(),
@@ -343,16 +349,7 @@ pub(crate) fn draw_outcome_reveal(
     canvas.draw(&scrim, DrawParam::default());
 
     if reveal.phase != OutcomeRevealPhase::Summary {
-        return draw_random_outcome_reveal(
-            ctx,
-            canvas,
-            image_cache,
-            reveal,
-            viewport_width,
-            viewport_height,
-            offset_x,
-            offset_y,
-        );
+        return draw_random_outcome_reveal(ctx, canvas, image_cache, reveal, viewport);
     }
 
     let columns = if reveal.summary_entries.len() > 5 {
@@ -392,7 +389,7 @@ pub(crate) fn draw_outcome_reveal(
 
     let title_size = (viewport_height * 0.046).max(24.0);
     let title = graphics::Text::new(
-        graphics::TextFragment::new("Outcome")
+        graphics::TextFragment::new(crate::ui_text::get("reward_summary_title"))
             .font("HostGroteskBoldExtra")
             .scale(title_size),
     );
@@ -525,7 +522,7 @@ pub(crate) fn draw_outcome_reveal(
     }
 
     let hint = graphics::Text::new(
-        graphics::TextFragment::new("Click or press Space to continue")
+        graphics::TextFragment::new(crate::ui_text::get("reward_continue_hint"))
             .font("HostGroteskBoldRegular")
             .scale((viewport_height * 0.018).max(12.0)),
     );
@@ -821,7 +818,7 @@ pub(crate) fn selectable_option_indices(menu: &ChoiceMenu, player: &Player) -> V
         .filter(|&index| !option_locked(&menu.choices[index], player))
         .collect();
     if selectable.is_empty() {
-        println!(
+        log::warn!(
             "script warning: every visible option in this choice menu is locked; allowing all"
         );
         visible_option_indices(menu, player)
@@ -839,7 +836,7 @@ pub(crate) fn visible_option_indices(menu: &ChoiceMenu, player: &Player) -> Vec<
         .map(|(index, _)| index)
         .collect();
     if visible.is_empty() {
-        println!("script warning: every option in this choice menu is hidden; showing all");
+        log::warn!("script warning: every option in this choice menu is hidden; showing all");
         (0..menu.choices.len()).collect()
     } else {
         visible
@@ -988,16 +985,18 @@ fn draw_scrim_background(
 pub(crate) fn draw_displayed_characters(
     ctx: &Context,
     canvas: &mut graphics::Canvas,
-    _shaders: &Shaders,
     current_dialogue: &Dialogue,
     last_displayed_characters_fading: Option<f32>,
     last_displayed_characters: &Option<Vec<DisplayedCharacter>>,
     image_cache: &mut ImageCache,
-    viewport_width: f32,
-    viewport_height: f32,
-    offset_x: f32,
-    offset_y: f32,
+    viewport: Viewport,
 ) {
+    let Viewport {
+        width: viewport_width,
+        height: viewport_height,
+        offset_x,
+        offset_y,
+    } = viewport;
     let Some(displayed_chars) = &current_dialogue.displayed_characters else {
         return;
     };
@@ -1125,9 +1124,10 @@ pub(crate) fn draw_displayed_characters(
                 );
             }
             Err(error) => {
-                println!(
+                log::warn!(
                     "Error loading character image {}: {}",
-                    character.image_path, error
+                    character.image_path,
+                    error
                 );
                 continue;
             }
@@ -1156,9 +1156,10 @@ pub(crate) fn draw_displayed_characters(
                     );
                 }
                 Err(error) => {
-                    println!(
+                    log::warn!(
                         "Error loading character image {}: {}",
-                        previous_character.image_path, error
+                        previous_character.image_path,
+                        error
                     );
                 }
             }
@@ -1177,17 +1178,17 @@ pub(crate) fn get_character_image_path(
         return format!("/characters/{}.webp", name);
     }
 
-    let check_path = format!("resources{}", image_path);
-    if !Path::new(&check_path).exists() {
+    let check_path = crate::paths::game_path(&image_path);
+    if !check_path.exists() {
         let mut found_alternative = false;
 
         // Check for alternative emotions in the same group
         if let Some(alternatives) = EMOTIONS_MAP.get(emotion.as_str()) {
             for alt_emotion in alternatives {
                 let alt_path = format!("/characters/{}/{}/{}.webp", name, outfit, alt_emotion);
-                let alt_check_path = format!("resources{}", alt_path);
+                let alt_check_path = crate::paths::game_path(&alt_path);
 
-                if Path::new(&alt_check_path).exists() {
+                if alt_check_path.exists() {
                     *emotion = alt_emotion.to_string();
                     image_path = alt_path;
                     found_alternative = true;
@@ -1205,8 +1206,8 @@ pub(crate) fn get_character_image_path(
     if let Some(old) = old_emotion {
         if old == emotion.as_str() && old == "neutral" {
             let alt_path = format!("/characters/{}/{}/{}.webp", name, outfit, "speaking");
-            let alt_check_path = format!("resources{}", alt_path);
-            if Path::new(&alt_check_path).exists() {
+            let alt_check_path = crate::paths::game_path(&alt_path);
+            if alt_check_path.exists() {
                 image_path = alt_path;
                 *emotion = "speaking".to_string();
                 return image_path;
@@ -1324,14 +1325,14 @@ impl DialogueState {
         }
 
         if let Some(background) = &self.background {
-            println!("Attempting to draw background: {}", background);
+            log::trace!("Attempting to draw background: {}", background);
             match check_image_cache(
                 image_cache,
                 ctx,
                 &format!("/backgrounds/{}.webp", background),
             ) {
                 Ok(img) => {
-                    println!("Successfully loaded background image");
+                    log::trace!("Successfully loaded background image");
                     let scale_background = viewport_width / img.width() as f32;
                     canvas.draw(
                         img,
@@ -1341,7 +1342,7 @@ impl DialogueState {
                     );
                 }
                 Err(e) => {
-                    println!(
+                    log::warn!(
                         "Failed to load background image {}: {}",
                         &format!("/backgrounds/{}.webp", background),
                         e
@@ -1371,7 +1372,7 @@ impl DialogueState {
                 for prop in props {
                     match check_image_cache(image_cache, ctx, &format!("/props/{}.webp", prop)) {
                         Ok(img) => {
-                            println!("Successfully loaded prop image for : {}", prop);
+                            log::trace!("Successfully loaded prop image for : {}", prop);
                             let prop_scale = viewport_height / img.height() as f32;
                             canvas.draw(
                                 img,
@@ -1381,7 +1382,7 @@ impl DialogueState {
                             );
                         }
                         Err(e) => {
-                            println!(
+                            log::warn!(
                                 "Failed to load prop image {}: {}",
                                 &format!("/props/{}.webp", prop),
                                 e
@@ -1395,15 +1396,11 @@ impl DialogueState {
             draw_displayed_characters(
                 ctx,
                 canvas,
-                shaders,
                 current_dialogue,
                 self.last_displayed_characters_fading,
                 &self.last_displayed_characters,
                 image_cache,
-                viewport_width,
-                viewport_height,
-                offset_x,
-                offset_y,
+                Viewport::new(viewport_width, viewport_height, offset_x, offset_y),
             );
 
             if let Some(scene_image_path) = &current_dialogue.scene_image {
@@ -1445,7 +1442,7 @@ impl DialogueState {
                         );
                     }
                     Err(e) => {
-                        println!("Failed to load scene image {}: {}", scene_image_path, e);
+                        log::warn!("Failed to load scene image {}: {}", scene_image_path, e);
                     }
                 }
                 //  println!("draw_scene_image in dialogue.rs: {:?}", self.draw_scene_image);
@@ -1541,7 +1538,7 @@ impl DialogueState {
                     // replays can see which branches are still unexplored.
                     if crate::seen_history::is_choice_picked(crate::seen_history::choice_id(
                         &self.dialogue_file_path,
-                        &choice.choice_dialogue.text,
+                        &choice.text,
                     )) {
                         let marker = graphics::Mesh::new_circle(
                             ctx,
@@ -1557,7 +1554,7 @@ impl DialogueState {
                     // Draw choice text with truncation
                     let max_text_width = rect.w - (viewport_width * 0.05); // Padding
                     let full_text = crate::script_text::strip_text_tags(
-                        &replace_text_placeholders(&choice.choice_dialogue.text, player),
+                        &replace_text_placeholders(&choice.text, player),
                     );
                     let mut display_text = full_text.clone();
                     let text_color = if locked {
@@ -1634,7 +1631,7 @@ impl DialogueState {
                 let effective_style =
                     effective_dialogue_box_style(requested_style, box_image.is_some());
                 if effective_style != requested_style {
-                    eprintln!(
+                    log::warn!(
                         "missing dialogue box image '{}'; using drawn dialogue style",
                         box_image_path.as_deref().unwrap_or_default()
                     );
@@ -1789,8 +1786,8 @@ impl DialogueState {
                 // A hidden name still means a speaking character: the text keeps its usual
                 // left-aligned position, only the label is skipped.
                 let is_input_line = drawing_name_change || drawing_word_change;
-                if displayed_name.to_lowercase() != "nar"
-                    && displayed_name.to_lowercase() != "mc_thoughts"
+                if !crate::game_config::is_narrator(&displayed_name)
+                    && !crate::game_config::is_player_thought(&displayed_name)
                 {
                     center_text = false;
                     let name_hidden = matches!(
@@ -2015,20 +2012,21 @@ impl DialogueState {
                     }
                 }
 
-                let (display_text, font) = if displayed_name != "mc_thoughts" {
-                    (
-                        replace_text_placeholders(&current_dialogue.text, player),
-                        dialogue_config.text_font.as_str(),
-                    )
-                } else {
-                    (
-                        format!(
-                            "~{}~",
-                            replace_text_placeholders(&current_dialogue.text, player)
-                        ),
-                        dialogue_config.thought_font.as_str(),
-                    )
-                };
+                let (display_text, font) =
+                    if !crate::game_config::is_player_thought(&displayed_name) {
+                        (
+                            replace_text_placeholders(&current_dialogue.text, player),
+                            dialogue_config.text_font.as_str(),
+                        )
+                    } else {
+                        (
+                            format!(
+                                "~{}~",
+                                replace_text_placeholders(&current_dialogue.text, player)
+                            ),
+                            dialogue_config.thought_font.as_str(),
+                        )
+                    };
 
                 // Define the max width for dialogue text (adjust based on your dialogue box size)
                 let max_text_width = viewport_width * dialogue_config.text_max_width_ratio;
@@ -2302,18 +2300,16 @@ impl DialogueState {
             let max_w = viewport_width * 0.84;
 
             let title = graphics::Text::new(
-                graphics::TextFragment::new(
-                    crate::game_config::get().presentation.text.history.clone(),
-                )
-                .scale(title_size)
-                .font("HostGroteskBoldRegular"),
+                graphics::TextFragment::new(crate::ui_text::get("history"))
+                    .scale(title_size)
+                    .font("HostGroteskBoldRegular"),
             );
             canvas.draw(
                 &title,
                 DrawParam::default().dest([margin_x, offset_y + viewport_height * 0.03]),
             );
             let hint_label = if self.backlog.is_empty() {
-                "Nothing yet".to_string()
+                crate::ui_text::get("history_empty")
             } else if self.backlog_scroll > 0 {
                 format!(
                     "{} lines up · Up/Down scroll · click to close",

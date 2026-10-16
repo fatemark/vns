@@ -4,7 +4,7 @@ use ggez::{
     Context,
 };
 
-use std::path::Path;
+use std::rc::Rc;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc, Arc, OnceLock,
@@ -600,7 +600,7 @@ fn start_embedded_audio_decode(path: String, max_limit: Option<f32>) -> Embedded
     };
 
     if audio_decode_sender().send(job).is_err() {
-        eprintln!("movie audio decoder thread is unavailable");
+        log::warn!("movie audio decoder thread is unavailable");
         EmbeddedAudioState::Ready(None)
     } else {
         EmbeddedAudioState::Loading(result_receiver)
@@ -613,7 +613,7 @@ pub struct DecodedVideo {
 
     pub requested_frames: std::collections::HashSet<usize>,
     /// Decoder manager reference
-    decoder_manager: Arc<VideoDecoderManager>,
+    decoder_manager: Rc<VideoDecoderManager>,
     /// Current frame index being displayed.
     pub current_frame_index: usize,
     /// The target time for one frame (e.g., 1.0 / 30.0 for 30 FPS).
@@ -870,7 +870,7 @@ impl VideoDecoderManager {
 
             // Initialize FFmpeg
             if let Err(e) = ffmpeg::init() {
-                eprintln!("Could not initialize FFmpeg: {}", e);
+                log::warn!("Could not initialize FFmpeg: {}", e);
                 return;
             }
 
@@ -1078,12 +1078,12 @@ impl VideoDecoderManager {
                                 if !decode_mode_reported {
                                     decode_mode_reported = true;
                                     match hw_backend {
-                                        Some(backend) => eprintln!(
+                                        Some(backend) => log::info!(
                                             "🎬 '{}' decoding via {} (hardware)",
                                             current_path, backend
                                         ),
                                         None => {
-                                            eprintln!("🎬 '{}' decoding via software", current_path)
+                                            log::info!("🎬 '{}' decoding via software", current_path)
                                         }
                                     }
                                 }
@@ -1183,7 +1183,7 @@ impl VideoDecoderManager {
             ) {
                 Ok(context) => context,
                 Err(error) => {
-                    eprintln!("Failed to create video scaler for {:?}: {}", format, error);
+                    log::warn!("Failed to create video scaler for {:?}: {}", format, error);
                     return None;
                 }
             };
@@ -1204,7 +1204,7 @@ impl VideoDecoderManager {
         ffmpeg::format::context::Input,
         ffmpeg::codec::decoder::Video,
     )> {
-        let resource_path = Path::new("resources/").join(path.trim_start_matches('/'));
+        let resource_path = crate::paths::game_path(path);
         let full_path = resource_path
             .to_str()
             .expect("Failed to create video path string");
@@ -1213,7 +1213,7 @@ impl VideoDecoderManager {
         let input_context = match ffmpeg::format::input(full_path) {
             Ok(ctx) => ctx,
             Err(e) => {
-                eprintln!("Failed to open video file '{}': {}", full_path, e);
+                log::warn!("Failed to open video file '{}': {}", full_path, e);
                 return None;
             }
         };
@@ -1226,7 +1226,7 @@ impl VideoDecoderManager {
         {
             Ok(stream) => stream,
             Err(_) => {
-                eprintln!("No video stream found in '{}'", full_path);
+                log::warn!("No video stream found in '{}'", full_path);
                 return None;
             }
         };
@@ -1236,7 +1236,7 @@ impl VideoDecoderManager {
             match ffmpeg::codec::context::Context::from_parameters(video_stream.parameters()) {
                 Ok(ctx) => ctx,
                 Err(e) => {
-                    eprintln!("Failed to create codec context: {}", e);
+                    log::warn!("Failed to create codec context: {}", e);
                     return None;
                 }
             };
@@ -1257,7 +1257,7 @@ impl VideoDecoderManager {
         let decoder = match codec_context.decoder().video() {
             Ok(dec) => dec,
             Err(e) => {
-                eprintln!("Failed to create video decoder: {}", e);
+                log::warn!("Failed to create video decoder: {}", e);
                 return None;
             }
         };
@@ -1346,7 +1346,7 @@ impl VideoDecoderManager {
                     >= 0
             };
             if !transferred {
-                eprintln!("Failed to download {} frame; skipping", backend);
+                log::warn!("Failed to download {} frame; skipping", backend);
                 return None;
             }
             &downloaded
@@ -1493,20 +1493,21 @@ impl Drop for VideoDecoderManager {
     }
 }
 
-pub fn create_video_decoder() -> Arc<VideoDecoderManager> {
-    Arc::new(VideoDecoderManager::new())
+// The manager owns channel receivers (Send but not Sync), so it is shared on the main thread only.
+pub fn create_video_decoder() -> Rc<VideoDecoderManager> {
+    Rc::new(VideoDecoderManager::new())
 }
 
 pub fn start_decoding_video_threaded(
     video_path: &str,
-    decoder_manager: Arc<VideoDecoderManager>,
+    decoder_manager: Rc<VideoDecoderManager>,
     double_loop: bool,
     max_limit: Option<f32>,
 ) -> DecodedVideo {
     // Tell the decoder thread to load this video
     decoder_manager.load_video(video_path);
 
-    let resource_path = Path::new("resources/").join(video_path.trim_start_matches('/'));
+    let resource_path = crate::paths::game_path(video_path);
     let full_video_path = resource_path
         .to_str()
         .expect("Failed to create video path string")
@@ -1678,7 +1679,7 @@ impl DecodedVideo {
             Ok(audio) => audio,
             Err(error) => {
                 // Video playback remains usable when an audio stream is malformed or unsupported.
-                eprintln!("{}", error);
+                log::warn!("{}", error);
                 None
             }
         };
@@ -2397,7 +2398,7 @@ mod tests {
             assert!(super::hw_backend_label(hardware).is_some());
         }
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        assert!(!super::HW_DEVICE_CANDIDATES.is_empty());
+        const _: () = assert!(!super::HW_DEVICE_CANDIDATES.is_empty());
     }
 
     #[test]
@@ -2487,7 +2488,7 @@ mod tests {
 
     #[test]
     fn embedded_movie_audio_is_detected_and_decoded() {
-        let audio = decode_embedded_audio("resources/movies/mina/mina_bj.mp4", Some(0.05))
+        let audio = decode_embedded_audio(&crate::paths::game_path_string("movies/_fixtures/with_audio.mp4"), Some(0.05))
             .expect("embedded AAC audio should decode")
             .expect("movie should contain an audio stream");
         assert!(audio.can_play());
@@ -2496,7 +2497,7 @@ mod tests {
     #[test]
     fn embedded_movie_audio_can_be_extracted_on_the_worker() {
         let state = start_embedded_audio_decode(
-            "resources/movies/mina/mina_bj.mp4".to_string(),
+            crate::paths::game_path_string("movies/_fixtures/with_audio.mp4"),
             Some(0.05),
         );
         let EmbeddedAudioState::Loading(receiver) = state else {
@@ -2536,8 +2537,8 @@ mod tests {
     #[test]
     fn hardware_and_software_decoding_produce_matching_frames() {
         for path in [
-            "movies/mina/mina_bj.mp4",
-            "movies/elanor/kissing/first_kiss.webm",
+            "movies/_fixtures/with_audio.mp4",
+            "movies/_fixtures/silent.webm",
         ] {
             let default_frames = decode_leading_frames(path, 3);
             assert_eq!(default_frames.len(), 3, "no frames decoded for {path}");
@@ -2580,7 +2581,7 @@ mod tests {
     #[test]
     fn decoder_reports_true_frame_count_then_serves_wrap_requests() {
         let manager = super::VideoDecoderManager::new();
-        manager.load_video("movies/amy/spank.webm");
+        manager.load_video("movies/_fixtures/loop.webm");
 
         // Extend demand in small steps (inside the fast-skip catch-up gap) until the true
         // count is known AND every frame up to it was delivered. (The persistent frame-count
@@ -2640,9 +2641,9 @@ mod tests {
     /// in both directions (overshoot and undershoot) and then reapplies the limit.
     #[test]
     fn estimated_frame_count_is_never_a_boundary_until_confirmed() {
-        let manager = std::sync::Arc::new(super::VideoDecoderManager::new());
+        let manager = std::rc::Rc::new(super::VideoDecoderManager::new());
         let mut video =
-            super::start_decoding_video_threaded("movies/amy/spank.webm", manager, false, None);
+            super::start_decoding_video_threaded("movies/_fixtures/loop.webm", manager, false, None);
         let estimate = video.total_frames;
         assert!(estimate > 0);
         assert!(!video.wrap_boundary_confirmed());
@@ -2658,9 +2659,9 @@ mod tests {
 
         // A `$limit` below the duration estimate is trusted without confirmation, and stays
         // authoritative when the confirmed count exceeds it.
-        let manager = std::sync::Arc::new(super::VideoDecoderManager::new());
+        let manager = std::rc::Rc::new(super::VideoDecoderManager::new());
         let mut limited = super::start_decoding_video_threaded(
-            "movies/amy/spank.webm",
+            "movies/_fixtures/loop.webm",
             manager,
             false,
             Some(0.2),
@@ -2675,7 +2676,7 @@ mod tests {
     #[test]
     fn movie_without_audio_remains_silent() {
         let audio = decode_embedded_audio(
-            "resources/movies/elanor/kissing/first_kiss.webm",
+            &crate::paths::game_path_string("movies/_fixtures/silent.webm"),
             Some(0.05),
         )
         .expect("silent movie should still open");

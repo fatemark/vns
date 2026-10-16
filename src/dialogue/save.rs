@@ -1,94 +1,61 @@
-//! Save/restore for a running dialogue: snapshotting the reader position and choice
-//! history, and re-anchoring both onto a script that may have been edited since.
+//! Save/restore for a running dialogue: the reader's position, its `$call` stack and what the
+//! dialogue has collected for its outcome reveal, plus re-anchoring a position onto a script
+//! that was edited after the save was made.
 
 use super::*;
 
-// One recorded choice, anchored to the nearest preceding $label so an edited script can still
-// resolve it. `menu_offset` is measured from the label line (or from the start of the file when
-// no label precedes the menu), in the coordinates the dialogue vector had when the choice was
-// made — the same coordinates the replay loop reproduces.
-#[derive(Clone, Serialize, Deserialize, Debug)]
+/// A running dialogue inside a save file.
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SavedDialogue {
+    pub(crate) dialogue_file_path: String,
+    pub(crate) saved_quest_item_id: Option<i32>,
+    pub saved_quest_character: Option<String>,
+    // Hash of the script file at save time. When it still matches on load, `position` and
+    // `call_stack` are exact; otherwise the anchor below re-finds the position in the edited
+    // script.
+    pub(crate) script_hash: u64,
+    pub(crate) position: usize,
+    pub(crate) anchor: SavedAnchor,
+    pub(crate) call_stack: Vec<CallFrame>,
+    pub(crate) outcome: PendingOutcome,
+    pub(crate) flow: FlowOutcome,
+    // Saves made before choice options were compiled into the script store positions in the
+    // old layout, where a picked menu was replaced by the option's two lines.
+    pub(crate) legacy: Option<LegacyDialoguePosition>,
+}
+
+/// A position that survives script edits: the nearest `$label` at or before it, how many lines
+/// (menus count as one) after that label, and — inside a choice option — which option and line.
+#[derive(Clone, Serialize, Deserialize, Default, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub(crate) struct SavedAnchor {
+    pub(crate) label: Option<String>,
+    pub(crate) offset: usize,
+    pub(crate) option: Option<(usize, u8)>,
+    // The option's caption, matched first so reordered options still resolve.
+    pub(crate) option_text: Option<String>,
+}
+
+/// Position data of a save written before choice options were compiled into the script.
+#[derive(Clone, Serialize, Deserialize, Default, Debug)]
+#[serde(default)]
+pub(crate) struct LegacyDialoguePosition {
+    pub(crate) current_dialogue_index: usize,
+    // (menu index, picked option) in old-layout coordinates, oldest first.
+    pub(crate) choices_history: Vec<(usize, usize)>,
+    pub(crate) anchor_label: Option<String>,
+    pub(crate) anchor_offset: usize,
+    pub(crate) choice_anchors: Vec<SavedChoiceAnchor>,
+    pub(crate) call_stack: Vec<usize>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(default)]
 pub struct SavedChoiceAnchor {
     pub(crate) menu_label: Option<String>,
     pub(crate) menu_offset: usize,
     pub(crate) option_text: String,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct SavedDialogue {
-    pub(crate) current_dialogue_index: usize,
-    pub(crate) choices_history: Vec<(usize, usize)>,
-    pub(crate) dialogue_file_path: String,
-    pub(crate) saved_quest_item_id: Option<i32>,
-    pub saved_quest_character: Option<String>,
-    // Hash of the script file at save time. When it still matches on load the raw indices above
-    // are exact and are used as-is. When it differs (script was edited after the save), the
-    // anchors below re-resolve the position and choices against the new script instead of
-    // trusting stale indices.
-    pub(crate) script_hash: u64,
-    pub(crate) anchor_label: Option<String>,
-    pub(crate) anchor_offset: usize,
-    pub(crate) choice_anchors: Vec<SavedChoiceAnchor>,
-    // $call return stack at save time (raw indices into the spliced dialogue vector). Only
-    // trusted when the script is byte-identical to save time; cleared by anchor recovery.
-    pub(crate) call_stack: Vec<usize>,
-}
-
-// Byte-for-byte SavedDialogue layout of save format version 3 (before call_stack), kept so
-// player.rs can migrate old save files.
-#[derive(Deserialize)]
-pub struct SavedDialogueV3 {
-    pub(crate) current_dialogue_index: usize,
-    pub(crate) choices_history: Vec<(usize, usize)>,
-    pub(crate) dialogue_file_path: String,
-    pub(crate) saved_quest_item_id: Option<i32>,
-    pub saved_quest_character: Option<String>,
-    pub(crate) script_hash: u64,
-    pub(crate) anchor_label: Option<String>,
-    pub(crate) anchor_offset: usize,
-    pub(crate) choice_anchors: Vec<SavedChoiceAnchor>,
-}
-
-impl From<SavedDialogueV3> for SavedDialogue {
-    fn from(old: SavedDialogueV3) -> SavedDialogue {
-        SavedDialogue {
-            current_dialogue_index: old.current_dialogue_index,
-            choices_history: old.choices_history,
-            dialogue_file_path: old.dialogue_file_path,
-            saved_quest_item_id: old.saved_quest_item_id,
-            saved_quest_character: old.saved_quest_character,
-            script_hash: old.script_hash,
-            anchor_label: old.anchor_label,
-            anchor_offset: old.anchor_offset,
-            choice_anchors: old.choice_anchors,
-            call_stack: Vec::new(),
-        }
-    }
-}
-
-impl SavedDialogue {
-    // Upgrade a pre-anchor save (raw indices only). script_hash 0 marks the position as
-    // unverified, so loading takes the recovery path with the raw indices as fallback.
-    pub fn from_legacy(
-        current_dialogue_index: usize,
-        choices_history: Vec<(usize, usize)>,
-        dialogue_file_path: String,
-        saved_quest_item_id: Option<i32>,
-        saved_quest_character: Option<String>,
-    ) -> SavedDialogue {
-        SavedDialogue {
-            current_dialogue_index,
-            choices_history,
-            dialogue_file_path,
-            saved_quest_item_id,
-            saved_quest_character,
-            script_hash: 0,
-            anchor_label: None,
-            anchor_offset: current_dialogue_index,
-            choice_anchors: Vec::new(),
-            call_stack: Vec::new(),
-        }
-    }
 }
 
 // FNV-1a over the raw script bytes; only compared against hashes produced by this same function,
@@ -110,230 +77,299 @@ pub(crate) fn script_file_hash(path: &str) -> u64 {
     }
 }
 
-// Label anchors for each recorded choice, computed in the coordinates the replay loop will have
-// when it reaches that choice (by re-running the same splices over the pristine parse).
-pub(crate) fn build_save_anchors(
-    initial_dialogues: &[Dialogue],
-    choices_history: &[(usize, usize)],
-) -> Vec<SavedChoiceAnchor> {
-    let mut dialogues = initial_dialogues.to_vec();
-    let mut anchors = Vec::new();
-    for &(choice_idx, option_idx) in choices_history {
-        let (menu_label, menu_offset) = nearest_label_at_or_before(&dialogues, choice_idx);
-        let option_text = dialogues
-            .get(choice_idx)
-            .and_then(|d| d.choice_menu.as_ref())
-            .and_then(|menu| menu.choices.get(option_idx))
-            .map(|option| option.choice_dialogue.text.clone())
-            .unwrap_or_default();
-        anchors.push(SavedChoiceAnchor {
-            menu_label,
-            menu_offset,
-            option_text,
-        });
-        splice_choice(&mut dialogues, choice_idx, option_idx);
+// Lines a main line counts for in the old layout: a menu became two lines when picked.
+fn legacy_weight(line: &Dialogue) -> usize {
+    if line.option_of.is_some() {
+        0
+    } else if line.choice_menu.is_some() {
+        2
+    } else {
+        1
     }
-    anchors
 }
 
-// Nearest $label at or before `index`: (label, distance from it). No label -> (None, index),
-// i.e. the offset is absolute.
-pub(crate) fn nearest_label_at_or_before(
-    dialogues: &[Dialogue],
-    index: usize,
-) -> (Option<String>, usize) {
+/// The nearest `$label` at or before `index` and the distance from it in old-layout lines (a
+/// menu counts as two, option lines as part of their menu). Used for persistent ids — the
+/// seen-text history — so data recorded before options were compiled into the script keeps
+/// matching.
+pub(crate) fn legacy_anchor(dialogues: &[Dialogue], index: usize) -> (Option<String>, usize) {
     let index = index.min(dialogues.len().saturating_sub(1));
+    if let Some(slot) = dialogues.get(index).and_then(|line| line.option_of) {
+        let (label, offset) = legacy_anchor(dialogues, slot.menu);
+        return (label, offset + slot.step as usize);
+    }
+    let mut offset = 0;
     for i in (0..=index).rev() {
+        if i < index {
+            offset += legacy_weight(&dialogues[i]);
+        }
         if let Some(label) = &dialogues[i].label {
-            return (Some(label.clone()), index - i);
+            return (Some(label.clone()), offset);
         }
     }
-    (None, index)
+    (None, offset)
 }
 
-// Replace the choice menu at `menu_index` with the picked option's two lines (choice text +
-// response). Shared by live selection, save replay, hot reload, and the back button so the
-// coordinate math can never drift between them.
-//
-// Flow control survives the splice: the option's own $jump goes first on the response line,
-// then any $jump/$if/$set that was written after the whole menu (attached to the menu
-// dialogue, which is about to disappear).
-pub(crate) fn splice_choice(
-    dialogues: &mut Vec<Dialogue>,
-    menu_index: usize,
-    option_index: usize,
-) -> bool {
-    let Some(menu_dialogue) = dialogues.get(menu_index) else {
-        return false;
+/// The anchor of the line at `index`.
+pub(crate) fn anchor_for(dialogues: &[Dialogue], index: usize) -> SavedAnchor {
+    let index = index.min(dialogues.len().saturating_sub(1));
+    let (main, option) = match dialogues.get(index).and_then(|line| line.option_of) {
+        Some(slot) => (slot.menu, Some((slot.option, slot.step))),
+        None => (index, None),
     };
-    let menu_jumps = menu_dialogue.jumps.clone();
-    let menu_sets = menu_dialogue.variable_sets.clone();
-    let Some(menu) = menu_dialogue.choice_menu.as_ref() else {
-        return false;
-    };
-    let Some(option) = menu.choices.get(option_index) else {
-        return false;
-    };
-    let choice_line = option.choice_dialogue.clone();
-    let mut response_line = option.response_dialogue.clone();
-    if let Some(target) = &option.jump {
-        response_line.jumps.push(DialogueJump {
-            target: FlowTarget::Label(target.clone()),
-            condition: None,
-        });
+    let option_text = option.and_then(|(option, _)| {
+        dialogues[main]
+            .choice_menu
+            .as_ref()
+            .and_then(|menu| menu.choices.get(option))
+            .map(|choice| choice.text.clone())
+    });
+    let mut offset = 0;
+    let mut label = None;
+    for i in (0..=main).rev() {
+        if i < main && dialogues[i].option_of.is_none() {
+            offset += 1;
+        }
+        if let Some(found) = &dialogues[i].label {
+            label = Some(found.clone());
+            break;
+        }
     }
-    response_line.jumps.extend(menu_jumps);
-    response_line.variable_sets.extend(menu_sets);
-    dialogues.splice(menu_index..=menu_index, [choice_line, response_line]);
-    true
+    SavedAnchor {
+        label,
+        offset,
+        option,
+        option_text,
+    }
 }
 
+// The main line `offset` main lines after `start`.
+fn main_line_after(dialogues: &[Dialogue], start: usize, offset: usize) -> Option<usize> {
+    let mut remaining = offset;
+    for (i, line) in dialogues.iter().enumerate().skip(start) {
+        if line.option_of.is_some() {
+            continue;
+        }
+        if remaining == 0 {
+            return Some(i);
+        }
+        remaining -= 1;
+    }
+    None
+}
+
+/// Finds an anchor in a (possibly edited) script.
+pub(crate) fn resolve_anchor(dialogues: &[Dialogue], anchor: &SavedAnchor) -> Option<usize> {
+    let start = match &anchor.label {
+        Some(label) => dialogues
+            .iter()
+            .position(|d| d.label.as_deref() == Some(label.as_str()))?,
+        None => 0,
+    };
+    let main = main_line_after(dialogues, start, anchor.offset)?;
+    match anchor.option {
+        None => Some(main),
+        Some((option, step)) => {
+            let menu = dialogues[main].choice_menu.as_ref()?;
+            let choice = anchor
+                .option_text
+                .as_ref()
+                .and_then(|text| menu.choices.iter().find(|choice| &choice.text == text))
+                .or_else(|| menu.choices.get(option))?;
+            Some(choice.line + step.min(1) as usize)
+        }
+    }
+}
+
+/// Where a loaded dialogue resumes.
 #[derive(Default)]
 pub(crate) struct ResolvedSave {
-    pub(crate) replayed_consequences: Vec<Consequence>,
-    pub(crate) choices_history: Vec<(usize, usize)>,
     pub(crate) current_index: usize,
+    pub(crate) call_stack: Vec<CallFrame>,
+    // Saves from the old layout: effects their dialogue would have granted at the end, which
+    // must be applied now because the current runtime applies effects as they are passed.
+    pub(crate) legacy_effects: Vec<ScriptEffect>,
     pub(crate) recovery_note: Option<String>,
-    // Restored verbatim when the script is unchanged; cleared by recovery because raw indices
-    // are meaningless after an edit ($return then falls through with a warning).
-    pub(crate) call_stack: Vec<usize>,
 }
 
-// Replay a save's recorded choices into a freshly parsed script (mutating `dialogues`) and
-// resolve the resume position.
-//
-// Two paths: when the script file is byte-identical to save time (hash match) the raw saved
-// indices are exact and are replayed directly. When the script was edited after the save, each
-// choice is re-resolved from its label anchor (falling back to scanning for the nearest menu,
-// and matching the picked option by text before trusting its index), so an edit earlier in the
-// file can no longer make later choices silently apply to the wrong lines.
 pub(crate) fn resolve_saved_dialogue(
-    dialogues: &mut Vec<Dialogue>,
+    dialogues: &[Dialogue],
     saved: &SavedDialogue,
 ) -> ResolvedSave {
-    let mut resolved = ResolvedSave::default();
-    let script_unchanged =
-        saved.script_hash != 0 && saved.script_hash == script_file_hash(&saved.dialogue_file_path);
-
-    if script_unchanged {
-        for &(choice_idx, option_idx) in &saved.choices_history {
-            let consequences = dialogues
-                .get(choice_idx)
-                .and_then(|d| d.choice_menu.as_ref())
-                .and_then(|menu| menu.choices.get(option_idx))
-                .map(|option| option.consequences.clone());
-            if let Some(consequences) = consequences {
-                resolved.replayed_consequences.extend(consequences);
-                splice_choice(dialogues, choice_idx, option_idx);
-                resolved.choices_history.push((choice_idx, option_idx));
-            }
-        }
-        resolved.current_index = saved.current_dialogue_index;
-        resolved.call_stack = saved.call_stack.clone();
-        return resolved;
+    let script_unchanged = saved.script_hash != 0
+        && saved.script_hash
+            == script_file_hash(&crate::paths::resolve_saved_game_path(
+                &saved.dialogue_file_path,
+            ));
+    if let Some(legacy) = &saved.legacy {
+        return resolve_legacy(dialogues, legacy, script_unchanged);
     }
+    let last = dialogues.len().saturating_sub(1);
+    if script_unchanged {
+        return ResolvedSave {
+            current_index: saved.position.min(last),
+            call_stack: saved.call_stack.clone(),
+            ..ResolvedSave::default()
+        };
+    }
+    match resolve_anchor(dialogues, &saved.anchor) {
+        Some(index) => ResolvedSave {
+            current_index: index,
+            recovery_note: Some(
+                "save recovery: script changed since save; position re-anchored".into(),
+            ),
+            ..ResolvedSave::default()
+        },
+        None => ResolvedSave {
+            current_index: saved.position.min(last),
+            recovery_note: Some(
+                "save recovery: the saved position's label no longer exists; resuming at the saved line number"
+                    .into(),
+            ),
+            ..ResolvedSave::default()
+        },
+    }
+}
 
-    // Script changed since this save was made: anchor-based recovery.
-    for (i, &(raw_idx, raw_option)) in saved.choices_history.iter().enumerate() {
-        let anchor = saved.choice_anchors.get(i);
-
-        // Where should this menu be? Label position + offset when the anchor's label still
-        // exists, otherwise the raw index; then scan (forward first) to the nearest actual
-        // choice menu in case lines shifted.
-        let base = anchor
-            .and_then(|a| a.menu_label.as_ref())
-            .and_then(|label| {
-                dialogues
-                    .iter()
-                    .position(|d| d.label.as_deref() == Some(label.as_str()))
-            })
-            .map(|label_idx| label_idx + anchor.map_or(0, |a| a.menu_offset))
-            .unwrap_or(raw_idx);
-        let menu_idx = (base..dialogues.len())
-            .chain((0..base.min(dialogues.len())).rev())
-            .find(|&idx| dialogues[idx].choice_menu.is_some());
-        let Some(menu_idx) = menu_idx else {
-            resolved.recovery_note = Some(format!(
-                "save recovery: dropped choice {} of {} (no menu found near anchor)",
-                i + 1,
-                saved.choices_history.len()
+// Old-layout saves. The old runtime replaced each picked menu with the option's two lines, so
+// its indices count every picked menu twice. Rebuild that layout as a list of current indices,
+// look the saved position up in it, and collect what the old runtime would still have granted.
+fn resolve_legacy(
+    dialogues: &[Dialogue],
+    legacy: &LegacyDialoguePosition,
+    script_unchanged: bool,
+) -> ResolvedSave {
+    // Current index of every line of the old layout, before any choice is applied.
+    let mut layout: Vec<usize> = (0..dialogues.len())
+        .filter(|&i| dialogues[i].option_of.is_none())
+        .collect();
+    let mut picked: Vec<(usize, usize)> = Vec::new();
+    let mut note = None;
+    for (n, &(raw_menu, raw_option)) in legacy.choices_history.iter().enumerate() {
+        let anchor = legacy.choice_anchors.get(n);
+        // Where the menu sits in the old layout: raw index when the script is unchanged,
+        // otherwise its label anchor, then the nearest menu around it.
+        let base = if script_unchanged {
+            raw_menu
+        } else {
+            anchor
+                .and_then(|anchor| anchor.menu_label.as_ref())
+                .and_then(|label| {
+                    layout
+                        .iter()
+                        .position(|&i| dialogues[i].label.as_deref() == Some(label.as_str()))
+                })
+                .map(|position| position + anchor.map_or(0, |anchor| anchor.menu_offset))
+                .unwrap_or(raw_menu)
+        };
+        let Some(position) = (base..layout.len())
+            .chain((0..base.min(layout.len())).rev())
+            .find(|&p| dialogues[layout[p]].choice_menu.is_some())
+        else {
+            note = Some(format!(
+                "save recovery: dropped choice {} of {} (no menu found)",
+                n + 1,
+                legacy.choices_history.len()
             ));
             break;
         };
-
-        // Prefer matching the option by its text; fall back to the saved index.
-        let menu = dialogues[menu_idx].choice_menu.as_ref().unwrap();
-        let option_idx = anchor
-            .and_then(|a| {
+        let menu_index = layout[position];
+        let menu = dialogues[menu_index].choice_menu.as_ref().unwrap();
+        let option = anchor
+            .and_then(|anchor| {
                 menu.choices
                     .iter()
-                    .position(|c| c.choice_dialogue.text == a.option_text)
+                    .position(|choice| choice.text == anchor.option_text)
             })
             .or_else(|| (raw_option < menu.choices.len()).then_some(raw_option));
-        let Some(option_idx) = option_idx else {
-            resolved.recovery_note = Some(format!(
+        let Some(option) = option else {
+            note = Some(format!(
                 "save recovery: dropped choice {} of {} (option no longer exists)",
-                i + 1,
-                saved.choices_history.len()
+                n + 1,
+                legacy.choices_history.len()
             ));
             break;
         };
-
-        resolved
-            .replayed_consequences
-            .extend(menu.choices[option_idx].consequences.clone());
-        splice_choice(dialogues, menu_idx, option_idx);
-        resolved.choices_history.push((menu_idx, option_idx));
-    }
-    if resolved.recovery_note.is_none() && !saved.choices_history.is_empty() {
-        resolved.recovery_note =
-            Some("save recovery: script changed since save; choices re-anchored".to_string());
+        let line = menu.choices[option].line;
+        layout.splice(position..=position, [line, line + 1]);
+        picked.push((menu_index, option));
     }
 
-    // Re-anchor the resume position: label + offset when the label survived the edit,
-    // otherwise the raw index (the pre-anchor behavior). Callers clamp to the vector length.
-    resolved.current_index = saved
-        .anchor_label
-        .as_ref()
-        .and_then(|label| {
-            dialogues
-                .iter()
-                .position(|d| d.label.as_deref() == Some(label.as_str()))
-        })
-        .map(|label_idx| label_idx + saved.anchor_offset)
-        .unwrap_or(saved.current_dialogue_index);
+    let old_index = if script_unchanged {
+        legacy.current_dialogue_index
+    } else {
+        legacy
+            .anchor_label
+            .as_ref()
+            .and_then(|label| {
+                layout
+                    .iter()
+                    .position(|&i| dialogues[i].label.as_deref() == Some(label.as_str()))
+            })
+            .map(|position| position + legacy.anchor_offset)
+            .unwrap_or(legacy.current_dialogue_index)
+    };
+    let current_index = layout
+        .get(old_index.min(layout.len().saturating_sub(1)))
+        .copied()
+        .unwrap_or(0);
 
-    resolved
+    // The old runtime applied every `$stats`/`$items`/... of the script, and the consequences
+    // of every picked option, when the dialogue ended. Effects before the resume point have no
+    // other chance to apply, so grant them now; those after it apply as the reader passes them.
+    let mut legacy_effects = Vec::new();
+    for line in dialogues.iter().take(current_index) {
+        if line.option_of.is_some() {
+            continue;
+        }
+        for op in line.on_enter.iter().chain(line.on_leave.iter()) {
+            if let LineOp::Effect(effect) = op {
+                legacy_effects.push(effect.as_ref().clone());
+            }
+        }
+    }
+    for (menu_index, option) in picked {
+        let line = dialogues[menu_index].choice_menu.as_ref().unwrap().choices[option].line;
+        for op in &dialogues[line].on_enter {
+            if let LineOp::Effect(effect) = op {
+                legacy_effects.push(effect.as_ref().clone());
+            }
+        }
+    }
+
+    ResolvedSave {
+        current_index,
+        // Old-layout return indices cannot be mapped reliably; a `$return` falls through.
+        call_stack: Vec::new(),
+        legacy_effects,
+        recovery_note: note.or_else(|| {
+            (!script_unchanged).then(|| "save recovery: script changed since save".to_string())
+        }),
+    }
 }
 
 impl DialogueState {
     pub fn to_saved_dialogue(&self) -> SavedDialogue {
-        let choice_anchors = self
+        let anchor = self
             .current_dialogue_sequence
             .as_ref()
-            .map(|sequence| build_save_anchors(&sequence.initial_dialogues, &self.choices_history))
+            .map(|sequence| anchor_for(&sequence.dialogues, self.current_dialogue_index))
             .unwrap_or_default();
-        let (anchor_label, anchor_offset) = self
-            .current_dialogue_sequence
-            .as_ref()
-            .map(|sequence| {
-                nearest_label_at_or_before(&sequence.dialogues, self.current_dialogue_index)
-            })
-            .unwrap_or((None, self.current_dialogue_index));
 
         SavedDialogue {
-            current_dialogue_index: self.current_dialogue_index,
-            choices_history: self.choices_history.clone(),
-            dialogue_file_path: self.dialogue_file_path.clone(),
+            // Root-independent spelling, so the save loads wherever the game folder lives.
+            dialogue_file_path: crate::paths::canonical_game_path(&self.dialogue_file_path),
             saved_quest_item_id: self.play_quest_dialogue.then_some(self.quest_item_id),
             saved_quest_character: self
                 .play_quest_dialogue
                 .then_some(self.quest_character.clone()),
             script_hash: script_file_hash(&self.dialogue_file_path),
-            anchor_label,
-            anchor_offset,
-            choice_anchors,
+            position: self.current_dialogue_index,
+            anchor,
             call_stack: self.call_stack.clone(),
+            outcome: self.outcome.clone(),
+            flow: self.flow.clone(),
+            legacy: None,
         }
     }
 }

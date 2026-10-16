@@ -18,10 +18,12 @@ pub(crate) fn check_phone_book_images(
     let phonebook_columns = game_config::get().presentation.phonebook_grid[0];
     let total_phone_book = phonebook_columns * game_config::get().presentation.phonebook_grid[1];
 
-    for (i, (name, _character)) in character_stats
-        .characters
-        .iter()
-        .filter(|(_, character)| character.phone_number)
+    // characters.json order, so the phone book does not reshuffle between runs. Entries carry
+    // the display name, which the calling app shows and selects by.
+    for (i, name) in character_stats
+        .contacts()
+        .into_iter()
+        .map(|stats| &stats.character)
         .enumerate()
     {
         // Calculate row and column within the current page
@@ -59,12 +61,15 @@ impl MainState {
         &mut self,
         ctx: &mut Context,
         canvas: &mut graphics::Canvas,
-        phone_scale: f32,
-        phone_x: f32,
-        phone_top_y: f32,
-        phone_width: f32,
-        phone_screen_height: f32,
+        screen: PhoneScreen,
     ) -> GameResult {
+        let PhoneScreen {
+            scale: phone_scale,
+            x: phone_x,
+            y: phone_top_y,
+            width: phone_width,
+            height: phone_screen_height,
+        } = screen;
         // Start masked drawing
 
         // Keep the cache incremental: scripted replies can append images while the phone app is
@@ -80,8 +85,7 @@ impl MainState {
             let mut load_image_if_needed = |sender: &str, image_path: &str| -> GameResult<()> {
                 let full_path = format!("{}/{}", sender, image_path);
                 if let std::collections::hash_map::Entry::Vacant(entry) = images.entry(full_path) {
-                    let image =
-                        Image::from_path(ctx, format!("/messages_images/{}", entry.key()))?;
+                    let image = Image::from_path(ctx, format!("/messages_images/{}", entry.key()))?;
                     entry.insert(image);
                 }
                 Ok(())
@@ -322,7 +326,7 @@ impl MainState {
 
                     let message_for_display =
                         replace_text_placeholders(&message.message, &self.player);
-                    println!("Rendering message: {}", message_for_display);
+                    log::trace!("Rendering message: {}", message_for_display);
 
                     for ch in message_for_display.chars() {
                         if ch == '~' {
@@ -411,10 +415,10 @@ impl MainState {
                                 cursor_x_unscaled = 0.0;
                             }
                             Seg::Txt(s) => {
-                                println!("Word chunk: '{}'", s);
+                                log::trace!("Word chunk: '{}'", s);
 
                                 for token in split_words(&s) {
-                                    println!("Word token: '{}'", token);
+                                    log::trace!("Word token: '{}'", token);
 
                                     let t: graphics::Text = graphics::Text::new(
                                         graphics::TextFragment::new(token.clone())
@@ -771,12 +775,15 @@ impl MainState {
         &mut self,
         ctx: &mut Context,
         canvas: &mut graphics::Canvas,
-        _phone_scale: f32,
-        phone_x: f32,
-        y_offset: f32,
-        phone_width: f32,
-        view_height: f32,
+        screen: PhoneScreen,
     ) -> GameResult {
+        let PhoneScreen {
+            x: phone_x,
+            y: y_offset,
+            width: phone_width,
+            height: view_height,
+            ..
+        } = screen;
         let w = phone_width;
         let ink = Color::new(0.13, 0.13, 0.16, 1.0);
         let sub_ink = Color::new(0.45, 0.45, 0.50, 1.0);
@@ -788,8 +795,7 @@ impl MainState {
             let stats = self
                 .player
                 .character_stats
-                .characters
-                .get(&character)
+                .find(&character)
                 .cloned()
                 .unwrap_or_default();
             let name_color = graphics::Color::from_rgba(
@@ -798,17 +804,14 @@ impl MainState {
                 stats.color[2] as u8,
                 255,
             );
-            let text_cfg = &game_config::get().presentation.text;
-            let bio = game_config::get()
-                .characters
-                .characters
-                .iter()
-                .find(|definition| definition.display_name.eq_ignore_ascii_case(&character))
+            let bio = game_config::character(&character)
                 .and_then(|definition| definition.bio.clone())
-                .unwrap_or_else(|| text_cfg.no_notes.clone());
+                .unwrap_or_else(|| crate::ui_text::get("no_notes"));
 
             // Active quests owned by this character (same visibility rule as the quest app).
-            let character_lower = character.to_lowercase();
+            // Quests are owned by character id.
+            let character_lower =
+                game_config::character_id(&character).unwrap_or_else(|| character.to_lowercase());
             let mut active_quests: Vec<(String, Option<(String, u8)>)> = Vec::new();
             for (owner, quests) in &self.player.all_quests.quests {
                 if owner.to_lowercase() != character_lower {
@@ -887,13 +890,14 @@ impl MainState {
             draw_text_with_stroke(
                 canvas,
                 &character,
-                "HostGroteskBoldExtra",
-                0.065 * w,
-                0.0016 * w,
-                col_x,
-                y + 0.03 * w,
-                name_color,
-                Color::new(0.15, 0.15, 0.18, 1.0),
+                StrokedText {
+                    font: "HostGroteskBoldExtra",
+                    size: 0.065 * w,
+                    stroke: 0.0016 * w,
+                    fill: name_color,
+                    outline: Color::new(0.15, 0.15, 0.18, 1.0),
+                },
+                [col_x, y + 0.03 * w],
             )?;
 
             // Quality pips; characters without a quality rating simply skip the row.
@@ -928,10 +932,14 @@ impl MainState {
             let job = stats
                 .working
                 .clone()
-                .unwrap_or_else(|| text_cfg.not_working.clone());
+                .unwrap_or_else(|| crate::ui_text::get("not_working"));
             let info_lines = [
-                format!("{}: {}", text_cfg.job, job),
-                format!("{}: {}", text_cfg.story_progress, stats.character_progress),
+                format!("{}: {}", crate::ui_text::get("job"), job),
+                format!(
+                    "{}: {}",
+                    crate::ui_text::get("story_progress"),
+                    stats.character_progress
+                ),
             ];
             for (i, line) in info_lines.iter().enumerate() {
                 let info_text = graphics::Text::new(
@@ -978,13 +986,7 @@ impl MainState {
             let bar_x = x0 + 0.15 * w;
             let bar_w = x0 + inner_w - 0.04 * w - bar_x;
             for (i, stat) in configured_stats.iter().enumerate() {
-                let value = match stat.id.to_ascii_lowercase().as_str() {
-                    "love" => stats.change_stats.love,
-                    "submissiveness" => stats.change_stats.submissiveness,
-                    "lust" => stats.change_stats.lust,
-                    "energy" => stats.change_stats.energy,
-                    _ => 0,
-                };
+                let value = stats.stat(&stat.id);
                 let row_y = y + 0.04 * w + i as f32 * (row_h + row_gap);
 
                 let stat_icon = game_config::asset(
@@ -1032,13 +1034,17 @@ impl MainState {
                 draw_text_with_stroke(
                     canvas,
                     &value_label,
-                    "HostGroteskBoldRegular",
-                    row_h * 0.75,
-                    row_h * 0.03,
-                    bar_x + bar_w - value_dims.w - 0.025 * w,
-                    row_y + (row_h - value_dims.h) * 0.5,
-                    graphics::Color::WHITE,
-                    Color::new(0.10, 0.10, 0.12, 1.0),
+                    StrokedText {
+                        font: "HostGroteskBoldRegular",
+                        size: row_h * 0.75,
+                        stroke: row_h * 0.03,
+                        fill: graphics::Color::WHITE,
+                        outline: Color::new(0.10, 0.10, 0.12, 1.0),
+                    },
+                    [
+                        bar_x + bar_w - value_dims.w - 0.025 * w,
+                        row_y + (row_h - value_dims.h) * 0.5,
+                    ],
                 )?;
             }
             y += stats_h + 0.025 * w;
@@ -1054,7 +1060,7 @@ impl MainState {
                     &card_style,
                 )?;
                 let title_text = graphics::Text::new(
-                    graphics::TextFragment::new(text_cfg.quests_title.as_str())
+                    graphics::TextFragment::new(crate::ui_text::get("quests_title"))
                         .scale(0.042 * w)
                         .font("HostGroteskBoldExtra"),
                 );
@@ -1069,7 +1075,7 @@ impl MainState {
                 let mut row_y = y + 0.095 * w;
                 if active_quests.is_empty() {
                     let none_text = graphics::Text::new(
-                        graphics::TextFragment::new(text_cfg.no_active_quests.as_str())
+                        graphics::TextFragment::new(crate::ui_text::get("no_active_quests"))
                             .scale(0.034 * w)
                             .font("HostGroteskBoldRegular"),
                     );
@@ -1091,15 +1097,13 @@ impl MainState {
                             DrawParam::default().color(ink).dest([list_x, row_y]),
                         );
                         if let Some((objective, time)) = next {
-                            let time_name = match *time {
-                                0 => "Morning",
-                                1 => "Midday",
-                                2 => "Afternoon",
-                                3 => "Night",
-                                _ => "Any time",
-                            };
-                            let objective_line =
-                                format!("{}: {} - {}", text_cfg.quest_next, objective, time_name);
+                            let time_name = game_config::time_period_name(*time);
+                            let objective_line = format!(
+                                "{}: {} - {}",
+                                crate::ui_text::get("quest_next"),
+                                objective,
+                                time_name
+                            );
                             let objective_text = graphics::Text::new(
                                 graphics::TextFragment::new(objective_line.as_str())
                                     .scale(0.030 * w)
@@ -1115,9 +1119,10 @@ impl MainState {
                         row_y += entry_h;
                     }
                     if active_quests.len() > visible {
-                        let more_line = text_cfg
-                            .more_quests
-                            .replace("{n}", &(active_quests.len() - visible).to_string());
+                        let more_line = crate::ui_text::format(
+                            "more_quests",
+                            &[("n", &(active_quests.len() - visible).to_string())],
+                        );
                         let more_text = graphics::Text::new(
                             graphics::TextFragment::new(more_line.as_str())
                                 .scale(0.030 * w)
@@ -1177,7 +1182,8 @@ impl MainState {
                     );
                     // Draw hover image if applicable. A contact with a missing icon asset
                     // still gets its name label below instead of crashing the phone book.
-                    let hover = self.phone_book_hover.is_some() && self.phone_book_hover.as_ref().unwrap() == &phone_book_image.name;
+                    let hover = self.phone_book_hover.is_some()
+                        && self.phone_book_hover.as_ref().unwrap() == &phone_book_image.name;
                     if let Ok(phone_image) =
                         check_image_cache(&mut self.image_cache, ctx, &contact_icon)
                     {
@@ -1185,14 +1191,14 @@ impl MainState {
                             canvas,
                             &self.shaders.glow_shader,
                             phone_image,
-                            icon_scale,
-                            icon_scale,
-                            phone_x + scaled_offset_x,
-                            y_offset + scaled_offset_y,
+                            [icon_scale, icon_scale],
+                            [phone_x + scaled_offset_x, y_offset + scaled_offset_y],
                             hover,
-                            20.0 * icon_scale,
-                            graphics::Color::new(1.0, 1.0, 1.0, 1.0),
-                            graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+                            HoverGlow {
+                                size: 20.0 * icon_scale,
+                                base: graphics::Color::new(1.0, 1.0, 1.0, 1.0),
+                                hover: graphics::Color::new(1.2, 1.2, 1.2, 1.0),
+                            },
                         );
                     }
 
@@ -1352,17 +1358,7 @@ impl MainState {
         Ok(())
     }
 
-    pub(crate) fn phone_mouse_button_down(
-        &mut self,
-        _ctx: &mut Context,
-        button: event::MouseButton,
-        _x: f32,
-        _y: f32,
-        _viewport_width: f32,
-        _viewport_height: f32,
-        _offset_x: f32,
-        _offset_y: f32,
-    ) -> GameResult {
+    pub(crate) fn phone_mouse_button_down(&mut self, button: event::MouseButton) -> GameResult {
         if button == MouseButton::Left {
             self.phone_state_config.message = None;
         }

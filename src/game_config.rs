@@ -5,10 +5,9 @@ use std::sync::OnceLock;
 
 use crate::minigame::{MiniGameDefinition, MiniGameDefinitions};
 
-const MANIFEST_PATH: &str = "resources/game/manifest.json";
-const CACHE_PATH: &str = "target/game_config.bin";
-// Bump whenever the compiled representation or compiler semantics change.
-const COMPILER_VERSION: u32 = 17;
+fn manifest_path() -> PathBuf {
+    crate::paths::game_path("game/manifest.json")
+}
 
 static GAME_CONFIG: OnceLock<GameConfig> = OnceLock::new();
 
@@ -20,7 +19,9 @@ pub struct GameManifest {
     pub characters: String,
     pub new_game: String,
     pub quests: Vec<String>,
-    pub phone: String,
+    // Omit for a game without the in-game phone.
+    #[serde(default)]
+    pub phone: Option<String>,
     pub world_rules: String,
     pub presentation: String,
     pub tuning: String,
@@ -103,6 +104,13 @@ impl AmbienceConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CharactersConfig {
+    // Speaker id of the player character (`[mc]` in text). `<player>_thoughts` lines show the
+    // player's name in the thought style.
+    #[serde(default = "default_player_speaker")]
+    pub player: String,
+    // Speaker id for narration: no name is shown.
+    #[serde(default = "default_narrator_speaker")]
+    pub narrator: String,
     pub default_height: f32,
     #[serde(default)]
     pub height_factors: HashMap<String, f32>,
@@ -137,46 +145,42 @@ pub struct CharacterDefinition {
     pub stats: CharacterStatsDefinition,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+// A character's starting stats. `progress`, `working` and `quality` are engine fields; every
+// other key is the starting value of a stat declared in presentation.json `stats` (validated).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CharacterStatsDefinition {
     pub progress: i32,
-    pub love: i32,
-    pub lust: i32,
-    pub energy: i32,
-    pub submissiveness: i32,
     pub working: Option<String>,
     pub quality: Option<u8>,
-}
-
-impl Default for CharacterStatsDefinition {
-    fn default() -> Self {
-        Self {
-            progress: 0,
-            love: 0,
-            lust: 0,
-            energy: 60,
-            submissiveness: 0,
-            working: None,
-            quality: None,
-        }
-    }
+    #[serde(flatten)]
+    pub values: HashMap<String, i32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewGameConfig {
-    pub map: String,
+    // The tile map (maps/<map>.json) when world_rules.json `overworld_mode` is `tilemap`.
+    #[serde(default)]
+    pub map: Option<String>,
     pub building: String,
     pub location: String,
     pub dialogue: String,
     pub in_dialogue: bool,
     pub time: u8,
     pub day: u8,
-    pub money: i64,
-    pub elixer: i64,
-    pub max_money: i64,
-    pub max_elixer: i64,
+    // Starting value per resource id. Values here win over presentation.json `initial`.
+    #[serde(default)]
+    pub resources: HashMap<String, i64>,
+    // Older spellings of the starting/maximum amounts of the `money` and `elixer` resources.
+    #[serde(default)]
+    pub money: Option<i64>,
+    #[serde(default)]
+    pub elixer: Option<i64>,
+    #[serde(default)]
+    pub max_money: Option<i64>,
+    #[serde(default)]
+    pub max_elixer: Option<i64>,
     #[serde(default)]
     pub inventory: Vec<ItemDefinition>,
     #[serde(default)]
@@ -189,6 +193,24 @@ pub struct NewGameConfig {
     pub script_variables: HashMap<String, i64>,
     #[serde(default)]
     pub enabled_game_modes: Vec<String>,
+    // Changing one word can rewrite related ones (see `WordRule`).
+    #[serde(default)]
+    pub word_rules: Vec<WordRule>,
+}
+
+// When `word` is changed (by `$change_word`), its new value is compared with `values`
+// (case-insensitively): on a match every entry of `then` is written into the words map,
+// otherwise every entry of `otherwise`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WordRule {
+    pub word: String,
+    #[serde(default)]
+    pub values: Vec<String>,
+    #[serde(default)]
+    pub then: HashMap<String, String>,
+    #[serde(default)]
+    pub otherwise: HashMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -227,12 +249,24 @@ pub struct QuestStepDefinition {
     pub position: Option<String>,
     #[serde(default)]
     pub required_items: Vec<ItemDefinition>,
+    // Resources the player must hold for the step to start, by resource id.
+    #[serde(default)]
+    pub required_resources: HashMap<String, i64>,
+    // Older spellings of `required_resources` for the money/elixer resources.
     #[serde(default)]
     pub required_money: Option<i64>,
     #[serde(default)]
     pub required_elixer: Option<i64>,
     #[serde(default)]
     pub dialogue: Option<String>,
+}
+
+fn default_player_speaker() -> String {
+    "mc".to_string()
+}
+
+fn default_narrator_speaker() -> String {
+    "nar".to_string()
 }
 
 fn default_initiator() -> String {
@@ -242,12 +276,29 @@ fn default_initiator() -> String {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhoneConfig {
+    // `false` removes the phone (and every phone asset requirement) from the game.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     #[serde(default)]
     pub locked_apps: HashMap<String, String>,
+    #[serde(default)]
     pub starting_wallpapers: Vec<String>,
+    #[serde(default)]
     pub active_wallpaper: String,
     #[serde(default)]
     pub initial_messages: Vec<PhoneMessageDefinition>,
+}
+
+impl PhoneConfig {
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            locked_apps: HashMap::new(),
+            starting_wallpapers: Vec::new(),
+            active_wallpaper: String::new(),
+            initial_messages: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -276,7 +327,11 @@ pub struct PhoneResponseDefinition {
 pub struct WorldRulesConfig {
     pub dev_preview_character: String,
     pub dev_preview_outfit: String,
-    pub overworld_mode: OverworldMode,
+    // `location`, `tilemap`, `pin_map`, or a kind the game registers (see overworld.rs).
+    pub overworld_mode: String,
+    // Free-form settings for the overworld kind (for example the pin map's pins).
+    #[serde(default)]
+    pub overworld_settings: serde_json::Value,
     pub world_building: String,
     pub world_location: String,
     pub default_entry_location: String,
@@ -289,13 +344,6 @@ pub struct WorldRulesConfig {
     pub day_background_buildings: Vec<String>,
     #[serde(default)]
     pub building_closures: Vec<BuildingClosureDefinition>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OverworldMode {
-    Tilemap,
-    Location,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -351,6 +399,10 @@ pub struct PresentationConfig {
     #[serde(default)]
     pub cutaway: CutawayPresentation,
     pub resources: Vec<ResourcePresentation>,
+    // The resource the phone's bank app shows and keeps a ledger for. Defaults to `money` when
+    // such a resource is declared.
+    #[serde(default)]
+    pub bank_resource: Option<String>,
     #[serde(default = "default_reward_rarity_tiers")]
     pub rarity_tiers: Vec<RewardRarityTier>,
     #[serde(default)]
@@ -368,10 +420,15 @@ pub struct PresentationConfig {
     // "drawn" and "custom" always exist as built-ins; entries here add to or override them.
     #[serde(default)]
     pub dialogue_themes: HashMap<String, DialogueThemeConfig>,
+    // Tile-map development actions (buy/travel/build/sell); only the tile map uses them.
+    #[serde(default)]
     pub development_actions: Vec<DevelopmentActionPresentation>,
     pub editor_defaults: EditorDefaults,
     pub world_menu: WorldMenuPresentation,
-    pub text: LocalizedText,
+    // Overrides for the engine's own UI text, by key (see ui_text.rs for every key and its
+    // English default). This is also how a game is translated.
+    #[serde(default)]
+    pub text: HashMap<String, String>,
     pub window: WindowPresentation,
 }
 
@@ -780,6 +837,13 @@ pub struct UiAssets {
     pub phone_small_icon_template: String,
     pub phone_background_template: String,
     pub top_right_icon_template: String,
+    // Outcome-reveal icon for items without an inventory_items entry.
+    #[serde(default = "default_outcome_item_icon")]
+    pub outcome_item_icon: String,
+}
+
+fn default_outcome_item_icon() -> String {
+    "/ui/topright_icons/bag.png".to_string()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -798,22 +862,6 @@ pub struct WorldMenuPresentation {
     pub exit_button_height: f32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LocalizedText {
-    pub history: String,
-    pub exit: String,
-    pub not_working: String,
-    pub empty_land: String,
-    pub saved_status: String,
-    pub job: String,
-    pub story_progress: String,
-    pub quests_title: String,
-    pub no_active_quests: String,
-    pub quest_next: String,
-    pub more_quests: String,
-    pub no_notes: String,
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -903,6 +951,8 @@ impl Default for CutawayPresentation {
     }
 }
 
+// A player resource (money, energy, keys, ...). Any number of them can be declared; scripts,
+// quests, minigames and map developments refer to them by id.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourcePresentation {
@@ -910,6 +960,22 @@ pub struct ResourcePresentation {
     pub icon: String,
     pub primary_color: [f32; 4],
     pub secondary_color: [f32; 4],
+    // Display name; defaults to the id with its first letter capitalized.
+    #[serde(default)]
+    pub name: Option<String>,
+    // Text drawn before the amount in the HUD and bank app (e.g. "$").
+    #[serde(default)]
+    pub symbol: String,
+    // Starting amount (new_game.json `resources` can override it).
+    #[serde(default)]
+    pub initial: Option<i64>,
+    #[serde(default)]
+    pub min: Option<i64>,
+    #[serde(default)]
+    pub max: Option<i64>,
+    // Show this resource as a bar in the top-left HUD.
+    #[serde(default = "default_true")]
+    pub hud: bool,
     #[serde(default)]
     pub random_by_default: bool,
     #[serde(default = "default_reward_random_range")]
@@ -918,11 +984,22 @@ pub struct ResourcePresentation {
     pub chance_curve: f64,
 }
 
+// A per-character stat (affection, trust, ...). Choice consequences, `$if stat` conditions and
+// minigames refer to them by id.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatPresentation {
     pub id: String,
     pub color: [f32; 4],
+    #[serde(default)]
+    pub name: Option<String>,
+    // Starting value for characters that do not set one in characters.json.
+    #[serde(default)]
+    pub default: Option<i32>,
+    #[serde(default = "default_stat_min")]
+    pub min: i32,
+    #[serde(default = "default_stat_max")]
+    pub max: i32,
     #[serde(default)]
     pub random_by_default: bool,
     #[serde(default = "default_reward_random_range")]
@@ -937,6 +1014,14 @@ pub struct RewardRarityTier {
     pub id: String,
     pub minimum_roll: f64,
     pub color: [f32; 4],
+}
+
+fn default_stat_min() -> i32 {
+    0
+}
+
+fn default_stat_max() -> i32 {
+    100
 }
 
 fn default_reward_random_range() -> [f64; 2] {
@@ -960,6 +1045,19 @@ fn default_reward_rarity_tiers() -> Vec<RewardRarityTier> {
 pub struct TuningConfig {
     pub night_time: u8,
     pub time_period_count: u8,
+    // Weekdays before `day` wraps around; `$days` schedules use 0..days_per_week.
+    #[serde(default = "default_days_per_week")]
+    pub days_per_week: u8,
+    // Art variant per time period: location backgrounds load `<variant>.webp`, gateways load
+    // `<variant>_gateways/`, character outfits `<outfit>_<variant>.webp` and tiles
+    // `<tile>_<variant>.png`, each falling back to the `default` art. Omitted, periods before
+    // `night_time` use `default` and the rest use `night`.
+    #[serde(default)]
+    pub time_period_art: Vec<String>,
+    // Shown wherever the UI names a time period (quest log, ...). Defaults to Morning, Midday,
+    // Afternoon, Night (ui_text `time_period_<n>`).
+    #[serde(default)]
+    pub time_period_names: Vec<String>,
     pub world_move_speed: f32,
     pub sleep_earliest_time: u8,
     pub sleep_too_early_message: String,
@@ -997,26 +1095,22 @@ impl Default for CharacterBlendTuning {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct CompiledCache {
-    compiler_version: u32,
-    schema_version: u32,
-    fingerprint: u64,
-    config: GameConfig,
+fn default_days_per_week() -> u8 {
+    7
 }
 
 pub fn initialize() -> Result<&'static GameConfig, String> {
     if let Some(config) = GAME_CONFIG.get() {
         return Ok(config);
     }
-    let config = load_or_compile(Path::new(MANIFEST_PATH), Path::new(CACHE_PATH))?;
+    let config = load_config(&manifest_path())?;
     let _ = GAME_CONFIG.set(config);
     Ok(GAME_CONFIG.get().expect("game config was just initialized"))
 }
 
 pub fn get() -> &'static GameConfig {
     GAME_CONFIG.get_or_init(|| {
-        load_or_compile(Path::new(MANIFEST_PATH), Path::new(CACHE_PATH))
+        load_config(&manifest_path())
             .unwrap_or_else(|error| panic!("game configuration failed:\n{}", error))
     })
 }
@@ -1027,9 +1121,8 @@ pub const DIALOGUE_THEME_CUSTOM: u16 = 1;
 static DIALOGUE_THEMES: OnceLock<Vec<(String, DialogueThemeConfig)>> = OnceLock::new();
 
 // The ordered theme registry scripts resolve `$dialogue_box` names against. Indices 0 and 1
-// are always "drawn" and "custom"; the rest follow in name order. Built outside the compiled
-// config cache because the two built-ins fold in developer_config.json values, which the
-// cache fingerprint does not track.
+// are always "drawn" and "custom"; the rest follow in name order. The two built-ins fold in
+// developer_config.json values.
 pub fn dialogue_themes() -> &'static [(String, DialogueThemeConfig)] {
     DIALOGUE_THEMES
         .get_or_init(|| {
@@ -1117,13 +1210,88 @@ pub fn ambience_sound(building: &str, location: &str, time: u8) -> Option<&'stat
     get().ambience.sound_for(building, location, time)
 }
 
-pub fn resource(id: &str) -> &'static ResourcePresentation {
+pub fn find_resource(id: &str) -> Option<&'static ResourcePresentation> {
     get()
         .presentation
         .resources
         .iter()
-        .find(|resource| resource.id == id)
-        .unwrap_or_else(|| panic!("validated resource '{}' is missing", id))
+        .find(|resource| resource.id.eq_ignore_ascii_case(id))
+}
+
+pub fn is_resource(id: &str) -> bool {
+    find_resource(id).is_some()
+}
+
+/// Human-readable name of a resource or stat id: its configured `name`, else the id with
+/// underscores as spaces and the first letter capitalized.
+pub fn display_name(id: &str) -> String {
+    if let Some(name) = find_resource(id).and_then(|resource| resource.name.clone()) {
+        return name;
+    }
+    if let Some(name) = stat(id).and_then(|stat| stat.name.clone()) {
+        return name;
+    }
+    let mut characters = id.replace('_', " ").chars().collect::<Vec<_>>();
+    if let Some(first) = characters.first_mut() {
+        first.make_ascii_uppercase();
+    }
+    characters.into_iter().collect()
+}
+
+// The legacy `money`/`elixer` spellings in new_game.json, for the two resources that had them.
+fn legacy_resource_field(id: &str, initial: bool) -> Option<i64> {
+    let seed = &get().new_game;
+    match (id, initial) {
+        ("money", true) => seed.money,
+        ("elixer", true) => seed.elixer,
+        ("money", false) => seed.max_money,
+        ("elixer", false) => seed.max_elixer,
+        _ => None,
+    }
+}
+
+/// (minimum, maximum) a resource is clamped to. Undeclared ids are unbounded above zero.
+pub fn resource_limits(id: &str) -> (i64, i64) {
+    let resource = find_resource(id);
+    let min = resource.and_then(|resource| resource.min).unwrap_or(0);
+    let max = resource
+        .and_then(|resource| resource.max)
+        .or_else(|| legacy_resource_field(&id.to_ascii_lowercase(), false))
+        .unwrap_or(i64::MAX);
+    (min, max)
+}
+
+pub fn resource_initial(id: &str) -> i64 {
+    let id = id.to_ascii_lowercase();
+    let value = get()
+        .new_game
+        .resources
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(&id))
+        .map(|(_, value)| *value)
+        .or_else(|| legacy_resource_field(&id, true))
+        .or_else(|| find_resource(&id).and_then(|resource| resource.initial))
+        .unwrap_or(0);
+    let (min, max) = resource_limits(&id);
+    value.clamp(min, max.max(min))
+}
+
+/// Maximum amounts of the two resources that format-10 saves stored inline.
+pub fn legacy_resource_limits() -> (i64, i64) {
+    (resource_limits("money").1, resource_limits("elixer").1)
+}
+
+/// The resource shown by the phone's bank app (and recorded in its ledger).
+pub fn bank_resource() -> Option<&'static str> {
+    let presentation = &get().presentation;
+    match &presentation.bank_resource {
+        Some(id) => Some(id.as_str()),
+        None => find_resource("money").map(|resource| resource.id.as_str()),
+    }
+}
+
+pub fn is_bank_resource(id: &str) -> bool {
+    bank_resource().is_some_and(|bank| bank.eq_ignore_ascii_case(id))
 }
 
 pub fn stat(id: &str) -> Option<&'static StatPresentation> {
@@ -1132,6 +1300,42 @@ pub fn stat(id: &str) -> Option<&'static StatPresentation> {
         .stats
         .iter()
         .find(|stat| stat.id.eq_ignore_ascii_case(id))
+}
+
+pub fn is_stat(id: &str) -> bool {
+    stat(id).is_some()
+}
+
+/// (minimum, maximum) a character stat is clamped to.
+pub fn stat_limits(id: &str) -> (i32, i32) {
+    stat(id).map_or((0, 100), |stat| (stat.min, stat.max.max(stat.min)))
+}
+
+/// Starting value of a stat for a character whose definition does not set one. Configs written
+/// before stats were configurable relied on `energy` starting at 60.
+pub fn stat_default(id: &str) -> i32 {
+    stat(id)
+        .and_then(|stat| stat.default)
+        .unwrap_or(if id.eq_ignore_ascii_case("energy") { 60 } else { 0 })
+}
+
+/// The configured character an id, alias, asset slug or display name refers to.
+pub fn character(who: &str) -> Option<&'static CharacterDefinition> {
+    let who = who.trim();
+    get().characters.characters.iter().find(|character| {
+        character.id.eq_ignore_ascii_case(who)
+            || character.display_name.eq_ignore_ascii_case(who)
+            || character.asset_slug.eq_ignore_ascii_case(who)
+            || character
+                .aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(who))
+    })
+}
+
+/// Canonical (lowercase) id of the character `who` refers to.
+pub fn character_id(who: &str) -> Option<String> {
+    character(who).map(|character| character.id.to_ascii_lowercase())
 }
 
 pub fn reward_rarity(roll: f64) -> &'static RewardRarityTier {
@@ -1150,17 +1354,116 @@ pub fn reward_rarity(roll: f64) -> &'static RewardRarityTier {
         })
 }
 
-pub fn is_day(time: u8) -> bool {
-    time < get().tuning.night_time
+/// The player character's speaker id (default `mc`).
+pub fn player_speaker() -> &'static str {
+    &get().characters.player
+}
+
+/// The speaker id of the player's inner voice (default `mc_thoughts`).
+pub fn is_player_thought(speaker: &str) -> bool {
+    speaker
+        .strip_suffix("_thoughts")
+        .is_some_and(|base| base.eq_ignore_ascii_case(player_speaker()))
+}
+
+/// Narration: the configured narrator id (default `nar`).
+pub fn is_narrator(speaker: &str) -> bool {
+    speaker.eq_ignore_ascii_case(&get().characters.narrator)
+}
+
+pub fn phone_enabled() -> bool {
+    get().phone.enabled
+}
+
+pub fn time_period_count() -> u8 {
+    get().tuning.time_period_count
+}
+
+pub fn is_valid_time(time: u8) -> bool {
+    time < time_period_count()
+}
+
+/// The art variant used during a time period ("default", "night", ...).
+pub fn time_period_art(time: u8) -> &'static str {
+    let tuning = &get().tuning;
+    if let Some(art) = tuning.time_period_art.get(time as usize) {
+        return art.as_str();
+    }
+    if time < tuning.night_time {
+        "default"
+    } else {
+        "night"
+    }
+}
+
+pub fn time_period_name(time: u8) -> String {
+    if let Some(name) = get().tuning.time_period_names.get(time as usize) {
+        return name.clone();
+    }
+    let key = format!("time_period_{}", time);
+    if crate::ui_text::is_known_key(&key) {
+        crate::ui_text::get(&key)
+    } else {
+        crate::ui_text::format("time_period_other", &[("n", &(time as u32 + 1).to_string())])
+    }
+}
+
+/// The art variant a building shows at `time`. Buildings listed in the player's
+/// `day_background_overrides` (seeded from world_rules.json `day_background_buildings`) always
+/// use the default art.
+pub fn art_variant(time: u8, building: &str, day_overrides: &[String]) -> &'static str {
+    if day_overrides
+        .iter()
+        .any(|overridden| overridden.eq_ignore_ascii_case(building))
+    {
+        "default"
+    } else {
+        time_period_art(time)
+    }
+}
+
+// `/<dir>/<file>` when that file exists, otherwise `None`.
+fn existing_runtime_file(runtime: String) -> Option<String> {
+    crate::paths::game_path(&runtime).is_file().then_some(runtime)
+}
+
+/// A location's background for an art variant: `<variant>.webp`, falling back to the default
+/// art when the location has no picture for that variant.
+pub fn location_background(building: &str, location: &str, variant: &str) -> String {
+    let dir = format!(
+        "/locations/{}/{}",
+        building.to_lowercase(),
+        location.to_lowercase()
+    );
+    existing_runtime_file(format!("{}/{}.webp", dir, variant))
+        .unwrap_or_else(|| format!("{}/default.webp", dir))
+}
+
+/// A world sprite for an outfit and art variant: `<outfit>_<variant>.webp`, falling back to the
+/// outfit's default sprite.
+pub fn outfit_sprite(character: &str, outfit: &str, variant: &str) -> String {
+    let base = format!(
+        "/characters/{}/{}",
+        character.to_lowercase(),
+        outfit.to_lowercase()
+    );
+    if variant != "default" {
+        if let Some(path) = existing_runtime_file(format!("{}_{}.webp", base, variant)) {
+            return path;
+        }
+    }
+    format!("{}.webp", base)
 }
 
 pub fn asset(template: &str, id: &str) -> String {
     template.replace("{id}", id)
 }
 
-pub fn is_tilemap_overworld(building: &str) -> bool {
+/// True when `building` is the overworld and the overworld is a screen of its own (tile map,
+/// pin map, ...) rather than an ordinary location.
+pub fn is_overworld_screen(building: &str) -> bool {
     let rules = &get().world_rules;
-    rules.overworld_mode == OverworldMode::Tilemap && building == rules.world_building
+    rules.overworld_mode != crate::overworld::LOCATION_MODE && building == rules.world_building
 }
 
 pub fn development_action(id: &str) -> &'static DevelopmentActionPresentation {
@@ -1180,10 +1483,10 @@ pub fn quest_dialogue(owner: &str, quest_id: i32, step_id: i32) -> String {
         .and_then(|quest| quest.steps.iter().find(|step| step.id == step_id))
         .and_then(|step| step.dialogue.clone())
         .unwrap_or_else(|| {
-            format!(
-                "resources/dialogues/quest/{}/{}/{}.txt",
+            crate::paths::game_path_string(format!(
+                "dialogues/quest/{}/{}/{}.txt",
                 owner, quest_id, step_id
-            )
+            ))
         })
 }
 
@@ -1201,23 +1504,10 @@ fn resolve(manifest_dir: &Path, value: &str) -> PathBuf {
     }
 }
 
-fn fingerprint_files(paths: &[PathBuf]) -> Result<u64, String> {
-    // Stable FNV-1a over path names and contents; unlike mtimes this detects restored/rewritten files.
-    let mut hash = 0xcbf29ce484222325u64;
-    for path in paths {
-        for byte in path.to_string_lossy().bytes().chain(std::iter::once(0)) {
-            hash ^= byte as u64;
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-        for byte in std::fs::read(path).map_err(|e| format!("{}: {}", path.display(), e))? {
-            hash ^= byte as u64;
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-    }
-    Ok(hash)
-}
-
-fn load_or_compile(manifest_path: &Path, cache_path: &Path) -> Result<GameConfig, String> {
+// Reads every file the manifest names and validates the result. Validation also checks the
+// maps, location folders, dialogue files and assets the configuration points at, so it runs on
+// every start: there is no compiled cache that could hide a broken game.
+fn load_config(manifest_path: &Path) -> Result<GameConfig, String> {
     let manifest: GameManifest = read_json(manifest_path)?;
     if manifest.schema_version != 1 {
         return Err(format!(
@@ -1227,33 +1517,13 @@ fn load_or_compile(manifest_path: &Path, cache_path: &Path) -> Result<GameConfig
         ));
     }
     let dir = manifest_path.parent().unwrap_or(Path::new("."));
-    let mut paths = vec![
-        manifest_path.to_path_buf(),
-        resolve(dir, &manifest.ambience),
-        resolve(dir, &manifest.characters),
-        resolve(dir, &manifest.new_game),
-        resolve(dir, &manifest.phone),
-        resolve(dir, &manifest.world_rules),
-        resolve(dir, &manifest.presentation),
-        resolve(dir, &manifest.tuning),
-    ];
-    paths.extend(manifest.quests.iter().map(|path| resolve(dir, path)));
-    paths.extend(manifest.minigames.iter().map(|path| resolve(dir, path)));
-    let fingerprint = fingerprint_files(&paths)?;
-    if let Ok(bytes) = std::fs::read(cache_path) {
-        if let Ok(cache) = bincode::deserialize::<CompiledCache>(&bytes) {
-            if cache.compiler_version == COMPILER_VERSION
-                && cache.schema_version == manifest.schema_version
-                && cache.fingerprint == fingerprint
-            {
-                return Ok(cache.config);
-            }
-        }
-    }
     let ambience = read_json(&resolve(dir, &manifest.ambience))?;
     let characters = read_json(&resolve(dir, &manifest.characters))?;
     let new_game = read_json(&resolve(dir, &manifest.new_game))?;
-    let phone = read_json(&resolve(dir, &manifest.phone))?;
+    let phone = match &manifest.phone {
+        Some(path) => read_json(&resolve(dir, path))?,
+        None => PhoneConfig::disabled(),
+    };
     let world_rules = read_json(&resolve(dir, &manifest.world_rules))?;
     let presentation = read_json(&resolve(dir, &manifest.presentation))?;
     let tuning = read_json(&resolve(dir, &manifest.tuning))?;
@@ -1278,21 +1548,6 @@ fn load_or_compile(manifest_path: &Path, cache_path: &Path) -> Result<GameConfig
         minigames: MiniGameDefinitions::new(minigames),
     };
     validate(&config)?;
-    let cache = CompiledCache {
-        compiler_version: COMPILER_VERSION,
-        schema_version: manifest.schema_version,
-        fingerprint,
-        config: config.clone(),
-    };
-    let bytes =
-        bincode::serialize(&cache).map_err(|e| format!("could not encode config cache: {}", e))?;
-    if let Some(parent) = cache_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {}", parent.display(), e))?;
-    }
-    let tmp = cache_path.with_extension("bin.tmp");
-    std::fs::write(&tmp, bytes)
-        .and_then(|_| std::fs::rename(&tmp, cache_path))
-        .map_err(|e| format!("{}: {}", cache_path.display(), e))?;
     Ok(config)
 }
 
@@ -1330,7 +1585,138 @@ fn validate_color(color: [f32; 4], label: &str, errors: &mut Vec<String>) {
 
 fn validate(config: &GameConfig) -> Result<(), String> {
     let mut errors = Vec::new();
-    validate_ambience_config(&config.ambience, &mut errors);
+    let periods = config.tuning.time_period_count;
+    validate_ambience_config(&config.ambience, periods, &mut errors);
+    let mut resource_ids: HashSet<String> = HashSet::new();
+    for resource in &config.presentation.resources {
+        if !is_simple_id(&resource.id.to_ascii_lowercase()) {
+            errors.push(format!(
+                "presentation.json: resource id '{}' must use letters, numbers and underscores",
+                resource.id
+            ));
+        }
+        if !resource_ids.insert(resource.id.to_ascii_lowercase()) {
+            errors.push(format!(
+                "presentation.json: duplicate resource '{}'",
+                resource.id
+            ));
+        }
+        validate_asset(&resource.icon, "presentation.json", &mut errors);
+        validate_color(
+            resource.primary_color,
+            &format!("presentation.json: resource '{}' primary", resource.id),
+            &mut errors,
+        );
+        validate_color(
+            resource.secondary_color,
+            &format!("presentation.json: resource '{}' secondary", resource.id),
+            &mut errors,
+        );
+        validate_reward_randomization(
+            &format!("resource '{}'", resource.id),
+            resource.random_range,
+            resource.chance_curve,
+            &mut errors,
+        );
+        if let (Some(min), Some(max)) = (resource.min, resource.max) {
+            if min > max {
+                errors.push(format!(
+                    "presentation.json: resource '{}' min is greater than max",
+                    resource.id
+                ));
+            }
+        }
+    }
+    for id in config.new_game.resources.keys() {
+        if !resource_ids.contains(&id.to_ascii_lowercase()) {
+            errors.push(format!(
+                "new_game.json: resources sets undeclared resource '{}'",
+                id
+            ));
+        }
+    }
+    if let Some(bank) = &config.presentation.bank_resource {
+        if !resource_ids.contains(&bank.to_ascii_lowercase()) {
+            errors.push(format!(
+                "presentation.json: bank_resource '{}' is not a declared resource",
+                bank
+            ));
+        }
+    }
+    let mut stat_ids: HashSet<String> = HashSet::new();
+    for stat in &config.presentation.stats {
+        // Matched case-insensitively everywhere (`Love` and `love` are the same stat).
+        if !is_simple_id(&stat.id.to_ascii_lowercase()) {
+            errors.push(format!(
+                "presentation.json: stat id '{}' must use letters, numbers and underscores",
+                stat.id
+            ));
+        }
+        if !stat_ids.insert(stat.id.to_ascii_lowercase()) {
+            errors.push(format!("presentation.json: duplicate stat '{}'", stat.id));
+        }
+        if stat.min > stat.max {
+            errors.push(format!(
+                "presentation.json: stat '{}' min is greater than max",
+                stat.id
+            ));
+        }
+        if stat
+            .default
+            .is_some_and(|value| value < stat.min || value > stat.max)
+        {
+            errors.push(format!(
+                "presentation.json: stat '{}' default is outside min..max",
+                stat.id
+            ));
+        }
+        validate_color(
+            stat.color,
+            &format!("presentation.json: stat '{}'", stat.id),
+            &mut errors,
+        );
+        validate_reward_randomization(
+            &format!("stat '{}'", stat.id),
+            stat.random_range,
+            stat.chance_curve,
+            &mut errors,
+        );
+        validate_asset(
+            &asset(
+                &config.presentation.assets.stat_icon_template,
+                &stat.id.to_lowercase(),
+            ),
+            "presentation.json",
+            &mut errors,
+        );
+    }
+    for character in &config.characters.characters {
+        for stat in character.stats.values.keys() {
+            if !stat_ids.contains(&stat.to_ascii_lowercase()) {
+                errors.push(format!(
+                    "characters.json: character '{}' sets undeclared stat '{}' (declare it in presentation.json stats)",
+                    character.id, stat
+                ));
+            }
+        }
+    }
+    for rule in &config.new_game.word_rules {
+        if !config.new_game.words.contains_key(&rule.word) {
+            errors.push(format!(
+                "new_game.json: word rule for '{}' needs that word declared in words",
+                rule.word
+            ));
+        }
+        for key in rule.then.keys().chain(rule.otherwise.keys()) {
+            if !config.new_game.words.contains_key(key) {
+                errors.push(format!(
+                    "new_game.json: word rule for '{}' sets undeclared word '{}'",
+                    rule.word, key
+                ));
+            }
+        }
+    }
+
     crate::minigame::validate_definitions(
         config.minigames.as_slice(),
         &config.new_game.script_variables,
@@ -1390,13 +1776,36 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             ));
         }
     }
-    if !(0..=3).contains(&config.new_game.time) {
-        errors.push("new_game.json: time must be 0..=3".into());
+    if config.new_game.time >= periods {
+        errors.push(format!(
+            "new_game.json: time must be 0..{} (tuning.json time_period_count)",
+            periods
+        ));
     }
-    if !(0..=6).contains(&config.new_game.day) {
-        errors.push("new_game.json: day must be 0..=6".into());
+    if config.tuning.days_per_week == 0 {
+        errors.push("tuning.json: days_per_week must be at least 1".into());
+    } else if config.new_game.day >= config.tuning.days_per_week {
+        errors.push(format!(
+            "new_game.json: day must be 0..{} (tuning.json days_per_week)",
+            config.tuning.days_per_week
+        ));
     }
-    let start_dir = Path::new("resources/locations")
+    if !config.tuning.time_period_art.is_empty()
+        && config.tuning.time_period_art.len() != periods as usize
+    {
+        errors.push(
+            "tuning.json: time_period_art must list one art variant per time period".into(),
+        );
+    }
+    for art in &config.tuning.time_period_art {
+        if !is_simple_id(art) {
+            errors.push(format!(
+                "tuning.json: time_period_art '{}' must use lowercase letters, numbers and underscores",
+                art
+            ));
+        }
+    }
+    let start_dir = crate::paths::game_path("locations")
         .join(&config.new_game.building)
         .join(&config.new_game.location);
     if !start_dir.is_dir() {
@@ -1405,8 +1814,8 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             start_dir.display()
         ));
     }
-    if config.world_rules.overworld_mode == OverworldMode::Location {
-        let overworld_dir = Path::new("resources/locations")
+    if config.world_rules.overworld_mode == crate::overworld::LOCATION_MODE {
+        let overworld_dir = crate::paths::game_path("locations")
             .join(&config.world_rules.world_building)
             .join(&config.world_rules.world_location);
         if !overworld_dir.is_dir() {
@@ -1416,62 +1825,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             ));
         }
     }
-    match crate::mapdef::load_map_definition(&config.new_game.map) {
-        Err(error) => errors.push(format!(
-            "new_game.json: invalid map '{}': {}",
-            config.new_game.map, error
-        )),
-        Ok(map) => {
-            for development in map.developments {
-                if let Some(variable) = &development.purchase_variable {
-                    if !crate::script_ir::is_valid_var_name(variable)
-                        || variable != &variable.to_lowercase()
-                    {
-                        errors.push(format!(
-                            "maps/{}.json: development ({},{}) has invalid purchase_variable '{}' (use a lowercase script variable name)",
-                            map.name, development.x, development.y, variable
-                        ));
-                    } else if !config.new_game.script_variables.contains_key(variable) {
-                        errors.push(format!(
-                            "maps/{}.json: development ({},{}) purchase_variable '{}' must be declared in new_game.json script_variables",
-                            map.name, development.x, development.y, variable
-                        ));
-                    }
-                }
-                if let Some(variable) = &development.purchase_requires_variable {
-                    if !crate::script_ir::is_valid_var_name(variable)
-                        || variable != &variable.to_lowercase()
-                    {
-                        errors.push(format!(
-                            "maps/{}.json: development ({},{}) has invalid purchase_requires_variable '{}' (use a lowercase script variable name)",
-                            map.name, development.x, development.y, variable
-                        ));
-                    } else if !config.new_game.script_variables.contains_key(variable) {
-                        errors.push(format!(
-                            "maps/{}.json: development ({},{}) purchase_requires_variable '{}' must be declared in new_game.json script_variables",
-                            map.name, development.x, development.y, variable
-                        ));
-                    }
-                }
-                if let Some(message) = &development.purchase_message {
-                    if message.sender.trim().is_empty() || message.message.trim().is_empty() {
-                        errors.push(format!(
-                            "maps/{}.json: development ({},{}) purchase_message needs a non-empty sender and message",
-                            map.name, development.x, development.y
-                        ));
-                    }
-                }
-                for action in development.allowed_actions {
-                    if !["buy", "travel", "build", "sell"].contains(&action.as_str()) {
-                        errors.push(format!(
-                            "maps/{}.json: development ({},{}) has unknown allowed action '{}'",
-                            map.name, development.x, development.y, action
-                        ));
-                    }
-                }
-            }
-        }
-    }
+    crate::overworld::validate(config, &mut errors);
     for id in &config.new_game.known_characters {
         if !ids.contains(&id.to_lowercase()) {
             errors.push(format!("new_game.json: unknown known_character '{}'", id));
@@ -1487,35 +1841,24 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             errors.push(format!("new_game.json: unavailable game mode '{}'", mode));
         }
     }
-    let supported_apps: HashSet<&str> = [
-        "bank",
-        "messages",
-        "calling",
-        "gallery",
-        "save",
-        "progress",
-        "date_app",
-        "slave_tok",
-    ]
-    .into_iter()
-    .collect();
     for app in config
         .presentation
         .phone_apps
         .iter()
         .chain(config.phone.locked_apps.keys())
     {
-        if !supported_apps.contains(app.as_str()) {
+        if crate::phone::PhoneApp::from_config_id(app).is_none() {
             errors.push(format!(
-                "phone/presentation config: unavailable app '{}'",
+                "phone/presentation config: app id '{}' must use lowercase letters, numbers and underscores",
                 app
             ));
         }
     }
-    if !config
-        .phone
-        .starting_wallpapers
-        .contains(&config.phone.active_wallpaper)
+    if config.phone.enabled
+        && !config
+            .phone
+            .starting_wallpapers
+            .contains(&config.phone.active_wallpaper)
     {
         errors.push("phone.json: active_wallpaper is not in starting_wallpapers".into());
     }
@@ -1557,11 +1900,19 @@ fn validate(config: &GameConfig) -> Result<(), String> {
                     quest.owner, quest.id, step.id
                 ));
             }
-            if step.time > 3 {
+            if step.time >= periods {
                 errors.push(format!(
-                    "quests: quest {}/{} step {} time must be 0..=3",
-                    quest.owner, quest.id, step.id
+                    "quests: quest {}/{} step {} time must be 0..{}",
+                    quest.owner, quest.id, step.id, periods
                 ));
+            }
+            for resource in step.required_resources.keys() {
+                if !resource_ids.contains(&resource.to_ascii_lowercase()) {
+                    errors.push(format!(
+                        "quests: quest {}/{} step {} requires unknown resource '{}'",
+                        quest.owner, quest.id, step.id, resource
+                    ));
+                }
             }
             if step.required_items.iter().any(|item| item.amount <= 0) {
                 errors.push(format!(
@@ -1569,7 +1920,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
                     quest.owner, quest.id, step.id
                 ));
             }
-            let location = Path::new("resources/locations")
+            let location = crate::paths::game_path("locations")
                 .join(&step.building)
                 .join(&step.location);
             if !location.is_dir() {
@@ -1582,10 +1933,10 @@ fn validate(config: &GameConfig) -> Result<(), String> {
                 ));
             }
             let dialogue = step.dialogue.clone().unwrap_or_else(|| {
-                format!(
-                    "resources/dialogues/quest/{}/{}/{}.txt",
+                crate::paths::game_path_string(format!(
+                    "dialogues/quest/{}/{}/{}.txt",
                     quest.owner, quest.id, step.id
-                )
+                ))
             });
             if !Path::new(&dialogue).is_file() {
                 errors.push(format!(
@@ -1596,13 +1947,13 @@ fn validate(config: &GameConfig) -> Result<(), String> {
         }
     }
     for gateway in &config.world_rules.disabled_gateways {
-        if gateway.time.is_some_and(|time| time > 3) {
+        if gateway.time.is_some_and(|time| time >= periods) {
             errors.push(format!(
-                "world_rules.json: gateway {}/{}/{} time must be 0..=3",
-                gateway.building, gateway.location, gateway.gateway
+                "world_rules.json: gateway {}/{}/{} time must be 0..{}",
+                gateway.building, gateway.location, gateway.gateway, periods
             ));
         }
-        let location = Path::new("resources/locations")
+        let location = crate::paths::game_path("locations")
             .join(&gateway.building)
             .join(&gateway.location);
         if !location.is_dir() {
@@ -1620,40 +1971,6 @@ fn validate(config: &GameConfig) -> Result<(), String> {
     }
     if config.presentation.logical_width <= 0.0 || config.presentation.logical_height <= 0.0 {
         errors.push("presentation.json: logical dimensions must be positive".into());
-    }
-    let mut resource_ids = HashSet::new();
-    for resource in &config.presentation.resources {
-        if !resource_ids.insert(resource.id.as_str()) {
-            errors.push(format!(
-                "presentation.json: duplicate resource '{}'",
-                resource.id
-            ));
-        }
-        validate_asset(&resource.icon, "presentation.json", &mut errors);
-        validate_color(
-            resource.primary_color,
-            &format!("presentation.json: resource '{}' primary", resource.id),
-            &mut errors,
-        );
-        validate_color(
-            resource.secondary_color,
-            &format!("presentation.json: resource '{}' secondary", resource.id),
-            &mut errors,
-        );
-        validate_reward_randomization(
-            &format!("resource '{}'", resource.id),
-            resource.random_range,
-            resource.chance_curve,
-            &mut errors,
-        );
-    }
-    for required in ["money", "elixer"] {
-        if !resource_ids.contains(required) {
-            errors.push(format!(
-                "presentation.json: required resource '{}' is missing",
-                required
-            ));
-        }
     }
     let mut rarity_ids = HashSet::new();
     if config.presentation.rarity_tiers.is_empty() {
@@ -1812,7 +2129,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
                 "presentation.json: homepage videos_count > 0 requires videos_path".into(),
             ),
             Some(path) => {
-                let directory = Path::new("resources").join(path.trim_start_matches('/'));
+                let directory = crate::paths::game_path(path);
                 let webm_count = std::fs::read_dir(&directory)
                     .map(|entries| {
                         entries
@@ -1894,17 +2211,25 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             }
         }
     }
-    for asset in [
-        &config.presentation.assets.pinned_tile,
+    let phone_assets = [
         &config.presentation.assets.phone_quick_save,
         &config.presentation.assets.phone_frame,
         &config.presentation.assets.phone_money,
         &config.presentation.assets.phone_home_button,
         &config.presentation.assets.phone_forward_button,
         &config.presentation.assets.phone_back_button,
+    ];
+    let tile_assets = [
+        &config.presentation.assets.pinned_tile,
         &config.presentation.assets.tile_sale,
         &config.presentation.assets.tile_quest,
-    ] {
+    ];
+    let uses_tilemap = config.world_rules.overworld_mode == "tilemap";
+    for asset in phone_assets
+        .into_iter()
+        .filter(|_| config.phone.enabled)
+        .chain(tile_assets.into_iter().filter(|_| uses_tilemap))
+    {
         validate_asset(asset, "presentation.json", &mut errors);
     }
     validate_asset(
@@ -1927,45 +2252,17 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             ));
         }
     }
-    for id in &config.presentation.phone_apps {
+    for id in config
+        .presentation
+        .phone_apps
+        .iter()
+        .filter(|_| config.phone.enabled)
+    {
         validate_asset(
             &asset(&config.presentation.assets.phone_app_icon_template, id),
             "presentation.json",
             &mut errors,
         );
-    }
-    let mut stat_ids = HashSet::new();
-    for stat in &config.presentation.stats {
-        if !stat_ids.insert(stat.id.to_ascii_lowercase()) {
-            errors.push(format!("presentation.json: duplicate stat '{}'", stat.id));
-        }
-        validate_color(
-            stat.color,
-            &format!("presentation.json: stat '{}'", stat.id),
-            &mut errors,
-        );
-        validate_reward_randomization(
-            &format!("stat '{}'", stat.id),
-            stat.random_range,
-            stat.chance_curve,
-            &mut errors,
-        );
-        validate_asset(
-            &asset(
-                &config.presentation.assets.stat_icon_template,
-                &stat.id.to_lowercase(),
-            ),
-            "presentation.json",
-            &mut errors,
-        );
-    }
-    for required in ["love", "lust", "submissiveness", "energy"] {
-        if !stat_ids.contains(required) {
-            errors.push(format!(
-                "presentation.json: required stat '{}' is missing",
-                required
-            ));
-        }
     }
     for id in config
         .presentation
@@ -2047,33 +2344,25 @@ fn validate(config: &GameConfig) -> Result<(), String> {
         validate_asset(&action.icon, "presentation.json", &mut errors);
     }
     for (id, path) in &config.presentation.music.tracks {
-        if crate::audio_manager::MusicType::from_config_id(id).is_none() {
-            errors.push(format!("presentation.json: unknown music cue '{}'", id));
+        if !is_simple_id(id) || id == "none" {
+            errors.push(format!(
+                "presentation.json: music cue '{}' must be a lowercase id other than 'none'",
+                id
+            ));
         }
         validate_asset(path, "presentation.json", &mut errors);
     }
-    for required in ["dark", "energetic", "excited", "happy", "sad"] {
-        if !config.presentation.music.tracks.contains_key(required) {
-            errors.push(format!(
-                "presentation.json: music cue '{}' has no track",
-                required
-            ));
-        }
-    }
-    if crate::audio_manager::MusicType::from_config_id(&config.presentation.music.default).is_none()
+    if config.presentation.music.default != "none"
+        && !config
+            .presentation
+            .music
+            .tracks
+            .contains_key(&config.presentation.music.default)
     {
         errors.push(format!(
-            "presentation.json: unknown default music cue '{}'",
+            "presentation.json: default music cue '{}' has no track",
             config.presentation.music.default
         ));
-    }
-    if !config
-        .presentation
-        .music
-        .tracks
-        .contains_key(&config.presentation.music.default)
-    {
-        errors.push("presentation.json: default music has no track".into());
     }
     let movie_music = &config.presentation.music.movie;
     for (name, volume) in [
@@ -2180,8 +2469,18 @@ fn validate(config: &GameConfig) -> Result<(), String> {
     {
         errors.push("presentation.json: window dimensions must be positive".into());
     }
-    if !config.presentation.text.saved_status.contains("{name}") {
-        errors.push("presentation.json: text.saved_status must contain {name}".into());
+    for (key, value) in &config.presentation.text {
+        if !crate::ui_text::is_known_key(key) {
+            errors.push(format!("presentation.json: text has unknown key '{}'", key));
+        }
+        if key == "saved_status" && !value.contains("{name}") {
+            errors.push("presentation.json: text.saved_status must contain {name}".into());
+        }
+    }
+    if !config.tuning.time_period_names.is_empty()
+        && config.tuning.time_period_names.len() != periods as usize
+    {
+        errors.push("tuning.json: time_period_names must name every time period".into());
     }
     if errors.is_empty() {
         Ok(())
@@ -2190,7 +2489,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
     }
 }
 
-fn validate_ambience_config(config: &AmbienceConfig, errors: &mut Vec<String>) {
+fn validate_ambience_config(config: &AmbienceConfig, periods: u8, errors: &mut Vec<String>) {
     for (building_id, building) in &config.buildings {
         let source = format!("ambience.json: building '{}'", building_id);
         if building_id.trim().is_empty()
@@ -2202,7 +2501,7 @@ fn validate_ambience_config(config: &AmbienceConfig, errors: &mut Vec<String>) {
                 source
             ));
         }
-        let building_dir = Path::new("resources/locations").join(building_id);
+        let building_dir = crate::paths::game_path("locations").join(building_id);
         if !building_dir.is_dir() {
             errors.push(format!(
                 "{}: building does not exist: {}",
@@ -2222,6 +2521,7 @@ fn validate_ambience_config(config: &AmbienceConfig, errors: &mut Vec<String>) {
         validate_ambience_time_overrides(
             &building.time_overrides,
             &format!("{}.time_overrides", source),
+            periods,
             errors,
         );
 
@@ -2235,6 +2535,7 @@ fn validate_ambience_config(config: &AmbienceConfig, errors: &mut Vec<String>) {
             validate_ambience_time_overrides(
                 &entry.time_overrides,
                 &format!("{}.time_overrides", entry_source),
+                periods,
                 errors,
             );
             for location in &entry.locations {
@@ -2268,13 +2569,16 @@ fn validate_ambience_config(config: &AmbienceConfig, errors: &mut Vec<String>) {
 fn validate_ambience_time_overrides(
     overrides: &HashMap<u8, Option<String>>,
     source: &str,
+    periods: u8,
     errors: &mut Vec<String>,
 ) {
     for (time, sound) in overrides {
-        if *time > 3 {
+        if *time >= periods {
             errors.push(format!(
-                "{}: invalid time '{}' (expected 0..3)",
-                source, time
+                "{}: invalid time '{}' (expected 0..{})",
+                source,
+                time,
+                periods.saturating_sub(1)
             ));
         }
         if let Some(sound) = sound {
@@ -2298,7 +2602,7 @@ fn validate_ambience_sound(sound: &str, source: &str, errors: &mut Vec<String>) 
         ));
         return;
     }
-    let path = Path::new("resources/sounds").join(relative);
+    let path = crate::paths::game_path("sounds").join(relative);
     if !path.is_file() {
         errors.push(format!(
             "{}: referenced sound does not exist: {}",
@@ -2308,9 +2612,16 @@ fn validate_ambience_sound(sound: &str, source: &str, errors: &mut Vec<String>) 
     }
 }
 
+// Lowercase ASCII letters, digits and underscores; the spelling every config-declared id uses.
+pub(crate) fn is_simple_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+        })
+}
+
 fn validate_asset(asset: &str, source: &str, errors: &mut Vec<String>) {
-    let relative = asset.trim_start_matches('/');
-    let path = Path::new("resources").join(relative);
+    let path = crate::paths::game_path(asset);
     if !path.is_file() {
         errors.push(format!(
             "{}: referenced asset does not exist: {}",
@@ -2373,70 +2684,34 @@ mod tests {
         assert!(matches!(default_theme.name_style, DialogueNameStyle::Stroked));
     }
 
+    fn example_config() -> GameConfig {
+        load_config(&manifest_path()).unwrap()
+    }
+
     #[test]
-    fn repository_config_compiles_and_cache_is_reusable() {
-        let cache = Path::new("target/test_game_config.bin");
-        let first = load_or_compile(Path::new(MANIFEST_PATH), cache).unwrap();
-        let first_bytes = std::fs::read(cache).unwrap();
-        let _: CompiledCache = bincode::deserialize(&first_bytes).unwrap();
-        let second = load_or_compile(Path::new(MANIFEST_PATH), cache).unwrap();
-        assert_eq!(first.schema_version, second.schema_version);
-        assert_eq!(first_bytes, std::fs::read(cache).unwrap());
+    fn example_game_config_compiles() {
+        let config = example_config();
         assert_eq!(
-            first.ambience.sound_for("school", "school_entrance", 0),
-            Some("ambient/school/inside_school.wav")
+            config.ambience.sound_for("cottage", "den", 0),
+            Some("ambient/room.wav")
         );
         assert_eq!(
-            first.ambience.sound_for("school", "facade", 0),
-            Some("ambient/outside_quiet_crowd_car_doors.wav")
-        );
-        assert_eq!(
-            first.ambience.sound_for("hospital", "facade", 0),
-            Some("ambient/outside_quiet_crowd_car_doors.wav")
+            config.ambience.sound_for("cottage", "facade", 0),
+            Some("ambient/waves.wav")
         );
     }
 
     #[test]
-    fn changing_a_referenced_minigame_rebuilds_the_cache() {
-        let root = Path::new("target/test_game_config_source");
-        let _ = std::fs::remove_dir_all(root);
-        std::fs::create_dir_all(root).unwrap();
-        for name in [
-            "manifest.json",
-            "ambience.json",
-            "characters.json",
-            "new_game.json",
-            "phone.json",
-            "world_rules.json",
-            "presentation.json",
-            "tuning.json",
-        ] {
-            std::fs::copy(Path::new("resources/game").join(name), root.join(name)).unwrap();
-        }
-        let manifest: GameManifest = read_json(Path::new(MANIFEST_PATH)).unwrap();
-        for relative in manifest.quests.iter().chain(manifest.minigames.iter()) {
-            let destination = root.join(relative);
-            std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
-            std::fs::copy(Path::new("resources/game").join(relative), destination).unwrap();
-        }
-        let cache = Path::new("target/test_changed_game_config.bin");
-        load_or_compile(&root.join("manifest.json"), cache).unwrap();
-        let before = std::fs::read(cache).unwrap();
-        let minigame_path = root.join(&manifest.minigames[0]);
-        let mut minigame = std::fs::read_to_string(&minigame_path).unwrap();
-        minigame.push('\n');
-        std::fs::write(&minigame_path, minigame).unwrap();
-        load_or_compile(&root.join("manifest.json"), cache).unwrap();
-        assert_ne!(before, std::fs::read(cache).unwrap());
+    fn validation_checks_files_outside_the_manifest_on_every_load() {
+        let mut config = example_config();
+        config.new_game.map = Some("no_such_map".into());
+        let error = validate(&config).unwrap_err();
+        assert!(error.contains("invalid map 'no_such_map'"));
     }
 
     #[test]
     fn validation_rejects_bad_ids_ranges_and_references() {
-        let mut config = load_or_compile(
-            Path::new(MANIFEST_PATH),
-            Path::new("target/test_validation_config.bin"),
-        )
-        .unwrap();
+        let mut config = example_config();
         config
             .characters
             .characters
@@ -2458,61 +2733,79 @@ mod tests {
             .presentation
             .rarity_tiers
             .push(config.presentation.rarity_tiers[0].clone());
-        let school_ambience = config.ambience.buildings.get_mut("school").unwrap();
-        school_ambience.default = Some("../outside.wav".into());
-        school_ambience.time_overrides.insert(4, None);
-        school_ambience.overrides.push(LocationAmbienceOverride {
+        config.characters.characters[1]
+            .stats
+            .values
+            .insert("charisma".into(), 3);
+        config.presentation.music.default = "battle".into();
+        config.presentation.text.insert("no_such_text".into(), "x".into());
+        let cottage = config.ambience.buildings.get_mut("cottage").unwrap();
+        cottage.default = Some("../outside.wav".into());
+        cottage.time_overrides.insert(4, None);
+        cottage.overrides.push(LocationAmbienceOverride {
             locations: vec!["facade".into()],
-            sound: "ambient/outside_quiet_crowd_car_doors.wav".into(),
+            sound: "ambient/waves.wav".into(),
             time_overrides: HashMap::new(),
         });
         let error = validate(&config).unwrap_err();
         assert!(error.contains("duplicate character id"));
         assert!(error.contains("color components"));
         assert!(error.contains("unknown known_character"));
-        assert!(error.contains("time must be 0..=3"));
+        assert!(error.contains("new_game.json: time must be 0.."));
         assert!(error.contains("unknown owner"));
         assert!(error.contains("height factor 'Bad Factor'"));
         assert!(error.contains("must be greater than zero"));
         assert!(error.contains("random_range"));
         assert!(error.contains("chance_curve"));
         assert!(error.contains("duplicate rarity tier"));
+        assert!(error.contains("undeclared stat 'charisma'"));
+        assert!(error.contains("default music cue 'battle' has no track"));
+        assert!(error.contains("unknown key 'no_such_text'"));
         assert!(error.contains("safe path relative to resources/sounds"));
         assert!(error.contains("invalid time '4'"));
         assert!(error.contains("more than one ambience override"));
     }
 
     #[test]
+    fn games_declare_their_own_resources_stats_and_music() {
+        let mut config = example_config();
+        // Nothing about the example game's particular resources, stats or cues is required.
+        config.presentation.resources.retain(|resource| resource.id == "money");
+        config.presentation.stats.clear();
+        for character in &mut config.characters.characters {
+            character.stats.values.clear();
+        }
+        config.presentation.music.tracks.retain(|id, _| id == "happy");
+        config.presentation.music.default = "happy".into();
+        validate(&config).unwrap();
+    }
+
+    #[test]
     fn ambience_time_overrides_precede_base_sounds_and_can_be_silent() {
         let parsed: AmbienceConfig = serde_json::from_str(
-            r#"{"buildings":{"school":{"time_overrides":{"3":null},"overrides":[]}}}"#,
+            r#"{"buildings":{"cottage":{"time_overrides":{"3":null},"overrides":[]}}}"#,
         )
         .unwrap();
         assert_eq!(
-            parsed.buildings["school"].time_overrides.get(&3),
+            parsed.buildings["cottage"].time_overrides.get(&3),
             Some(&None)
         );
 
-        let mut config = load_or_compile(
-            Path::new(MANIFEST_PATH),
-            Path::new("target/test_ambience_time_config.bin"),
-        )
-        .unwrap()
-        .ambience;
-        let school = config.buildings.get_mut("school").unwrap();
-        school
+        let mut config = example_config().ambience;
+        let cottage = config.buildings.get_mut("cottage").unwrap();
+        cottage
             .time_overrides
-            .insert(3, Some("ambient/outside_quiet_crowd_car_doors.wav".into()));
-        school.overrides[0].time_overrides.insert(3, None);
+            .insert(3, Some("ambient/waves.wav".into()));
+        cottage.overrides[0].time_overrides.insert(3, None);
 
         assert_eq!(
-            config.sound_for("school", "school_entrance", 3),
-            Some("ambient/outside_quiet_crowd_car_doors.wav")
+            config.sound_for("cottage", "den", 3),
+            Some("ambient/waves.wav")
         );
-        assert_eq!(config.sound_for("school", "facade", 3), None);
+        assert_eq!(config.sound_for("cottage", "facade", 3), None);
         assert_eq!(
-            config.sound_for("school", "facade", 2),
-            Some("ambient/outside_quiet_crowd_car_doors.wav")
+            config.sound_for("cottage", "facade", 2),
+            Some("ambient/waves.wav")
         );
     }
 
@@ -2522,14 +2815,14 @@ mod tests {
         let player = crate::player::default_player();
         assert_eq!(player.building, config.new_game.building);
         assert_eq!(player.location, config.new_game.location);
-        assert_eq!(player.player_stats.money, config.new_game.money);
+        assert_eq!(player.resource("money"), resource_initial("money"));
         assert_eq!(
             player
                 .inventory
                 .iter()
                 .map(|item| (item.item.as_str(), item.amount))
                 .collect::<Vec<_>>(),
-            vec![("apple", 1), ("phone", 1), ("camera", 1)]
+            vec![("lantern", 1)]
         );
         assert_eq!(
             player.character_stats.characters.len(),
@@ -2568,8 +2861,8 @@ mod tests {
     #[test]
     fn tilemap_overworld_does_not_require_location_resources() {
         let config = initialize().unwrap();
-        assert_eq!(config.world_rules.overworld_mode, OverworldMode::Tilemap);
-        assert!(is_tilemap_overworld(&config.world_rules.world_building));
+        assert_eq!(config.world_rules.overworld_mode, "tilemap");
+        assert!(is_overworld_screen(&config.world_rules.world_building));
 
         let mut player = crate::player::default_player();
         player.building = config.world_rules.world_building.clone();

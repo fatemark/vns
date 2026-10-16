@@ -32,6 +32,26 @@ pub(crate) struct GlassUniforms {
     pub(crate) bevel: Std140Vec4,
 }
 
+/// The 16:9 area the game is drawn into: its size and where it sits in the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    pub width: f32,
+    pub height: f32,
+    pub offset_x: f32,
+    pub offset_y: f32,
+}
+
+impl Viewport {
+    pub fn new(width: f32, height: f32, offset_x: f32, offset_y: f32) -> Self {
+        Self {
+            width,
+            height,
+            offset_x,
+            offset_y,
+        }
+    }
+}
+
 pub struct Shaders {
     pub glow_shader: graphics::Shader,
     pub blur_shader: graphics::Shader,
@@ -325,17 +345,29 @@ pub fn draw_panel(
 // blurs and tints it, and masks the result to a rounded rectangle. `resolution` is the window size
 // the backdrop was captured at. Build a fresh ShaderParams per call so callers holding only an
 // immutable &Shaders can still use it.
+/// What a glass panel refracts: the image behind it (drawn at window `resolution`) and the
+/// glass shader.
+#[derive(Clone, Copy)]
+pub struct GlassBackdrop<'a> {
+    pub shader: &'a graphics::Shader,
+    pub image: &'a Image,
+    pub resolution: (f32, f32),
+}
+
 pub fn draw_glass_panel(
     ctx: &mut Context,
     canvas: &mut graphics::Canvas,
-    glass_shader: &graphics::Shader,
     image_cache: &mut ImageCache,
-    backdrop: &Image,
-    resolution: (f32, f32),
+    glass: &GlassBackdrop,
     rect: graphics::Rect,
     radius: f32,
     style: &GlassStyle,
 ) -> GameResult {
+    let GlassBackdrop {
+        shader: glass_shader,
+        image: backdrop,
+        resolution,
+    } = *glass;
     let uniforms = GlassUniforms {
         resolution_rect: Std140Vec4 {
             x: resolution.0,
@@ -441,19 +473,20 @@ pub(crate) fn get_gateway_hover_images(
                 building,
                 &location.name,
                 gateway,
-                game_config::is_day(*time),
+                game_config::time_period_art(*time),
             );
             // Missing hover art must not abort world entry (same philosophy as location BGs).
             // Keep a placeholder so gateway indices still line up for hit-testing / hover flags.
             match check_image_cache(image_cache, ctx, &hover_path) {
                 Ok(image) => {
-                    println!("added image to cache: {:?}", hover_path);
+                    log::trace!("added image to cache: {:?}", hover_path);
                     images.push((image.clone(), false));
                 }
                 Err(error) => {
-                    eprintln!(
+                    log::warn!(
                         "gateway hover missing (left gateway active): {} — {}",
-                        hover_path, error
+                        hover_path,
+                        error
                     );
                     images.push((transparent_placeholder_image(ctx), false));
                 }
@@ -478,7 +511,7 @@ pub(crate) fn queue_gateway_hover_images(
                 building,
                 &location.name,
                 gateway,
-                game_config::is_day(*time),
+                game_config::time_period_art(*time),
             );
             image_cache.request(&hover_path);
         }
@@ -506,19 +539,30 @@ pub(crate) fn calculate_movie_scale_and_position(
     (scale[0], dest[0], dest[1])
 }
 
+/// How a hoverable image looks: its tint at rest and while hovered, and how far the hover glow
+/// reaches beyond it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HoverGlow {
+    pub size: f32,
+    pub base: graphics::Color,
+    pub hover: graphics::Color,
+}
+
 pub(crate) fn draw_image_with_optional_hover(
     canvas: &mut graphics::Canvas,
     glow_shader: &graphics::Shader,
     image: &Image,
-    scale_x: f32,
-    scale_y: f32,
-    x_pos: f32,
-    y_pos: f32,
+    scale: [f32; 2],
+    dest: [f32; 2],
     hover: bool,
-    outer_glow_size: f32,
-    base_color: graphics::Color,
-    hover_color: graphics::Color,
+    glow: HoverGlow,
 ) {
+    let ([scale_x, scale_y], [x_pos, y_pos]) = (scale, dest);
+    let HoverGlow {
+        size: outer_glow_size,
+        base: base_color,
+        hover: hover_color,
+    } = glow;
     if hover {
         canvas.set_shader(glow_shader);
         // canvas.draw(image, DrawParam::default()
@@ -580,16 +624,33 @@ pub fn draw_image_in_grayscale(
 pub(crate) fn draw_image_with_blur(
     ctx: &mut Context,
     canvas: &mut graphics::Canvas,
-    blur_shader: &graphics::Shader,
-    params: &ShaderParams<BlurUniforms>,
-    second_pass_params: &ShaderParams<BlurUniforms>,
+    shaders: &mut Shaders,
     image_cache: &mut ImageCache,
     image: &Image,
-    scale_x: f32,
-    scale_y: f32,
-    x_pos: f32,
-    y_pos: f32,
+    scale: [f32; 2],
+    dest: [f32; 2],
 ) -> GameResult {
+    let blur_shader = &shaders.blur_shader;
+    let params = &mut shaders.shader_params;
+    let second_pass_params = &mut shaders.shader_params_second_pass;
+    // The blur samples neighbouring texels of the image being blurred, so its step is one
+    // texel of that image (not of the window).
+    let (width, height) = (image.width() as f32, image.height() as f32);
+    for (pass, direction) in [
+        (&mut *params, (1.0, 0.0)),
+        (&mut *second_pass_params, (0.0, 1.0)),
+    ] {
+        pass.set_uniforms(
+            ctx,
+            &BlurUniforms {
+                blur_direction_x: direction.0,
+                blur_direction_y: direction.1,
+                resolution_x: width,
+                resolution_y: height,
+                blur_amount: 2.0,
+            },
+        );
+    }
     // Pooled targets: this runs every dirty frame for dialogue backgrounds, and allocating two
     // background-sized textures per frame was a major source of input lag.
     let first_pass_image = image_cache.acquire_render_target(ctx, image.width(), image.height());
@@ -622,9 +683,7 @@ pub(crate) fn draw_image_with_blur(
     // Draw the final blurred image to the main canvas
     canvas.draw(
         &second_pass_image,
-        DrawParam::default()
-            .scale([scale_x, scale_y])
-            .dest([x_pos, y_pos]),
+        DrawParam::default().scale(scale).dest(dest),
     );
 
     Ok(())
@@ -674,161 +733,102 @@ pub fn draw_check_circle(
     Ok(())
 }
 
+/// Outlined text: the font and size, the outline thickness, and the fill and outline colors.
+#[derive(Clone, Copy, Debug)]
+pub struct StrokedText<'a> {
+    pub font: &'a str,
+    pub size: f32,
+    pub stroke: f32,
+    pub fill: graphics::Color,
+    pub outline: graphics::Color,
+}
+
+impl<'a> StrokedText<'a> {
+    /// An outline that scales with the font: 5% of its size.
+    pub fn new(font: &'a str, size: f32, fill: graphics::Color, outline: graphics::Color) -> Self {
+        Self {
+            font,
+            size,
+            stroke: size * 0.05,
+            fill,
+            outline,
+        }
+    }
+
+    fn text(&self, text: &str) -> graphics::Text {
+        graphics::Text::new(
+            graphics::TextFragment::new(text)
+                .scale(self.size)
+                .font(self.font),
+        )
+    }
+}
+
+// The outline is the text drawn eight times around its position, then the fill on top.
+fn draw_outlined(
+    canvas: &mut graphics::Canvas,
+    text: &graphics::Text,
+    style: &StrokedText,
+    at: [f32; 2],
+) {
+    let stroke = style.stroke;
+    let stroke_offsets = [
+        (stroke, 0.0),
+        (-stroke, 0.0),
+        (0.0, stroke),
+        (0.0, -stroke),
+        (stroke, stroke),
+        (-stroke, stroke),
+        (stroke, -stroke),
+        (-stroke, -stroke),
+    ];
+    for (dx, dy) in stroke_offsets {
+        canvas.draw(
+            text,
+            DrawParam::default()
+                .dest([at[0] + dx, at[1] + dy])
+                .color(style.outline),
+        );
+    }
+    canvas.draw(text, DrawParam::default().dest(at).color(style.fill));
+}
+
+/// Outlined text with its top-left corner at `at`.
 pub fn draw_text_with_stroke(
     canvas: &mut graphics::Canvas,
     text: &str,
-    font_name: &str,
-    font_size: f32,
-    stroke_size: f32,
-    x_pos: f32,
-    y_pos: f32,
-    text_inner_color: graphics::Color,
-    text_stroke_color: graphics::Color,
+    style: StrokedText,
+    at: [f32; 2],
 ) -> GameResult {
-    let name_text = graphics::Text::new(
-        graphics::TextFragment::new(text)
-            .scale(font_size)
-            .font(font_name),
-    );
-
-    // Draw black stroke for name (offset in 4 directions)
-    // Scale stroke size with font size
-    // let stroke_size = font_size * 0.05;
-
-    let stroke_offsets = [
-        (stroke_size, 0.0),
-        (-stroke_size, 0.0),
-        (0.0, stroke_size),
-        (0.0, -stroke_size),
-        (stroke_size, stroke_size),
-        (-stroke_size, stroke_size),
-        (stroke_size, -stroke_size),
-        (-stroke_size, -stroke_size),
-    ];
-
-    // Draw name stroke and name
-    for (dx, dy) in stroke_offsets.iter() {
-        canvas.draw(
-            &name_text,
-            DrawParam::default()
-                .dest([x_pos + dx, y_pos + dy])
-                .color(text_stroke_color),
-        );
-    }
-    canvas.draw(
-        &name_text,
-        DrawParam::default()
-            .dest([x_pos, y_pos])
-            .color(text_inner_color),
-    );
-
+    draw_outlined(canvas, &style.text(text), &style, at);
     Ok(())
 }
 
+/// Outlined text whose top edge is centered on `at`.
 pub fn draw_centralized_text_with_stroke(
     ctx: &Context,
     canvas: &mut graphics::Canvas,
     text: &str,
-    font_name: &str,
-    font_size: f32,
-    x_pos: f32,
-    y_pos: f32,
-    text_inner_color: graphics::Color,
-    text_stroke_color: graphics::Color,
+    style: StrokedText,
+    at: [f32; 2],
 ) -> GameResult {
-    let name_text = graphics::Text::new(
-        graphics::TextFragment::new(text)
-            .scale(font_size)
-            .font(font_name),
-    );
-    let text_width = name_text.dimensions(ctx).unwrap().w;
-    let centered_x_pos = x_pos - (text_width / 2.0);
-
-    // Draw black stroke for name (offset in 4 directions)
-    // Scale stroke size with font size
-    let stroke_size = font_size * 0.05;
-
-    let stroke_offsets = [
-        (stroke_size, 0.0),
-        (-stroke_size, 0.0),
-        (0.0, stroke_size),
-        (0.0, -stroke_size),
-        (stroke_size, stroke_size),
-        (-stroke_size, stroke_size),
-        (stroke_size, -stroke_size),
-        (-stroke_size, -stroke_size),
-    ];
-
-    // Draw name stroke and name
-    for (dx, dy) in stroke_offsets.iter() {
-        canvas.draw(
-            &name_text,
-            DrawParam::default()
-                .dest([centered_x_pos + dx, y_pos + dy])
-                .color(text_stroke_color),
-        );
-    }
-    canvas.draw(
-        &name_text,
-        DrawParam::default()
-            .dest([centered_x_pos, y_pos])
-            .color(text_inner_color),
-    );
-
+    let text = style.text(text);
+    let width = text.dimensions(ctx).map(|rect| rect.w).unwrap_or(0.0);
+    draw_outlined(canvas, &text, &style, [at[0] - width / 2.0, at[1]]);
     Ok(())
 }
 
+/// Outlined text whose left edge is centered vertically on `at`.
 pub fn draw_vertically_centralized_text_with_stroke(
     ctx: &Context,
     canvas: &mut graphics::Canvas,
     text: &str,
-    font_name: &str,
-    font_size: f32,
-    stroke_size: f32,
-    x_pos: f32,
-    y_pos: f32,
-    text_inner_color: graphics::Color,
-    text_stroke_color: graphics::Color,
+    style: StrokedText,
+    at: [f32; 2],
 ) -> GameResult {
-    let name_text = graphics::Text::new(
-        graphics::TextFragment::new(text)
-            .scale(font_size)
-            .font(font_name),
-    );
-    let text_height = name_text.dimensions(ctx).unwrap().h;
-    let centered_y_pos = y_pos - (text_height / 2.0);
-
-    // Draw black stroke for name (offset in 4 directions)
-    // Scale stroke size with font size
-    // let stroke_size = font_size * 0.05;
-
-    let stroke_offsets = [
-        (stroke_size, 0.0),
-        (-stroke_size, 0.0),
-        (0.0, stroke_size),
-        (0.0, -stroke_size),
-        (stroke_size, stroke_size),
-        (-stroke_size, stroke_size),
-        (stroke_size, -stroke_size),
-        (-stroke_size, -stroke_size),
-    ];
-
-    // Draw name stroke and name
-    for (dx, dy) in stroke_offsets.iter() {
-        canvas.draw(
-            &name_text,
-            DrawParam::default()
-                .dest([x_pos + dx, centered_y_pos + dy])
-                .color(text_stroke_color),
-        );
-    }
-    canvas.draw(
-        &name_text,
-        DrawParam::default()
-            .dest([x_pos, centered_y_pos])
-            .color(text_inner_color),
-    );
-
+    let text = style.text(text);
+    let height = text.dimensions(ctx).map(|rect| rect.h).unwrap_or(0.0);
+    draw_outlined(canvas, &text, &style, [at[0], at[1] - height / 2.0]);
     Ok(())
 }
 

@@ -89,14 +89,15 @@ impl MainState {
         let title_size = viewport_height * 0.055;
         draw_text_with_stroke(
             canvas,
-            "Bag",
-            "HostGroteskBoldExtra",
-            title_size,
-            title_size * 0.035,
-            panel_x + pad,
-            panel_y + pad * 0.48,
-            Color::new(1.0, 0.91, 0.68, 1.0),
-            Color::new(0.12, 0.04, 0.14, 1.0),
+            &crate::ui_text::get("inventory_title"),
+            StrokedText {
+                font: "HostGroteskBoldExtra",
+                size: title_size,
+                stroke: title_size * 0.035,
+                fill: Color::new(1.0, 0.91, 0.68, 1.0),
+                outline: Color::new(0.12, 0.04, 0.14, 1.0),
+            },
+            [panel_x + pad, panel_y + pad * 0.48],
         )?;
 
         let inventory: Vec<_> = self
@@ -114,13 +115,14 @@ impl MainState {
         draw_text_with_stroke(
             canvas,
             &format!("{} {} carried", inventory.len(), item_word),
-            "HostGroteskBoldRegular",
-            viewport_height * 0.025,
-            1.0,
-            panel_x + pad,
-            panel_y + pad * 0.48 + title_size * 1.08,
-            Color::new(0.88, 0.80, 0.91, 1.0),
-            Color::new(0.08, 0.03, 0.10, 1.0),
+            StrokedText {
+                font: "HostGroteskBoldRegular",
+                size: viewport_height * 0.025,
+                stroke: 1.0,
+                fill: Color::new(0.88, 0.80, 0.91, 1.0),
+                outline: Color::new(0.08, 0.03, 0.10, 1.0),
+            },
+            [panel_x + pad, panel_y + pad * 0.48 + title_size * 1.08],
         )?;
 
         let close_size = viewport_height * 0.064;
@@ -150,12 +152,16 @@ impl MainState {
             ctx,
             canvas,
             "X",
-            "HostGroteskBoldRegular",
-            close_size * 0.48,
-            close_rect.x + close_rect.w * 0.5,
-            close_rect.y + close_rect.h * 0.16,
-            Color::WHITE,
-            Color::BLACK,
+            StrokedText::new(
+                "HostGroteskBoldRegular",
+                close_size * 0.48,
+                Color::WHITE,
+                Color::BLACK,
+            ),
+            [
+                close_rect.x + close_rect.w * 0.5,
+                close_rect.y + close_rect.h * 0.16,
+            ],
         )?;
         interaction::register("inventory:close", close_rect);
 
@@ -166,13 +172,14 @@ impl MainState {
             draw_centralized_text_with_stroke(
                 ctx,
                 canvas,
-                "Your bag is empty.",
-                "HostGroteskBoldRegular",
-                viewport_height * 0.043,
-                panel_x + panel_w * 0.5,
-                panel_y + panel_h * 0.46,
-                Color::new(0.90, 0.82, 0.93, 1.0),
-                Color::new(0.08, 0.03, 0.10, 1.0),
+                &crate::ui_text::get("inventory_empty"),
+                StrokedText::new(
+                    "HostGroteskBoldRegular",
+                    viewport_height * 0.043,
+                    Color::new(0.90, 0.82, 0.93, 1.0),
+                    Color::new(0.08, 0.03, 0.10, 1.0),
+                ),
+                [panel_x + panel_w * 0.5, panel_y + panel_h * 0.46],
             )?;
         } else {
             let columns = 3usize;
@@ -231,7 +238,7 @@ impl MainState {
                     .unwrap_or_else(|| display_item_name(&item.item));
                 let description = metadata
                     .map(|entry| entry.description.clone())
-                    .unwrap_or_else(|| "A useful item in your bag.".to_string());
+                    .unwrap_or_else(|| crate::ui_text::get("inventory_item_default_description"));
 
                 let inner_pad = card_h * 0.065;
                 let icon_size = card_h - inner_pad * 2.0;
@@ -291,12 +298,16 @@ impl MainState {
                     ctx,
                     canvas,
                     &format!("x{}", item.amount),
-                    "HostGroteskBoldExtra",
-                    badge_size * 0.43,
-                    badge_rect.x + badge_rect.w * 0.5,
-                    badge_rect.y + badge_rect.h * 0.22,
-                    Color::WHITE,
-                    Color::new(0.16, 0.04, 0.12, 1.0),
+                    StrokedText::new(
+                        "HostGroteskBoldExtra",
+                        badge_size * 0.43,
+                        Color::WHITE,
+                        Color::new(0.16, 0.04, 0.12, 1.0),
+                    ),
+                    [
+                        badge_rect.x + badge_rect.w * 0.5,
+                        badge_rect.y + badge_rect.h * 0.22,
+                    ],
                 )?;
 
                 let text_x = icon_rect.x + icon_rect.w + inner_pad * 1.25;
@@ -304,17 +315,18 @@ impl MainState {
                 draw_text_with_stroke(
                     canvas,
                     &name,
-                    "HostGroteskBoldExtra",
-                    card_h * 0.14,
-                    1.0,
-                    text_x,
-                    rect.y + card_h * 0.23,
-                    if hovered {
-                        Color::new(1.0, 0.91, 0.70, 1.0)
-                    } else {
-                        Color::WHITE
+                    StrokedText {
+                        font: "HostGroteskBoldExtra",
+                        size: card_h * 0.14,
+                        stroke: 1.0,
+                        fill: if hovered {
+                            Color::new(1.0, 0.91, 0.70, 1.0)
+                        } else {
+                            Color::WHITE
+                        },
+                        outline: Color::new(0.08, 0.02, 0.10, 1.0),
                     },
-                    Color::new(0.08, 0.02, 0.10, 1.0),
+                    [text_x, rect.y + card_h * 0.23],
                 )?;
                 let mut description_text = graphics::Text::new(
                     graphics::TextFragment::new(description)
@@ -340,13 +352,13 @@ impl MainState {
             for (id, label, x, enabled) in [
                 (
                     "inventory:prev",
-                    "Previous",
+                    &crate::ui_text::get("page_previous"),
                     panel_x + pad,
                     self.inventory_page > 0,
                 ),
                 (
                     "inventory:next",
-                    "Next",
+                    &crate::ui_text::get("page_next"),
                     panel_x + panel_w - pad - nav_w,
                     self.inventory_page + 1 < page_count,
                 ),
@@ -373,16 +385,17 @@ impl MainState {
                     ctx,
                     canvas,
                     label,
-                    "HostGroteskBoldRegular",
-                    nav_h * 0.42,
-                    rect.x + rect.w * 0.5,
-                    rect.y + rect.h * 0.20,
-                    if enabled {
-                        Color::WHITE
-                    } else {
-                        Color::new(0.52, 0.48, 0.54, 1.0)
-                    },
-                    Color::BLACK,
+                    StrokedText::new(
+                        "HostGroteskBoldRegular",
+                        nav_h * 0.42,
+                        if enabled {
+                            Color::WHITE
+                        } else {
+                            Color::new(0.52, 0.48, 0.54, 1.0)
+                        },
+                        Color::BLACK,
+                    ),
+                    [rect.x + rect.w * 0.5, rect.y + rect.h * 0.20],
                 )?;
                 if enabled {
                     interaction::register(id, rect);
@@ -391,13 +404,20 @@ impl MainState {
             draw_centralized_text_with_stroke(
                 ctx,
                 canvas,
-                &format!("Page {} of {}", self.inventory_page + 1, page_count),
-                "HostGroteskBoldRegular",
-                nav_h * 0.40,
-                panel_x + panel_w * 0.5,
-                nav_y + nav_h * 0.20,
-                Color::new(0.87, 0.80, 0.90, 1.0),
-                Color::BLACK,
+                &crate::ui_text::format(
+                    "page_of",
+                    &[
+                        ("page", &(self.inventory_page + 1).to_string()),
+                        ("pages", &page_count.to_string()),
+                    ],
+                ),
+                StrokedText::new(
+                    "HostGroteskBoldRegular",
+                    nav_h * 0.40,
+                    Color::new(0.87, 0.80, 0.90, 1.0),
+                    Color::BLACK,
+                ),
+                [panel_x + panel_w * 0.5, nav_y + nav_h * 0.20],
             )?;
         }
 
@@ -480,14 +500,15 @@ impl MainState {
         // Title row + close button.
         draw_text_with_stroke(
             canvas,
-            "Settings",
-            "HostGroteskBoldRegular",
-            text_size * 1.25,
-            1.0,
-            panel_x + pad,
-            y,
-            Color::new(1.0, 1.0, 1.0, 1.0),
-            Color::new(0.0, 0.0, 0.0, 1.0),
+            &crate::ui_text::get("settings_title"),
+            StrokedText {
+                font: "HostGroteskBoldRegular",
+                size: text_size * 1.25,
+                stroke: 1.0,
+                fill: Color::new(1.0, 1.0, 1.0, 1.0),
+                outline: Color::new(0.0, 0.0, 0.0, 1.0),
+            },
+            [panel_x + pad, y],
         )?;
         let close_size = row_h * 0.7;
         let close_rect = graphics::Rect::new(
@@ -516,12 +537,16 @@ impl MainState {
             ctx,
             canvas,
             "X",
-            "HostGroteskBoldRegular",
-            text_size * 1.05,
-            close_rect.x + close_rect.w / 2.0,
-            close_rect.y + close_size * 0.06,
-            Color::WHITE,
-            Color::BLACK,
+            StrokedText::new(
+                "HostGroteskBoldRegular",
+                text_size * 1.05,
+                Color::WHITE,
+                Color::BLACK,
+            ),
+            [
+                close_rect.x + close_rect.w / 2.0,
+                close_rect.y + close_size * 0.06,
+            ],
         )?;
         self.settings_menu_items
             .push((close_rect, SettingsMenuItem::Close));
@@ -533,22 +558,22 @@ impl MainState {
         let slider_h = row_h * 0.55;
         for (label, owner_id, slider) in [
             (
-                "Master volume",
+                &crate::ui_text::get("settings_master_volume"),
                 "settings:master_volume",
                 &mut self.master_volume_slider,
             ),
             (
-                "Music volume",
+                &crate::ui_text::get("settings_music_volume"),
                 "settings:volume",
                 &mut self.music_volume_slider,
             ),
             (
-                "Voice volume",
+                &crate::ui_text::get("settings_voice_volume"),
                 "settings:voice_volume",
                 &mut self.voice_volume_slider,
             ),
             (
-                "SFX volume",
+                &crate::ui_text::get("settings_sfx_volume"),
                 "settings:sfx_volume",
                 &mut self.sfx_volume_slider,
             ),
@@ -556,13 +581,14 @@ impl MainState {
             draw_text_with_stroke(
                 canvas,
                 label,
-                "HostGroteskBoldRegular",
-                text_size,
-                1.0,
-                panel_x + pad,
-                y,
-                Color::WHITE,
-                Color::BLACK,
+                StrokedText {
+                    font: "HostGroteskBoldRegular",
+                    size: text_size,
+                    stroke: 1.0,
+                    fill: Color::WHITE,
+                    outline: Color::BLACK,
+                },
+                [panel_x + pad, y],
             )?;
             let slider_rect =
                 graphics::Rect::new(track_x, y + (row_h - slider_h) * 0.4, track_w, slider_h);
@@ -575,17 +601,21 @@ impl MainState {
         // Auto-advance delay slider row.
         draw_text_with_stroke(
             canvas,
-            &format!(
-                "Auto delay ({:.1}s)",
-                norm_to_auto_delay(self.auto_delay_slider.value())
+            &crate::ui_text::format(
+                "settings_auto_delay_value",
+                &[(
+                    "seconds",
+                    &format!("{:.1}", norm_to_auto_delay(self.auto_delay_slider.value())),
+                )],
             ),
-            "HostGroteskBoldRegular",
-            text_size,
-            1.0,
-            panel_x + pad,
-            y,
-            Color::new(1.0, 1.0, 1.0, 1.0),
-            Color::new(0.0, 0.0, 0.0, 1.0),
+            StrokedText {
+                font: "HostGroteskBoldRegular",
+                size: text_size,
+                stroke: 1.0,
+                fill: Color::new(1.0, 1.0, 1.0, 1.0),
+                outline: Color::new(0.0, 0.0, 0.0, 1.0),
+            },
+            [panel_x + pad, y],
         )?;
         let slider_rect =
             graphics::Rect::new(track_x, y + (row_h - slider_h) * 0.4, track_w, slider_h);
@@ -597,20 +627,24 @@ impl MainState {
         // Text speed slider row (0 = instant).
         let text_speed = self.text_speed_slider.value() * game_config::get().tuning.text_speed_max;
         let text_speed_label = if text_speed < 1.0 {
-            "Text speed (instant)".to_string()
+            crate::ui_text::get("settings_text_speed_instant")
         } else {
-            format!("Text speed ({:.0}/s)", text_speed)
+            crate::ui_text::format(
+                "settings_text_speed_value",
+                &[("speed", &format!("{:.0}", text_speed))],
+            )
         };
         draw_text_with_stroke(
             canvas,
             &text_speed_label,
-            "HostGroteskBoldRegular",
-            text_size,
-            1.0,
-            panel_x + pad,
-            y,
-            Color::new(1.0, 1.0, 1.0, 1.0),
-            Color::new(0.0, 0.0, 0.0, 1.0),
+            StrokedText {
+                font: "HostGroteskBoldRegular",
+                size: text_size,
+                stroke: 1.0,
+                fill: Color::new(1.0, 1.0, 1.0, 1.0),
+                outline: Color::new(0.0, 0.0, 0.0, 1.0),
+            },
+            [panel_x + pad, y],
         )?;
         let slider_rect =
             graphics::Rect::new(track_x, y + (row_h - slider_h) * 0.4, track_w, slider_h);
@@ -622,25 +656,25 @@ impl MainState {
         // Toggle rows.
         let toggles = [
             (
-                "Skip stops at choices",
+                &crate::ui_text::get("settings_skip_choices"),
                 s.skip_stops_at_choices,
                 SettingsMenuItem::ToggleSkipStopsAtChoices,
                 "settings:skip_choices",
             ),
             (
-                "Skip stops at movies",
+                &crate::ui_text::get("settings_skip_movies"),
                 s.skip_stops_at_movies,
                 SettingsMenuItem::ToggleSkipStopsAtMovies,
                 "settings:skip_movies",
             ),
             (
-                "Auto-advance",
+                &crate::ui_text::get("settings_auto_advance"),
                 s.auto_advance,
                 SettingsMenuItem::ToggleAutoAdvance,
                 "settings:auto_advance",
             ),
             (
-                "Fullscreen",
+                &crate::ui_text::get("settings_fullscreen"),
                 s.fullscreen,
                 SettingsMenuItem::ToggleFullscreen,
                 "settings:fullscreen",
@@ -651,13 +685,14 @@ impl MainState {
             draw_text_with_stroke(
                 canvas,
                 label,
-                "HostGroteskBoldRegular",
-                text_size,
-                1.0,
-                panel_x + pad,
-                y,
-                Color::WHITE,
-                Color::BLACK,
+                StrokedText {
+                    font: "HostGroteskBoldRegular",
+                    size: text_size,
+                    stroke: 1.0,
+                    fill: Color::WHITE,
+                    outline: Color::BLACK,
+                },
+                [panel_x + pad, y],
             )?;
             let box_size = row_h * 0.6;
             let base_box_rect = graphics::Rect::new(
@@ -732,17 +767,25 @@ impl MainState {
         let action_w = (panel_w - pad * 2.0 - action_gap) / 2.0;
         for (left, right) in [
             (
-                ("Save", SettingsMenuItem::Save, "settings:save"),
                 (
-                    "Quick Save",
+                    &crate::ui_text::get("menu_save"),
+                    SettingsMenuItem::Save,
+                    "settings:save",
+                ),
+                (
+                    &crate::ui_text::get("menu_quick_save"),
                     SettingsMenuItem::QuickSave,
                     "settings:quick_save",
                 ),
             ),
             (
-                ("Load", SettingsMenuItem::Load, "settings:load"),
                 (
-                    "Quick Load",
+                    &crate::ui_text::get("menu_load"),
+                    SettingsMenuItem::Load,
+                    "settings:load",
+                ),
+                (
+                    &crate::ui_text::get("menu_quick_load"),
                     SettingsMenuItem::QuickLoad,
                     "settings:quick_load",
                 ),
@@ -777,16 +820,17 @@ impl MainState {
                     ctx,
                     canvas,
                     label,
-                    "HostGroteskBoldRegular",
-                    text_size * 0.88,
-                    rect.x + rect.w / 2.0,
-                    rect.y + action_h * 0.13,
-                    if hovered {
-                        Color::new(1.0, 0.94, 0.68, 1.0)
-                    } else {
-                        Color::WHITE
-                    },
-                    Color::BLACK,
+                    StrokedText::new(
+                        "HostGroteskBoldRegular",
+                        text_size * 0.88,
+                        if hovered {
+                            Color::new(1.0, 0.94, 0.68, 1.0)
+                        } else {
+                            Color::WHITE
+                        },
+                        Color::BLACK,
+                    ),
+                    [rect.x + rect.w / 2.0, rect.y + action_h * 0.13],
                 )?;
                 self.settings_menu_items.push((rect, item));
                 interaction::register(owner_id, rect);
@@ -816,17 +860,21 @@ impl MainState {
         draw_centralized_text_with_stroke(
             ctx,
             canvas,
-            "Main Menu",
-            "HostGroteskBoldRegular",
-            text_size * 0.88,
-            menu_rect.x + menu_rect.w / 2.0,
-            menu_rect.y + action_h * 0.13,
-            if menu_hovered {
-                Color::new(1.0, 0.92, 0.65, 1.0)
-            } else {
-                Color::WHITE
-            },
-            Color::BLACK,
+            &crate::ui_text::get("menu_main_menu"),
+            StrokedText::new(
+                "HostGroteskBoldRegular",
+                text_size * 0.88,
+                if menu_hovered {
+                    Color::new(1.0, 0.92, 0.65, 1.0)
+                } else {
+                    Color::WHITE
+                },
+                Color::BLACK,
+            ),
+            [
+                menu_rect.x + menu_rect.w / 2.0,
+                menu_rect.y + action_h * 0.13,
+            ],
         )?;
         self.settings_menu_items
             .push((menu_rect, SettingsMenuItem::Menu));
@@ -866,29 +914,19 @@ impl MainState {
         match clicked {
             Some((_, SettingsMenuItem::Save)) => {
                 self.settings_menu_open = false;
-                let dialogue = self
-                    .current_state
-                    .as_any()
-                    .downcast_ref::<DialogueState>()
-                    .map(|state| state.to_saved_dialogue());
+                let dialogue = self.save_snapshot();
                 self.pending_capture = Some(CaptureRequest::OpenSaveMenu { dialogue });
             }
             Some((_, SettingsMenuItem::QuickSave)) => {
                 self.settings_menu_open = false;
-                let dialogue = self
-                    .current_state
-                    .as_any()
-                    .downcast_ref::<DialogueState>()
-                    .map(|state| state.to_saved_dialogue());
+                let dialogue = self.save_snapshot();
                 self.pending_capture = Some(CaptureRequest::QuickSave { dialogue });
             }
             Some((_, SettingsMenuItem::Load)) => {
                 self.settings_menu_open = false;
-                self.dialogue_resume = self
-                    .current_state
-                    .as_any()
-                    .downcast_ref::<DialogueState>()
-                    .map(|state| state.to_saved_dialogue());
+                if let Some(snapshot) = self.save_snapshot() {
+                    self.dialogue_resume = Some(snapshot);
+                }
                 self.transition_state(ctx, GameStateType::SaveLoadMenu { save_mode: false })?;
             }
             Some((_, SettingsMenuItem::QuickLoad)) => {
@@ -896,7 +934,7 @@ impl MainState {
                 if let Some(path) = player::latest_save_path() {
                     self.transition_state(ctx, GameStateType::LoadSave(path))?;
                 } else {
-                    println!("no save to load");
+                    log::warn!("no save to load");
                 }
             }
             Some((_, SettingsMenuItem::Menu)) => {

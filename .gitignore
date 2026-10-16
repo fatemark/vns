@@ -12,3 +12,7 @@ seen_history.json
 src/minigame/crown_court
 crown_court_plan.md
 missing_dialogue_assets.log
+# Written by a development run in the working directory (the engine now keeps them in the user
+# data directory and migrates old copies there on startup).
+/settings.json
+/0.mp3

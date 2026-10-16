@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -10,7 +9,6 @@ use ggez::graphics::{Image, ImageFormat};
 use ggez::{Context, GameResult};
 
 // must match the add_resource_path in play()
-const RESOURCES_ROOT: &str = "./resources";
 
 const EVICTION_INTERVAL: Duration = Duration::from_secs(1);
 const EVICTION_TTL: Duration = Duration::from_secs(20);
@@ -44,6 +42,12 @@ struct LoadResult {
     path: String,
     // RGBA8 bytes + dimensions, or an error message
     result: Result<(Vec<u8>, u32, u32), String>,
+}
+
+impl Default for ImageCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ImageCache {
@@ -188,7 +192,7 @@ impl ImageCache {
                         }
                         Ok(_) => {}
                         Err(err) => {
-                            println!("image worker failed to load {}: {}", loaded.path, err);
+                            log::warn!("image worker failed to load {}: {}", loaded.path, err);
                         }
                     }
                 }
@@ -235,7 +239,7 @@ impl ImageCache {
 
         let removed = before.saturating_sub(self.cache.len());
         if removed > 0 {
-            println!(
+            log::trace!(
                 "image cache: evicted {}, {} remaining",
                 removed,
                 self.cache.len()
@@ -277,7 +281,7 @@ impl Drop for ImageCache {
 // runs on the worker thread; mirrors ggez's Image::from_path decode exactly
 // (read -> image::load_from_memory -> to_rgba8) so pixels are byte-identical
 fn load_and_decode(path: &str) -> Result<(Vec<u8>, u32, u32), String> {
-    let fs_path = PathBuf::from(RESOURCES_ROOT).join(path.trim_start_matches('/'));
+    let fs_path = crate::paths::game_path(path);
     let encoded = std::fs::read(&fs_path).map_err(|e| format!("{}: {}", fs_path.display(), e))?;
     let decoded = image::load_from_memory(&encoded).map_err(|e| e.to_string())?;
     let rgba8 = decoded.to_rgba8();

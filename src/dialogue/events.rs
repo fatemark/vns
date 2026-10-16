@@ -28,23 +28,12 @@ impl GameState for DialogueState {
             self.check_script_hot_reload(ctx, player);
         }
 
-        // Minigame directives are zero-length dialogue instructions. Advance before leaving so
-        // the captured resume point continues with the following line.
+        // `$minigame` / `$screen` lines are zero-length. Step past them before leaving (running
+        // the directives written after them) so the captured resume point continues with the
+        // following line.
         if self.requested_state.is_none() {
-            let minigame = self
-                .current_dialogue_sequence
-                .as_ref()
-                .and_then(|sequence| sequence.dialogues.get(self.current_dialogue_index))
-                .and_then(|dialogue| dialogue.minigame.clone());
-            if let Some(game) = minigame {
-                self.current_dialogue_index += 1;
-                self.requested_state = Some(GameStateType::MiniGame {
-                    game,
-                    options: MiniGameOptions {
-                        allow_escape_to_world: false,
-                        return_to: MiniGameReturnTarget::Dialogue,
-                    },
-                });
+            if let Some(next) = self.take_handoff(player) {
+                self.requested_state = Some(next);
                 return Ok(());
             }
         }
@@ -102,7 +91,7 @@ impl GameState for DialogueState {
             self.cutaway_elapsed += ctx.time.delta().as_secs_f32();
             self.dirty = true;
             if self.cutaway_elapsed >= crate::game_config::get().presentation.cutaway.hold_seconds {
-                self.advance_dialogue(ctx, player)?;
+                self.advance_dialogue(player)?;
             }
         } else if !showing_cutaway {
             self.cutaway_elapsed = 0.0;
@@ -149,7 +138,7 @@ impl GameState for DialogueState {
             if waiting_line && self.reveal_complete(player) {
                 self.auto_advance_timer += ctx.time.delta().as_secs_f32();
                 if self.auto_advance_timer >= game_settings.auto_advance_delay_seconds.max(0.2) {
-                    self.advance_dialogue(ctx, player)?;
+                    self.advance_dialogue(player)?;
                     self.dirty = true;
                 }
             } else {
@@ -236,7 +225,7 @@ impl GameState for DialogueState {
 
     fn key_down_event(
         &mut self,
-        ctx: &mut Context,
+        _ctx: &mut Context,
         input: KeyInput,
         _repeated: bool,
         player: &mut Player,
@@ -336,8 +325,8 @@ impl GameState for DialogueState {
                             return Ok(());
                         }
 
-                        println!("advancing dialogue");
-                        self.advance_dialogue(ctx, player)?;
+                        log::debug!("advancing dialogue");
+                        self.advance_dialogue(player)?;
                     }
                 }
             }
@@ -368,7 +357,7 @@ impl GameState for DialogueState {
             .map(|button| button.action);
         if let Some(action) = clicked_action {
             match action {
-                ButtonAction::Back => self.go_back_dialogue(ctx, player)?,
+                ButtonAction::Back => self.go_back_dialogue(player)?,
                 ButtonAction::Save => {
                     self.menu_request =
                         Some(DialogueMenuRequest::OpenSaveMenu(self.to_saved_dialogue()));
@@ -385,7 +374,7 @@ impl GameState for DialogueState {
                     if let Some(path) = crate::player::latest_save_path() {
                         self.requested_state = Some(GameStateType::LoadSave(path));
                     } else {
-                        println!("no save to load");
+                        log::warn!("no save to load");
                     }
                 }
                 ButtonAction::Menu => {
@@ -444,39 +433,22 @@ impl GameState for DialogueState {
                     }
                     crate::seen_history::mark_choice_picked(crate::seen_history::choice_id(
                         &self.dialogue_file_path,
-                        &selected_choice.choice_dialogue.text,
+                        &selected_choice.text,
                     ));
 
-                    if let Some(dialogue_sequence) = &mut self.current_dialogue_sequence {
-                        splice_choice(
-                            &mut dialogue_sequence.dialogues,
-                            self.current_dialogue_index,
-                            selected_choice_index,
-                        );
-
-                        // Stay at current index (which now holds the choice text instead of the menu)
-                        let choice_dialogue =
-                            &dialogue_sequence.dialogues[self.current_dialogue_index];
-                        self.dialogue = Some(choice_dialogue.text.clone());
-                        self.reveal_elapsed = 0.0;
-                        self.reveal_skip = false;
-                        self.auto_advance_timer = 0.0;
-
-                        self.choices_history
-                            .push((self.current_dialogue_index, selected_choice_index));
-
-                        // Handle consequences
-                        for consequence in selected_choice.consequences {
-                            if self.consequences_rewards.is_none() {
-                                self.consequences_rewards = Some(Vec::new());
-                            }
-                            self.consequences_rewards
-                                .as_mut()
-                                .unwrap()
-                                .push(consequence);
-                            println!("consequences: {:?}", self.consequences_rewards);
+                    // The picked option's line comes in like any forward step (its consequences
+                    // apply on arrival; Back returns to the menu and undoes them).
+                    let menu_index = self.current_dialogue_index;
+                    self.transition_from_dialogue_index = Some(menu_index);
+                    match self.choose_option(selected_choice_index, player) {
+                        Some(next) => {
+                            self.current_dialogue_index = next;
+                            self.reset_reveal();
+                            self.present_forward_transition(menu_index, player);
                         }
+                        None => self.finish_sequence(player),
                     }
+                    self.dirty = true;
                     return Ok(());
                 }
             } else {
@@ -491,7 +463,7 @@ impl GameState for DialogueState {
                     self.dirty = true;
                     return Ok(());
                 }
-                self.advance_dialogue(ctx, player)?;
+                self.advance_dialogue(player)?;
             }
         }
 
@@ -519,24 +491,70 @@ impl GameState for DialogueState {
     }
 
     fn next_state(&self) -> Option<GameStateType> {
-        // Add your state transition logic here
-        // For example:
-        if matches!(self.requested_state, Some(GameStateType::MiniGame { .. })) {
-            return self.requested_state.clone();
-        }
-        if self.final_time.is_none() {
-            self.requested_state.clone()
-        } else {
-            None
+        self.requested_state.clone()
+    }
+
+    fn traits(&self) -> crate::game_state::ScreenTraits {
+        crate::game_state::ScreenTraits {
+            shared_background: true,
+            ..Default::default()
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
+    fn label(&self) -> String {
+        let (index, total, on_choice) = self.position_summary();
+        format!(
+            "dialogue idx={}/{}{}",
+            index,
+            total,
+            if on_choice { " choice" } else { "" }
+        )
     }
 
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+    fn dev_shortcuts(&self) -> Vec<String> {
+        [
+            "W/S: scale character image",
+            "arrows: move character image",
+            "script hot reload: save the .txt (auto)",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
+    }
+
+    fn resume_state(&self) -> Option<GameStateType> {
+        Some(GameStateType::Dialogue)
+    }
+
+    fn staging(&self) -> Option<crate::game_state::Staging> {
+        Some(crate::game_state::Staging {
+            music: self.presented_music(),
+            building: self.presented_building().map(str::to_string),
+            location: self.presented_location().map(str::to_string),
+            time: self.presented_time(),
+            ambience_enabled: self.presented_ambience_enabled(),
+            ambience_sound_override: self.presented_ambience_sound_override().map(str::to_string),
+        })
+    }
+
+    fn prefetch_images(&self, player: &Player) -> Vec<String> {
+        self.asset_paths_ahead(12, &player.day_background_overrides)
+    }
+
+    fn prefetch_audio(&self) -> Vec<String> {
+        self.audio_paths_ahead(12)
+    }
+
+    fn advances_clock_on_exit(&self) -> bool {
+        !self.sticky_time_on_exit()
+    }
+
+    fn dialogue_snapshot(&self) -> Option<SavedDialogue> {
+        Some(self.to_saved_dialogue())
+    }
+
+    fn take_save_request(&mut self) -> Option<DialogueMenuRequest> {
+        self.take_menu_request()
     }
 
     fn request_ui_change(&mut self) -> Option<UIChange> {

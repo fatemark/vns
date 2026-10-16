@@ -48,7 +48,10 @@ pub enum QuestHit {
     Quest(String, i32),
 }
 
-#[derive(PartialEq, Clone)]
+// The phone's apps. The built-in ones are implemented by the engine; any other id listed in
+// presentation.json `phone_apps` is a `Placeholder` that opens an empty screen (useful while a
+// game's own app is being built).
+#[derive(PartialEq, Clone, Debug)]
 pub enum PhoneApp {
     Bank,
     Messages,
@@ -56,23 +59,21 @@ pub enum PhoneApp {
     Gallery,
     Save,
     Progress,
-    MeatMarket,
-    SlaveTok,
+    Placeholder(String),
 }
 
 impl PhoneApp {
     pub fn from_config_id(id: &str) -> Option<Self> {
-        match id {
-            "bank" => Some(Self::Bank),
-            "messages" => Some(Self::Messages),
-            "calling" => Some(Self::Calling),
-            "gallery" => Some(Self::Gallery),
-            "save" => Some(Self::Save),
-            "progress" => Some(Self::Progress),
-            "date_app" => Some(Self::MeatMarket),
-            "slave_tok" => Some(Self::SlaveTok),
-            _ => None,
-        }
+        Some(match id {
+            "bank" => Self::Bank,
+            "messages" => Self::Messages,
+            "calling" => Self::Calling,
+            "gallery" => Self::Gallery,
+            "save" => Self::Save,
+            "progress" => Self::Progress,
+            other if crate::game_config::is_simple_id(other) => Self::Placeholder(other.to_string()),
+            _ => return None,
+        })
     }
 }
 pub struct PhonePhysicalButtonsState {

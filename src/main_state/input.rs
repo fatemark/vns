@@ -60,8 +60,7 @@ impl MainState {
 
         if self.player.dev_mode
             && input.keycode == Some(KeyCode::F8)
-            && (self.current_state.as_any().is::<WorldState>()
-                || self.current_state.as_any().is::<TileMapState>())
+            && self.current_state.traits().navigation
         {
             if let Some(id) = game_config::get().new_game.enabled_game_modes.first() {
                 self.transition_state(
@@ -80,18 +79,7 @@ impl MainState {
 
         // Global quick save / quick load. F5 embeds the running dialogue when there is one.
         if input.keycode == Some(KeyCode::F5) {
-            let dialogue = self
-                .current_state
-                .as_any()
-                .downcast_ref::<DialogueState>()
-                .map(|state| state.to_saved_dialogue())
-                .or_else(|| {
-                    self.current_state
-                        .as_any()
-                        .downcast_ref::<MiniGameState>()
-                        .filter(|state| state.returns_to_dialogue())
-                        .and_then(|_| self.dialogue_resume.clone())
-                });
+            let dialogue = self.save_snapshot();
             self.pending_capture = Some(CaptureRequest::QuickSave { dialogue });
             self.dirty = true;
             return Ok(());
@@ -100,7 +88,7 @@ impl MainState {
             if let Some(path) = player::latest_save_path() {
                 self.transition_state(ctx, GameStateType::LoadSave(path))?;
             } else {
-                println!("no save to load");
+                log::warn!("no save to load");
             }
             return Ok(());
         }
@@ -184,7 +172,7 @@ impl MainState {
                                 game_config::get().world_rules.world_building.clone();
                             self.player.location =
                                 game_config::get().world_rules.world_location.clone();
-                            self.transition_state(ctx, GameStateType::TileMapState)?;
+                            self.transition_state(ctx, GameStateType::Overworld)?;
                             self.time_click_cooldown = 0.5;
                         }
                         return Ok(());
@@ -215,26 +203,8 @@ impl MainState {
             }
         }
 
-        let window_size = ctx.gfx.window().inner_size();
-        let window_width = window_size.width as f32;
-        let window_height = window_size.height as f32;
-        let (viewport_width, viewport_height, offset_x, offset_y) = self
-            .current_state
-            .get_scaled_dimensions(window_width, window_height);
-
-        if self.current_state.as_any().is::<TileMapState>()
-            || self.current_state.as_any().is::<WorldState>()
-        {
-            self.phone_mouse_button_down(
-                ctx,
-                button,
-                x,
-                y,
-                viewport_width,
-                viewport_height,
-                offset_x,
-                offset_y,
-            )?;
+        if game_config::phone_enabled() && self.current_state.traits().navigation {
+            self.phone_mouse_button_down(button)?;
         }
 
         if let Some(app) = &self.phone_state_config.in_app {
@@ -263,11 +233,11 @@ impl MainState {
                 PhoneApp::Calling => {
                     if button == event::MouseButton::Left
                         && self.phone_book_hover.is_some()
-                            && self.selected_phone_book_character.is_none()
-                        {
-                            self.selected_phone_book_character =
-                                Some(self.phone_book_hover.clone().unwrap());
-                        }
+                        && self.selected_phone_book_character.is_none()
+                    {
+                        self.selected_phone_book_character =
+                            Some(self.phone_book_hover.clone().unwrap());
+                    }
                 }
 
                 PhoneApp::Messages => {
@@ -275,17 +245,18 @@ impl MainState {
                         .phone_messages_state
                         .hovering_read_unread_message
                         .is_some()
-                        && button == event::MouseButton::Left {
-                            // Avoid holding an immutable borrow while attempting a mutable borrow:
-                            // first obtain the sender key as an owned String, then use that to fetch/clone and later mutably borrow.
-                            self.dragging_state.app_button_click = Some((
-                                self.phone_messages_state
-                                    .hovering_read_unread_message
-                                    .unwrap(),
-                                x,
-                                y,
-                            ));
-                        }
+                        && button == event::MouseButton::Left
+                    {
+                        // Avoid holding an immutable borrow while attempting a mutable borrow:
+                        // first obtain the sender key as an owned String, then use that to fetch/clone and later mutably borrow.
+                        self.dragging_state.app_button_click = Some((
+                            self.phone_messages_state
+                                .hovering_read_unread_message
+                                .unwrap(),
+                            x,
+                            y,
+                        ));
+                    }
                 }
                 _ => {}
             }
@@ -294,9 +265,10 @@ impl MainState {
         if self.phone_state_config.in_app.is_some()
             && (self.phone_state_config.in_app == Some(PhoneApp::Messages)
                 || self.phone_state_config.in_app == Some(PhoneApp::Progress))
-            && button == event::MouseButton::Left {
-                self.dragging_state.is_dragging = true;
-            }
+            && button == event::MouseButton::Left
+        {
+            self.dragging_state.is_dragging = true;
+        }
 
         // ... existing mouse_button code ...
         if !self.phone_state_config.in_phone {
@@ -373,51 +345,37 @@ impl MainState {
                                 .phone_messages_state
                                 .hovering_read_unread_message
                                 .is_some()
-                                && button == event::MouseButton::Left {
-                                    // Avoid holding an immutable borrow while attempting a mutable borrow:
-                                    // first obtain the sender key as an owned String, then use that to fetch/clone and later mutably borrow.
+                            && button == event::MouseButton::Left
+                        {
+                            // Avoid holding an immutable borrow while attempting a mutable borrow:
+                            // first obtain the sender key as an owned String, then use that to fetch/clone and later mutably borrow.
 
-                                    if let Some(sender_ref) = self
-                                        .player
-                                        .phone_state
-                                        .messages
-                                        .messages
-                                        .keys()
-                                        .nth(index)
-                                    {
-                                        let sender = sender_ref.clone();
-                                        if let Some(messages_by_sender_ref) = self
-                                            .player
-                                            .phone_state
-                                            .messages
-                                            .messages
-                                            .get(&sender)
-                                        {
-                                            self.phone_messages_state
-                                                .entered_messages_by_sender =
-                                                Some(messages_by_sender_ref.clone());
-                                        }
-                                        self.phone_messages_state
-                                            .entered_messages_by_sender_name =
-                                            Some(sender.clone());
-                                        self.dragging_state.y_offset = 0.0;
-                                        self.phone_messages_state.optional_responses = None;
-                                        // Now perform the mutable borrow safely using the owned sender String
-                                        if let Some(messages_by_sender_mut) = self
-                                            .player
-                                            .phone_state
-                                            .messages
-                                            .messages
-                                            .get_mut(&sender)
-                                        {
-                                            messages_by_sender_mut.read = true;
-                                        }
-                                        refresh_response_options(
-                                            &mut self.phone_messages_state,
-                                            &mut self.player,
-                                        );
-                                    }
+                            if let Some(sender_ref) =
+                                self.player.phone_state.messages.messages.keys().nth(index)
+                            {
+                                let sender = sender_ref.clone();
+                                if let Some(messages_by_sender_ref) =
+                                    self.player.phone_state.messages.messages.get(&sender)
+                                {
+                                    self.phone_messages_state.entered_messages_by_sender =
+                                        Some(messages_by_sender_ref.clone());
                                 }
+                                self.phone_messages_state.entered_messages_by_sender_name =
+                                    Some(sender.clone());
+                                self.dragging_state.y_offset = 0.0;
+                                self.phone_messages_state.optional_responses = None;
+                                // Now perform the mutable borrow safely using the owned sender String
+                                if let Some(messages_by_sender_mut) =
+                                    self.player.phone_state.messages.messages.get_mut(&sender)
+                                {
+                                    messages_by_sender_mut.read = true;
+                                }
+                                refresh_response_options(
+                                    &mut self.phone_messages_state,
+                                    &mut self.player,
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -488,16 +446,14 @@ impl MainState {
         if !self.phone_state_config.in_phone {
             self.current_state.mouse_motion_event(ctx, x, y, dx, dy)?;
             if (self.player.dev_mode || self.player.dialogue_dev_mode)
-                && self.current_state.as_any().is::<DialogueState>()
+                && self.current_state.staging().is_some()
             {
                 // Dialogue layout dragging changes live config values during pointer movement.
                 self.dirty = true;
             }
         }
 
-        if self.current_state.as_any().is::<TileMapState>()
-            || self.current_state.as_any().is::<WorldState>()
-        {
+        if game_config::phone_enabled() && self.current_state.traits().navigation {
             self.check_phone_mouse(ctx, mouse_pos);
         }
 
@@ -509,7 +465,8 @@ impl MainState {
             if !self
                 .phone_state_config
                 .calling_app_config
-                .phone_book_page_map.is_empty()
+                .phone_book_page_map
+                .is_empty()
             {
                 for (x, max_x, y, max_y, name) in &self
                     .phone_state_config

@@ -4,7 +4,6 @@ use ggez::graphics::{DrawParam, Image};
 use ggez::input::keyboard::KeyInput;
 use ggez::{graphics, Context, GameResult};
 use serde::{Deserialize, Serialize};
-use std::any::Any;
 
 use crate::check_image_cache;
 use crate::dialogue::CHARACTER_HEIGHTS;
@@ -186,12 +185,12 @@ pub fn gateway_hover_image_path(
     building: &str,
     location_name: &str,
     gateway: &GateWay,
-    day: bool,
+    art: &str,
 ) -> String {
     if gateway.visual.arrow_rotation_degrees().is_some() {
         return ARROW_GATEWAY_IMAGE_PATH.to_string();
     }
-    let gateway_directory = if day { "gateways" } else { "night_gateways" };
+    let gateway_directory = crate::locations::gateway_directory(building, location_name, art);
     if gateway.leads_to_another_building(building) {
         format!(
             "/locations/{}/{}/{}/{}/{}.webp",
@@ -230,7 +229,7 @@ struct CharacterSpriteLayout {
 // matches draw skipping sprites whose image failed to load.
 fn character_sprite_layouts(
     character: &Character,
-    day_assets: bool,
+    art: &str,
     dims_for: &mut dyn FnMut(&str) -> Option<(f32, f32)>,
 ) -> Vec<CharacterSpriteLayout> {
     let mut layouts = Vec::new();
@@ -248,19 +247,7 @@ fn character_sprite_layouts(
     {
         let even = i % 2 == 0;
 
-        let path = if day_assets {
-            format!(
-                "/characters/{}/{}.webp",
-                dc_char.to_lowercase(),
-                outfit.to_lowercase()
-            )
-        } else {
-            format!(
-                "/characters/{}/{}_night.webp",
-                dc_char.to_lowercase(),
-                outfit.to_lowercase()
-            )
-        };
+        let path = crate::game_config::outfit_sprite(dc_char, outfit, art);
         let Some((image_width, image_height)) = dims_for(&path) else {
             continue;
         };
@@ -353,9 +340,9 @@ pub struct WorldState {
     blend_shader: graphics::Shader,
     shadow_image: Image,
     update_character_position: Option<Position>,
-    // Day/night asset choice frozen at construction (mouse handlers have no Player access);
-    // any flow that changes the time rebuilds the WorldState.
-    day_assets: bool,
+    // Art variant ("default", "night", ...) frozen at construction (mouse handlers have no
+    // Player access); any flow that changes the time rebuilds the WorldState.
+    art: &'static str,
     // Hover overlay path per gateway, index-aligned with gateway_hover_images. The overlay's
     // alpha mask is the gateway's pixel hit shape.
     gateway_hover_paths: Vec<String>,
@@ -389,18 +376,19 @@ impl WorldState {
         }
         let active_quest_initiator =
             check_active_quest(player, &player.building, &player.location, &player.time);
-        println!("active_quest_initiator: {:?}", active_quest_initiator);
-        println!("quests: {:?}", player.all_quests);
+        log::trace!("active_quest_initiator: {:?}", active_quest_initiator);
+        log::trace!("quests: {:?}", player.all_quests);
 
-        let day_assets = crate::game_config::is_day(player.time)
-            || player
-                .day_background_overrides
-                .contains(&player.building.to_string());
+        let art = crate::game_config::art_variant(
+            player.time,
+            &player.building,
+            &player.day_background_overrides,
+        );
 
-        // Day and night use different hover glows (warm golden vs. cool moonlit); the
-        // choice is frozen with the rest of the day/night assets at construction.
+        // The default art uses a warm golden hover glow, every other variant the cool moonlit
+        // one; the choice is frozen with the rest of the art at construction.
         let glow_shader = graphics::ShaderBuilder::new()
-            .fragment_code(if day_assets {
+            .fragment_code(if art == "default" {
                 include_str!("shaders/outer_glow.wgsl")
             } else {
                 include_str!("shaders/outer_glow_night.wgsl")
@@ -417,12 +405,7 @@ impl WorldState {
                 gateways
                     .iter()
                     .map(|gateway| {
-                        gateway_hover_image_path(
-                            &player.building,
-                            &location.name,
-                            gateway,
-                            day_assets,
-                        )
+                        gateway_hover_image_path(&player.building, &location.name, gateway, art)
                     })
                     .collect()
             })
@@ -485,7 +468,7 @@ impl WorldState {
             blend_shader,
             shadow_image,
             update_character_position: None,
-            day_assets,
+            art,
             gateway_hover_paths,
         })
     }
@@ -594,17 +577,13 @@ impl WorldState {
     fn character_hit(&self, character: &Character, u: f32, v: f32) -> bool {
         let mut missing_mask = false;
         let layouts =
-            character_sprite_layouts(
-                character,
-                self.day_assets,
-                &mut |path| match alpha_mask(path) {
-                    Some(mask) => Some(mask.size()),
-                    None => {
-                        missing_mask = true;
-                        None
-                    }
-                },
-            );
+            character_sprite_layouts(character, self.art, &mut |path| match alpha_mask(path) {
+                Some(mask) => Some(mask.size()),
+                None => {
+                    missing_mask = true;
+                    None
+                }
+            });
         if missing_mask || layouts.is_empty() {
             return position_contains(&character.position, u, v);
         }
@@ -780,7 +759,7 @@ impl WorldState {
         self.selected_gateway_index = Some(gateways.len() - 1);
         self.dev_selected_slot = None;
         self.dirty = true;
-        println!(
+        log::info!(
             "Created arrow gateway '{}'; set leading_to_location in the location's gateways_config.json",
             id
         );
@@ -816,7 +795,7 @@ impl WorldState {
             return;
         };
         if gateway.visual.is_location_art() {
-            println!(
+            log::info!(
                 "Not deleting '{}': location-art gateways are re-discovered from their asset on reload; remove the artwork file instead",
                 gateway.gateway_id()
             );
@@ -832,7 +811,7 @@ impl WorldState {
         }
         self.selected_gateway_index = None;
         self.dirty = true;
-        println!(
+        log::info!(
             "Deleted arrow gateway '{}' (Ctrl+S to persist)",
             removed.gateway_id()
         );
@@ -868,33 +847,28 @@ fn dev_character_list() -> Vec<String> {
         .characters
         .iter()
         .map(|character| character.id.to_lowercase())
-        .filter(|id| {
-            std::path::Path::new("resources/characters")
-                .join(id)
-                .is_dir()
-        })
+        .filter(|id| crate::paths::game_path("characters").join(id).is_dir())
         .collect()
 }
 
 // Outfits available for a preview character: the day .webp sprites in its folder.
 fn scan_outfits(character: &str) -> Vec<String> {
-    let mut outfits: Vec<String> = std::fs::read_dir(
-        std::path::Path::new("resources/characters").join(character.to_lowercase()),
-    )
-    .map(|entries| {
-        entries
-            .flatten()
-            .filter_map(|entry| {
-                let name = entry.file_name().to_str()?.to_string();
-                let outfit = name.strip_suffix(".webp")?;
-                if outfit.ends_with("_night") {
-                    return None;
-                }
-                Some(outfit.to_string())
+    let mut outfits: Vec<String> =
+        std::fs::read_dir(crate::paths::game_path("characters").join(character.to_lowercase()))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|entry| {
+                        let name = entry.file_name().to_str()?.to_string();
+                        let outfit = name.strip_suffix(".webp")?;
+                        if outfit.ends_with("_night") {
+                            return None;
+                        }
+                        Some(outfit.to_string())
+                    })
+                    .collect()
             })
-            .collect()
-    })
-    .unwrap_or_default();
+            .unwrap_or_default();
     outfits.sort();
     if outfits.is_empty() {
         outfits.push("default".to_string());
@@ -919,34 +893,38 @@ impl GameState for WorldState {
                 || ctx.keyboard.is_key_pressed(KeyCode::W)
                     && self.dev_mode
                     && ctx.keyboard.is_key_pressed(KeyCode::LControl))
-                && self.offsets.1 <= -20.0 {
-                    self.offsets.1 += 20.0;
-                    self.dirty = true;
-                }
+                && self.offsets.1 <= -20.0
+            {
+                self.offsets.1 += 20.0;
+                self.dirty = true;
+            }
             if (ctx.keyboard.is_key_pressed(KeyCode::S) && !self.dev_mode
                 || ctx.keyboard.is_key_pressed(KeyCode::S)
                     && self.dev_mode
                     && ctx.keyboard.is_key_pressed(KeyCode::LControl))
-                && self.offsets.1 >= -2240.0 {
-                    self.offsets.1 -= 20.0;
-                    self.dirty = true;
-                }
+                && self.offsets.1 >= -2240.0
+            {
+                self.offsets.1 -= 20.0;
+                self.dirty = true;
+            }
             if (ctx.keyboard.is_key_pressed(KeyCode::A) && !self.dev_mode
                 || ctx.keyboard.is_key_pressed(KeyCode::A)
                     && self.dev_mode
                     && ctx.keyboard.is_key_pressed(KeyCode::LControl))
-                && self.offsets.0 <= -20.0 {
-                    self.offsets.0 += 20.0;
-                    self.dirty = true;
-                }
+                && self.offsets.0 <= -20.0
+            {
+                self.offsets.0 += 20.0;
+                self.dirty = true;
+            }
             if (ctx.keyboard.is_key_pressed(KeyCode::D) && !self.dev_mode
                 || ctx.keyboard.is_key_pressed(KeyCode::D)
                     && self.dev_mode
                     && ctx.keyboard.is_key_pressed(KeyCode::LControl))
-                && self.offsets.0 >= -3990.0 {
-                    self.offsets.0 -= 20.0;
-                    self.dirty = true;
-                }
+                && self.offsets.0 >= -3990.0
+            {
+                self.offsets.0 -= 20.0;
+                self.dirty = true;
+            }
         }
 
         // Add keyboard movement in dev mode
@@ -1003,18 +981,22 @@ impl GameState for WorldState {
             }
         }
 
-        if ctx.keyboard.is_key_pressed(KeyCode::D) && ctx.keyboard.is_key_pressed(KeyCode::LControl)
-            && !self.dev_mode {
-                self.dev_mode = true;
-                self.refresh_dev_preview(player.time);
+        if ctx.keyboard.is_key_pressed(KeyCode::D)
+            && ctx.keyboard.is_key_pressed(KeyCode::LControl)
+            && !self.dev_mode
+        {
+            self.dev_mode = true;
+            self.refresh_dev_preview(player.time);
+        }
+        if ctx.keyboard.is_key_pressed(KeyCode::D)
+            && ctx.keyboard.is_key_pressed(KeyCode::RControl)
+            && self.dev_mode
+        {
+            self.dev_mode = false;
+            if !player.dev_mode {
+                self.should_reload_world = true;
             }
-        if ctx.keyboard.is_key_pressed(KeyCode::D) && ctx.keyboard.is_key_pressed(KeyCode::RControl)
-            && self.dev_mode {
-                self.dev_mode = false;
-                if !player.dev_mode {
-                    self.should_reload_world = true;
-                }
-            }
+        }
 
         // The hover glow pulses on a time uniform, so keep redrawing while one is visible.
         if self.gateway_hover_images.iter().any(|(_, hover)| *hover) {
@@ -1095,10 +1077,7 @@ impl GameState for WorldState {
         // Registered after gateways because later owners win hit-testing, matching the visual
         // draw order where characters appear in front of the location and gateway artwork.
         // As with gateways, synthesized clicks aim at an opaque sprite pixel when masks exist.
-        let day_assets = crate::game_config::is_day(player.time)
-            || player
-                .day_background_overrides
-                .contains(&player.building.to_string());
+        let art = self.art;
         if let Some(characters) = &self.current_location.characters {
             for character in characters {
                 let pos = &character.position;
@@ -1109,7 +1088,7 @@ impl GameState for WorldState {
                     pos.width * scale_x,
                     pos.height * scale_y,
                 );
-                let layouts = character_sprite_layouts(character, day_assets, &mut |path| {
+                let layouts = character_sprite_layouts(character, art, &mut |path| {
                     alpha_mask(path).map(|mask| mask.size())
                 });
                 let click_point = layouts.first().and_then(|layout| {
@@ -1166,8 +1145,10 @@ impl GameState for WorldState {
                         ctx,
                         canvas,
                         image_cache,
-                        &self.glow_shader,
-                        glow_params.as_ref(),
+                        &OuterGlow {
+                            shader: &self.glow_shader,
+                            params: glow_params.as_ref(),
+                        },
                         hover_image,
                         draw_param,
                         *is_hovering,
@@ -1177,8 +1158,10 @@ impl GameState for WorldState {
                         ctx,
                         canvas,
                         image_cache,
-                        &self.glow_shader,
-                        glow_params.as_ref(),
+                        &OuterGlow {
+                            shader: &self.glow_shader,
+                            params: glow_params.as_ref(),
+                        },
                         hover_image,
                         DrawParam::default()
                             .scale([scale_x, scale_y])
@@ -1265,7 +1248,7 @@ impl GameState for WorldState {
                     && &character.character_activation.character
                         == self.is_hovering.as_ref().unwrap();
 
-                let layouts = character_sprite_layouts(character, day_assets, &mut |path| {
+                let layouts = character_sprite_layouts(character, art, &mut |path| {
                     check_image_cache(image_cache, ctx, path)
                         .ok()
                         .map(|image| (image.width() as f32, image.height() as f32))
@@ -1349,13 +1332,15 @@ impl GameState for WorldState {
                                 ctx,
                                 canvas,
                                 image_cache,
-                                &self.blend_shader,
-                                background,
-                                &uniforms,
+                                &CharacterBlend {
+                                    shader: &self.blend_shader,
+                                    background,
+                                    uniforms: &uniforms,
+                                    color,
+                                },
                                 image,
                                 draw_scale,
                                 dest,
-                                color,
                             )?;
                         }
                         None => canvas.draw(
@@ -1469,13 +1454,14 @@ impl GameState for WorldState {
                     // player actually interacts with, not the unrotated authoring box.
                     let outline = match gateway.visual.arrow_rotation_degrees() {
                         Some(rotation) => {
-                            let corners =
-                                rotated_position_corners(pos, rotation).map(|(world_x, world_y)| {
+                            let corners = rotated_position_corners(pos, rotation).map(
+                                |(world_x, world_y)| {
                                     [
                                         offset_x + (world_x + self.offsets.0) * scale_x,
                                         offset_y + (world_y + self.offsets.1) * scale_y,
                                     ]
-                                });
+                                },
+                            );
                             graphics::Mesh::new_polygon(ctx, stroke, &corners, color)?
                         }
                         None => graphics::Mesh::new_rectangle(
@@ -1583,10 +1569,7 @@ impl GameState for WorldState {
             canvas.draw(&exit_button, DrawParam::default());
 
             let exit_text = graphics::Text::new(
-                graphics::TextFragment::new(
-                    crate::game_config::get().presentation.text.exit.clone(),
-                )
-                .scale(30.0),
+                graphics::TextFragment::new(crate::ui_text::get("exit")).scale(30.0),
             ); // Increased font size
             let text_dims = exit_text.measure(ctx)?;
             canvas.draw(
@@ -1651,7 +1634,7 @@ impl GameState for WorldState {
             if let Some(index) = clicked_gateway {
                 self.selected_gateway_index = Some(index);
                 self.dev_selected_slot = None;
-                println!("selected gateway index: {}", index);
+                log::debug!("selected gateway index: {}", index);
                 return Ok(());
             }
             // Keep the configured rectangle as a dev-only fallback, which remains useful while
@@ -1671,7 +1654,7 @@ impl GameState for WorldState {
                     {
                         self.selected_gateway_index = Some(i);
                         self.dev_selected_slot = None;
-                        println!("selected gateway index: {}", i);
+                        log::debug!("selected gateway index: {}", i);
                         return Ok(());
                     }
                 }
@@ -1771,7 +1754,7 @@ impl GameState for WorldState {
                         if let Some(active_quest_initiator) = &self.active_quest_initiator {
                             if active_quest_initiator.initiator == gateway_id {
                                 self.should_transition_to_dialogue = true;
-                                println!(
+                                log::debug!(
                                     "should_transition_to_dialogue ny clicking gateway: {:?}",
                                     gateway_id
                                 );
@@ -1783,8 +1766,8 @@ impl GameState for WorldState {
                             && !gateway.leads_to_another_building(&player.building)
                         {
                             if player.time >= crate::game_config::get().tuning.sleep_earliest_time {
+                                // MainState advances the day when it sees `sleep` (once).
                                 self.sleep = true;
-                                player.day_of_the_week += 1;
                                 return Ok(());
                             } else {
                                 self.displayed_message = Some(
@@ -1849,7 +1832,7 @@ impl GameState for WorldState {
         if input.keycode == Some(KeyCode::B) {
             self.dev_blend_disabled = !self.dev_blend_disabled;
             self.dirty = true;
-            println!(
+            log::trace!(
                 "character blend {}",
                 if self.dev_blend_disabled { "OFF" } else { "ON" }
             );
@@ -1898,10 +1881,10 @@ impl GameState for WorldState {
                     self.dev_slot_names.iter().position(|name| name == &created);
                 self.selected_gateway_index = None;
                 self.refresh_dev_preview(player.time);
-                println!(
+                log::info!(
                     "Created stage position '{}' (rename it in {})",
                     created,
-                    crate::stage_positions::CONFIG_PATH
+                    crate::stage_positions::config_path().display()
                 );
             }
             // Cycle the preview character / outfit.
@@ -2028,12 +2011,35 @@ impl GameState for WorldState {
         Ok(())
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
+    fn traits(&self) -> crate::game_state::ScreenTraits {
+        crate::game_state::ScreenTraits {
+            shared_background: true,
+            sharp_background: true,
+            ..crate::game_state::ScreenTraits::NAVIGATION
+        }
     }
 
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+    fn label(&self) -> String {
+        "world".to_string()
+    }
+
+    fn dev_shortcuts(&self) -> Vec<String> {
+        [
+            "arrows: move selected character or gateway",
+            "WASD: resize (A/D width, W/S height)",
+            "G: add arrow gateway at cursor",
+            "Q/E: rotate arrow, Del: delete arrow",
+            "Ctrl+S: save positions",
+            "Ctrl+Shift+S: save + sync arrows to the other art variants",
+            "Esc: deselect",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
+    }
+
+    fn resume_state(&self) -> Option<GameStateType> {
+        Some(GameStateType::World)
     }
 
     fn request_ui_change(&mut self) -> Option<UIChange> {
@@ -2053,16 +2059,22 @@ impl GameState for WorldState {
     }
 }
 
+// The outer-glow shader and its uniforms (present whenever something is hovered).
+struct OuterGlow<'a> {
+    shader: &'a graphics::Shader,
+    params: Option<&'a graphics::ShaderParams<GlowUniforms>>,
+}
+
 fn draw_image_with_outer_glow(
     ctx: &mut Context,
     canvas: &mut graphics::Canvas,
     image_cache: &mut ImageCache,
-    glow_shader: &graphics::Shader,
-    glow_params: Option<&graphics::ShaderParams<GlowUniforms>>,
+    glow: &OuterGlow,
     image: &Image,
     draw_param: DrawParam,
     hover: bool,
 ) -> GameResult {
+    let (glow_shader, glow_params) = (glow.shader, glow.params);
     if hover {
         // A shader-param bind group occupies group 3. ggez retains that group when
         // set_default_shader() is called, so using the custom shader on the main canvas would
@@ -2089,18 +2101,30 @@ fn draw_image_with_outer_glow(
     Ok(())
 }
 
+// Compositing a world sprite into its location: the blend shader, the background it samples,
+// the blend uniforms, and the sprite's tint.
+struct CharacterBlend<'a> {
+    shader: &'a graphics::Shader,
+    background: &'a Image,
+    uniforms: &'a CharacterBlendUniforms,
+    color: Color,
+}
+
 fn draw_character_with_blend(
     ctx: &mut Context,
     canvas: &mut graphics::Canvas,
     image_cache: &mut ImageCache,
-    blend_shader: &graphics::Shader,
-    background: &Image,
-    uniforms: &CharacterBlendUniforms,
+    blend: &CharacterBlend,
     image: &Image,
     scale: [f32; 2],
     dest: [f32; 2],
-    color: Color,
 ) -> GameResult {
+    let CharacterBlend {
+        shader: blend_shader,
+        background,
+        uniforms,
+        color,
+    } = *blend;
     // As with the glow pass above, isolate group 3 from subsequent default-shader draws. REPLACE
     // preserves the shader's straight-alpha RGBA in the transparent target so compositing onto
     // the main canvas applies alpha exactly once.
@@ -2147,12 +2171,17 @@ mod tests {
         };
 
         assert_eq!(
-            gateway_hover_image_path("mina_home", "facade", &gateway, true),
-            "/locations/mina_home/facade/gateways/hall.webp"
+            gateway_hover_image_path("cottage", "facade", &gateway, "default"),
+            "/locations/cottage/facade/gateways/hall.webp"
         );
         assert_eq!(
-            gateway_hover_image_path("mina_home", "facade", &gateway, false),
-            "/locations/mina_home/facade/night_gateways/hall.webp"
+            gateway_hover_image_path("cottage", "facade", &gateway, "night"),
+            "/locations/cottage/facade/night_gateways/hall.webp"
+        );
+        // A location without a folder for the variant uses its default gateways.
+        assert_eq!(
+            gateway_hover_image_path("mina_home", "facade", &gateway, "night"),
+            "/locations/mina_home/facade/gateways/hall.webp"
         );
     }
 
@@ -2166,12 +2195,12 @@ mod tests {
         };
 
         assert_eq!(
-            gateway_hover_image_path("mina_home", "basement", &gateway, true),
-            "/locations/mina_home/basement/gateways/ardulin/portal.webp"
+            gateway_hover_image_path("cottage", "den", &gateway, "default"),
+            "/locations/cottage/den/gateways/ardulin/portal.webp"
         );
         assert_eq!(
-            gateway_hover_image_path("mina_home", "basement", &gateway, false),
-            "/locations/mina_home/basement/night_gateways/ardulin/portal.webp"
+            gateway_hover_image_path("cottage", "den", &gateway, "night"),
+            "/locations/cottage/den/night_gateways/ardulin/portal.webp"
         );
     }
 
@@ -2186,11 +2215,11 @@ mod tests {
         };
 
         assert_eq!(
-            gateway_hover_image_path("mina_home", "hall", &gateway, true),
+            gateway_hover_image_path("mina_home", "hall", &gateway, "default"),
             ARROW_GATEWAY_IMAGE_PATH
         );
         assert_eq!(
-            gateway_hover_image_path("mina_home", "hall", &gateway, false),
+            gateway_hover_image_path("mina_home", "hall", &gateway, "night"),
             ARROW_GATEWAY_IMAGE_PATH
         );
     }
@@ -2272,11 +2301,11 @@ mod tests {
     fn cast_at(position: &str) -> Character {
         Character {
             character_activation: CharacterActivation {
-                character: "rose".to_string(),
+                character: "ava".to_string(),
                 displayed_characters: vec![
-                    ("rose".to_string(), "default".to_string()),
-                    ("susie".to_string(), "default".to_string()),
-                    ("mom".to_string(), "default".to_string()),
+                    ("ava".to_string(), "default".to_string()),
+                    ("finn".to_string(), "default".to_string()),
+                    ("mc".to_string(), "default".to_string()),
                 ],
                 time: 2,
                 days: None,
@@ -2294,7 +2323,7 @@ mod tests {
     #[test]
     fn normal_stage_slot_places_cast_center_out_and_facing_inward() {
         let layouts =
-            character_sprite_layouts(&cast_at("center"), true, &mut |_| Some((100.0, 200.0)));
+            character_sprite_layouts(&cast_at("center"), "default", &mut |_| Some((100.0, 200.0)));
         let centers: Vec<f32> = layouts
             .iter()
             .map(|layout| layout.dest_x + 50.0 * layout.scale_x)
@@ -2309,7 +2338,7 @@ mod tests {
     #[test]
     fn grouped_characters_keep_their_individual_heights_and_shared_floor() {
         let cast = cast_at("center");
-        let layouts = character_sprite_layouts(&cast, true, &mut |_| Some((100.0, 200.0)));
+        let layouts = character_sprite_layouts(&cast, "default", &mut |_| Some((100.0, 200.0)));
         let slot_bottom = cast.position.y + cast.position.height;
 
         for (layout, character) in layouts
@@ -2330,7 +2359,7 @@ mod tests {
     #[test]
     fn mirrored_stage_slot_flips_the_complete_cast_arrangement() {
         let layouts =
-            character_sprite_layouts(&cast_at("right"), true, &mut |_| Some((100.0, 200.0)));
+            character_sprite_layouts(&cast_at("right"), "default", &mut |_| Some((100.0, 200.0)));
         let centers: Vec<f32> = layouts
             .iter()
             .map(|layout| layout.dest_x + 50.0 * layout.scale_x)

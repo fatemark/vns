@@ -2,6 +2,123 @@
 
 use super::*;
 
+// Compiles `script` from target/<name>.txt.
+fn compile_script(name: &str, script: &str) -> DialogueSequence {
+    let path = format!("target/{}.txt", name);
+    std::fs::write(&path, script).unwrap();
+    let player = default_player();
+    let mut movies = Vec::new();
+    DialogueSequence::from_file(&path, &player, &mut movies).unwrap()
+}
+
+// What reading a script produced: the player afterwards, the end-of-dialogue outcome, and the
+// lines shown in order.
+struct Run {
+    player: Player,
+    flow: FlowOutcome,
+    outcome: PendingOutcome,
+    shown: Vec<usize>,
+}
+
+// Reads `dialogues` from the start the way the runtime does, picking `choices[n]` at the n-th
+// menu (0 when the list runs out), until the script ends.
+fn play(dialogues: &[Dialogue], mut player: Player, choices: &[usize]) -> Run {
+    let mut flow = FlowOutcome::default();
+    let mut outcome = PendingOutcome::default();
+    let mut call_stack = Vec::new();
+    let mut shown = Vec::new();
+    let mut menus = 0;
+    {
+        let mut apply = |effect: &ScriptEffect, player: &mut Player| {
+            let mut cx = EffectContext {
+                quest: None,
+                outcome: &mut outcome,
+                flow: &mut flow,
+            };
+            effect.apply(player, &mut cx);
+        };
+        let mut current = arrive(
+            dialogues,
+            CallFrame::line(0),
+            &mut player,
+            &mut call_stack,
+            &mut apply,
+        );
+        while let Some(index) = current {
+            assert!(shown.len() < 1000, "script did not end");
+            shown.push(index);
+            current = match &dialogues[index].choice_menu {
+                Some(menu) => {
+                    let pick = choices.get(menus).copied().unwrap_or(0);
+                    menus += 1;
+                    arrive(
+                        dialogues,
+                        CallFrame::line(menu.choices[pick].line),
+                        &mut player,
+                        &mut call_stack,
+                        &mut apply,
+                    )
+                }
+                None => {
+                    let next =
+                        leave_line(dialogues, index, &mut player, &mut call_stack, &mut apply);
+                    arrive(dialogues, next, &mut player, &mut call_stack, &mut apply)
+                }
+            };
+        }
+    }
+    Run {
+        player,
+        flow,
+        outcome,
+        shown,
+    }
+}
+
+// Every effect a compiled script contains, in line order.
+fn script_effects(dialogues: &[Dialogue]) -> Vec<&ScriptEffect> {
+    dialogues
+        .iter()
+        .flat_map(|line| line.on_enter.iter().chain(line.on_leave.iter()))
+        .filter_map(|op| match op {
+            LineOp::Effect(effect) => Some(effect.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn texts(dialogues: &[Dialogue], shown: &[usize]) -> Vec<String> {
+    shown.iter().map(|&i| dialogues[i].text.clone()).collect()
+}
+
+// Where the reader goes after leaving line `index` (on a copy of `player`).
+fn next_line(dialogues: &[Dialogue], index: usize, player: &Player) -> Option<usize> {
+    let mut player = player.clone();
+    let mut call_stack = Vec::new();
+    let mut ignore = |_: &ScriptEffect, _: &mut Player| {};
+    let destination = leave_line(dialogues, index, &mut player, &mut call_stack, &mut ignore);
+    arrive(
+        dialogues,
+        destination,
+        &mut player,
+        &mut call_stack,
+        &mut ignore,
+    )
+}
+
+// A live dialogue screen running `script` (written to target/<name>.txt).
+fn start_dialogue(name: &str, script: &str, player: &mut Player) -> DialogueState {
+    let path = format!("target/{}.txt", name);
+    std::fs::write(&path, script).unwrap();
+    DialogueState::new_with_launch(player, None, Some(DialogueLaunch::Script(path))).unwrap()
+}
+
+fn shown_text(state: &DialogueState) -> String {
+    state.current_dialogue_sequence.as_ref().unwrap().dialogues[state.current_dialogue_index]
+        .text
+        .clone()
+}
+
 fn test_displayed_character(name: &str, mirrored: bool) -> DisplayedCharacter {
     DisplayedCharacter {
         name: name.to_string(),
@@ -310,8 +427,7 @@ fn reward_directives_parse_modes_and_signed_items() {
         RewardRandomization::Absolute
     ));
 
-    let mut items = Vec::new();
-    parse_items(&vec!["$items", "\"Canali suit\"", "-1"], &mut items);
+    let items = parse_items(&["$items", "\"Canali suit\"", "-1"]);
     assert_eq!(items[0].item, "Canali suit");
     assert_eq!(items[0].amount, -1);
 }
@@ -325,7 +441,7 @@ use crate::script_ir::validate_script_instruction;
 #[test]
 fn all_repository_scripts_validate() {
     let player = default_player();
-    match validate_dialogue_scripts("resources/dialogues", &player) {
+    match validate_dialogue_scripts(crate::paths::game_path("dialogues"), &player) {
         Ok(count) => assert!(count > 0, "no dialogue scripts found"),
         Err(errors) => panic!(
             "script validation failed with {} errors:\n{}",
@@ -337,23 +453,56 @@ fn all_repository_scripts_validate() {
 
 #[test]
 fn sticky_time_is_preserved_as_a_sequence_exit_rule() {
-    let path = "target/test_sticky_time.txt";
-    std::fs::write(path, "$time 2 sticky\nmc neutral \"Done\"\n").unwrap();
+    let sequence = compile_script("test_sticky_time", "$time 2 sticky\nmc neutral \"Done\"\n");
+    let run = play(&sequence.dialogues, default_player(), &[]);
+    assert_eq!(run.flow.final_time, Some(2));
+    assert!(run.flow.sticky_time);
 
-    let player = default_player();
-    let mut movies = Vec::new();
-    let (sequence, final_time, ..) =
-        DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = compile_script(
+        "test_sticky_time",
+        "$time 2 sticky\n$time 1\nmc neutral \"Done\"\n",
+    );
+    let run = play(&sequence.dialogues, default_player(), &[]);
+    assert_eq!(run.flow.final_time, Some(1));
+    assert!(!run.flow.sticky_time);
+}
 
-    assert_eq!(final_time, Some(2));
-    assert!(sequence.sticky_time_on_exit);
+#[test]
+fn final_time_and_place_follow_the_branch_that_was_read() {
+    let script = r#"mc neutral "Where to?"
+$choices 2
 
-    std::fs::write(path, "$time 2 sticky\n$time 1\nmc neutral \"Done\"\n").unwrap();
-    let (sequence, final_time, ..) =
-        DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+mc neutral "Stay up"
+mc neutral "Late night it is."
+none $jump late
 
-    assert_eq!(final_time, Some(1));
-    assert!(!sequence.sticky_time_on_exit);
+mc neutral "Head home"
+mc neutral "Home then."
+none $jump home
+
+$label late
+$time 3 sticky
+mc neutral "It's late."
+$jump finish
+
+$label home
+$location cottage facade sticky
+mc neutral "Home."
+
+$label finish
+mc neutral "Done."
+"#;
+    let sequence = compile_script("test_branch_flow", script);
+    let late = play(&sequence.dialogues, default_player(), &[0]);
+    assert_eq!(late.flow.final_time, Some(3));
+    assert!(late.flow.final_location.is_none());
+
+    let home = play(&sequence.dialogues, default_player(), &[1]);
+    assert_eq!(home.flow.final_time, None);
+    assert_eq!(
+        home.flow.final_location,
+        Some(("cottage".to_string(), "facade".to_string()))
+    );
 }
 
 #[test]
@@ -361,16 +510,15 @@ fn message_script_reward_is_validated_and_preserved() {
     let path = "target/test_message_script_reward.txt";
     std::fs::write(
         path,
-        "$receive_message_script _fixtures/stella_first\nmc neutral \"Done\"\n",
+        "$receive_message_script _fixtures/ava_first\nmc neutral \"Done\"\n",
     )
     .unwrap();
     let player = default_player();
     let mut movies = Vec::new();
-    let (_, _, _, _, _, _, rewards, _, _) =
-        DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
     assert!(matches!(
-        rewards.as_deref(),
-        Some([PhoneMessageReward::IncomingScript(id)]) if id == "_fixtures/stella_first"
+        script_effects(&sequence.dialogues).as_slice(),
+        [ScriptEffect::Message(PhoneMessageReward::IncomingScript(id))] if id == "_fixtures/ava_first"
     ));
 
     std::fs::write(
@@ -383,18 +531,17 @@ fn message_script_reward_is_validated_and_preserved() {
         .expect("missing message script must fail dialogue compilation");
     let error = error.to_string();
     assert!(error.contains("target/test_message_script_reward.txt:1"));
-    assert!(error.contains("resources/messages/_fixtures/does_not_exist.txt"));
+    assert!(error.contains("messages/_fixtures/does_not_exist.txt"));
 
     std::fs::write(
         path,
         "$send_message_script _fixtures/mc_first\nmc neutral \"Done\"\n",
     )
     .unwrap();
-    let (_, _, _, _, _, _, rewards, _, _) =
-        DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
     assert!(matches!(
-        rewards.as_deref(),
-        Some([PhoneMessageReward::OutgoingScript(id)]) if id == "_fixtures/mc_first"
+        script_effects(&sequence.dialogues).as_slice(),
+        [ScriptEffect::Message(PhoneMessageReward::OutgoingScript(id))] if id == "_fixtures/mc_first"
     ));
 }
 
@@ -418,9 +565,9 @@ none
     let path = "target/test_locked_choice_gate.txt";
     std::fs::write(path, script).unwrap();
     let mut player = default_player();
-    player.player_stats.money = 0;
+    player.set_resource("money", 0);
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
 
     let menu = sequence.dialogues[1].choice_menu.as_ref().unwrap();
     assert_eq!(menu.choices.len(), 3);
@@ -434,7 +581,7 @@ none
     assert!(option_locked(&menu.choices[2], &player));
     assert_eq!(selectable_option_indices(menu, &player), vec![0]);
 
-    player.player_stats.money = 150;
+    player.set_resource("money", 150);
     player.script_variables.insert("secret".to_string(), 1);
     assert_eq!(visible_option_indices(menu, &player), vec![0, 1, 2]);
     assert!(!option_locked(&menu.choices[2], &player));
@@ -444,7 +591,7 @@ none
 #[test]
 fn placeholders_interpolate_names_stats_and_script_variables() {
     let mut player = default_player();
-    player.player_stats.money = 75;
+    player.set_resource("money", 75);
     player.script_variables.insert("mina_trust".to_string(), 3);
     // Character names keep priority over variables; unset variables stay literal.
     assert_eq!(
@@ -492,7 +639,7 @@ fn change_word_builds_a_word_input_dialogue() {
     let player = default_player();
     let mut movies = Vec::new();
 
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
     assert_eq!(sequence.dialogues.len(), 1);
     assert_eq!(sequence.dialogues[0].word_change.as_deref(), Some("son"));
     assert!(sequence.dialogues[0].name_change.is_none());
@@ -512,17 +659,17 @@ mc neutral "Lucky!"
     let path = "target/test_random_jump.txt";
     std::fs::write(path, script).unwrap();
     let mut player = default_player();
-    player.player_stats.money = 42;
+    player.set_resource("money", 42);
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
 
     // Both the $set and the $random jump attach to the "Start" line.
-    assert_eq!(sequence.dialogues[0].variable_sets.len(), 1);
+    assert_eq!(sequence.dialogues[0].on_leave.len(), 1);
     assert_eq!(sequence.dialogues[0].jumps.len(), 1);
     assert_eq!(sequence.dialogues[2].label.as_deref(), Some("lucky"));
 
-    crate::script_ir::apply_variable_sets(&sequence.dialogues[0].variable_sets, &mut player);
-    assert_eq!(player.script_variables.get("pocket"), Some(&42));
+    let run = play(&sequence.dialogues, player, &[]);
+    assert_eq!(run.player.script_variables.get("pocket"), Some(&42));
 }
 
 #[test]
@@ -658,7 +805,7 @@ mc neutral "The end"
 
     let player = default_player();
     let mut movies: Vec<MoviePlaying> = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
 
     assert_eq!(sequence.dialogues.len(), 4, "four dialogue lines expected");
     assert_eq!(
@@ -677,29 +824,17 @@ mc neutral "The end"
     assert_eq!(sequence.dialogues[3].label.as_deref(), Some("end"));
 
     // Conditional jump: only taken when the player is rich.
-    let expected = if player.player_stats.money >= 100 {
-        Some(2)
-    } else {
-        None
-    };
-    assert_eq!(
-        evaluate_flow(&sequence.dialogues, 0, &player, &mut Vec::new()),
-        expected
-    );
+    let mut broke = default_player();
+    broke.set_resource("money", 0);
+    assert_eq!(next_line(&sequence.dialogues, 0, &broke), Some(1));
 
     // Unconditional jump from "You're broke" goes to the end label.
-    assert_eq!(
-        evaluate_flow(&sequence.dialogues, 1, &player, &mut Vec::new()),
-        Some(3)
-    );
+    assert_eq!(next_line(&sequence.dialogues, 1, &broke), Some(3));
 
     // A rich player takes the conditional jump.
     let mut rich = default_player();
-    rich.player_stats.money = 500;
-    assert_eq!(
-        evaluate_flow(&sequence.dialogues, 0, &rich, &mut Vec::new()),
-        Some(2)
-    );
+    rich.set_resource("money", 500);
+    assert_eq!(next_line(&sequence.dialogues, 0, &rich), Some(2));
 }
 
 #[test]
@@ -715,42 +850,26 @@ mina neutral "Second hugged line"
 $label end
 mc neutral "Afterwards"
 "#;
-    let path = "target/test_back_across_jump.txt";
-    std::fs::write(path, script).unwrap();
+    let mut player = default_player();
+    let mut state = start_dialogue("test_back_across_jump", script, &mut player);
 
-    let player = default_player();
-    let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
-    let mut trail = Vec::new();
-    let mut call_stack = Vec::new();
-
-    // Forward follows 0 -> 2 -> 3. Raw index 1 was never displayed.
-    let mut current = 0;
-    trail.push(current);
-    current = evaluate_flow(&sequence.dialogues, current, &player, &mut call_stack).unwrap();
-    assert_eq!(current, 2);
-    trail.push(current);
-    current += 1;
-    assert_eq!(current, 3);
+    // Forward follows 0 -> 2 -> 3. Raw index 1 is never displayed.
+    state.advance_dialogue(&mut player).unwrap();
+    assert_eq!(state.current_dialogue_index, 2);
+    state.advance_dialogue(&mut player).unwrap();
+    assert_eq!(state.current_dialogue_index, 3);
 
     // Back follows the visited trail 3 -> 2 -> 0, then forward replays 0 -> 2.
-    current = previous_visited_dialogue(current, &mut trail).unwrap();
-    assert_eq!(current, 2);
-    current = previous_visited_dialogue(current, &mut trail).unwrap();
-    assert_eq!(current, 0);
-    current = evaluate_flow(&sequence.dialogues, current, &player, &mut call_stack).unwrap();
-    assert_eq!(current, 2);
-    assert_eq!(sequence.dialogues[current].text, "First hugged line");
+    state.go_back_dialogue(&mut player).unwrap();
+    assert_eq!(state.current_dialogue_index, 2);
+    state.go_back_dialogue(&mut player).unwrap();
+    assert_eq!(state.current_dialogue_index, 0);
+    state.advance_dialogue(&mut player).unwrap();
+    assert_eq!(shown_text(&state), "First hugged line");
 
     // Fade-out also uses the visited source, not raw index 1 (the skipped fallback).
-    assert_eq!(
-        dialogue_index_during_fade(current, Some(0), None, Some(0.0)),
-        0
-    );
-    assert_eq!(
-        dialogue_index_during_fade(current, Some(0), None, Some(1.0)),
-        current
-    );
+    assert_eq!(dialogue_index_during_fade(2, Some(0), None, Some(0.0)), 0);
+    assert_eq!(dialogue_index_during_fade(2, Some(0), None, Some(1.0)), 2);
 }
 
 #[test]
@@ -831,7 +950,7 @@ $scene car/luxury_limo nar "Freddy dragged me to the parking lot."
     std::fs::write(path, script).unwrap();
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
 
     assert!(dialogue_location_changed(
         &sequence.dialogues[0],
@@ -851,11 +970,16 @@ $scene car/luxury_limo nar "Freddy dragged me to the parking lot."
     assert!(assets.contains(&"/props/karina_limousine.webp".to_string()));
 
     assert_eq!(
-        location_background_path("facade", "school", u8::MAX, &[]),
-        "/locations/school/facade/night.webp"
+        location_background_path("facade", "cottage", u8::MAX, &[]),
+        "/locations/cottage/facade/night.webp"
     );
     assert_eq!(
-        location_background_path("facade", "school", u8::MAX, &["school".to_string()],),
+        location_background_path("facade", "cottage", u8::MAX, &["cottage".to_string()],),
+        "/locations/cottage/facade/default.webp"
+    );
+    // A location without art for the variant falls back to its default picture.
+    assert_eq!(
+        location_background_path("facade", "school", u8::MAX, &[]),
         "/locations/school/facade/default.webp"
     );
 }
@@ -877,7 +1001,7 @@ mc neutral "Consumed"
     std::fs::write(path, script).unwrap();
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
 
     let persistent = AudioCommand::PlaySfx {
         path: "/sounds/ambience.wav".to_string(),
@@ -916,7 +1040,7 @@ fn scene_with_only_audio_has_no_speaker_or_dialogue_text() {
     std::fs::write(path, script).unwrap();
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
 
     assert_eq!(sequence.dialogues.len(), 1);
     let scene = &sequence.dialogues[0];
@@ -950,15 +1074,15 @@ mc neutral "Still sad"
     std::fs::write(path, script).unwrap();
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
 
     assert_eq!(
         music_at_or_before(&sequence.dialogues, 1),
-        Some(MusicType::Happy)
+        Some(MusicType::named("happy"))
     );
     assert_eq!(
         music_at_or_before(&sequence.dialogues, 3),
-        Some(MusicType::Sad)
+        Some(MusicType::named("sad"))
     );
 }
 
@@ -975,7 +1099,7 @@ mc neutral "Ambience returns"
     std::fs::write(path, script).unwrap();
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
 
     assert!(!sequence.dialogues[0].ambience_enabled);
     assert!(!sequence.dialogues[1].ambience_enabled);
@@ -998,7 +1122,7 @@ mc neutral "Location ambience again"
     std::fs::write(path, script).unwrap();
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
 
     assert_eq!(sequence.dialogues[0].ambience_sound_override, None);
     assert_eq!(
@@ -1034,7 +1158,7 @@ sophia neutral "Standing again"
     std::fs::write(path, script).unwrap();
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
     let factor = |index: usize, name: &str| {
         sequence.dialogues[index]
             .displayed_characters
@@ -1106,27 +1230,27 @@ fn character_cross_fade_keeps_the_outgoing_height() {
 #[test]
 fn cutaway_uses_the_presented_building_facade() {
     let script = r#"
-$location school sophia_classroom
-$cutaway "Meanwhile, at Xes High..."
-sophia neutral "After"
+$location cottage den
+$cutaway "Meanwhile, at the cottage..."
+ava neutral "After"
 "#;
     let path = "target/test_cutaway_directive.txt";
     std::fs::write(path, script).unwrap();
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
 
     assert_eq!(sequence.dialogues.len(), 2);
     assert!(sequence.dialogues[0].cutaway);
     assert_eq!(sequence.dialogues[0].name, "nar");
-    assert_eq!(sequence.dialogues[0].text, "Meanwhile, at Xes High...");
+    assert_eq!(sequence.dialogues[0].text, "Meanwhile, at the cottage...");
     assert!(sequence.dialogues[0]
         .scene_image
         .as_deref()
-        .is_some_and(|path| path.starts_with("/locations/school/facade/")));
+        .is_some_and(|path| path.starts_with("/locations/cottage/facade/")));
     assert_eq!(
         sequence.dialogues[0].new_building.as_deref(),
-        Some("school")
+        Some("cottage")
     );
     assert!(!sequence.dialogues[1].cutaway);
 
@@ -1146,15 +1270,12 @@ mc neutral "After"
     std::fs::write(path, script).unwrap();
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
     assert_eq!(sequence.dialogues.len(), 3);
     assert_eq!(sequence.dialogues[0].text, "Before");
     assert_eq!(
-        sequence.dialogues[1]
-            .minigame
-            .as_ref()
-            .map(MiniGameId::as_str),
-        Some("traffic_runner")
+        sequence.dialogues[1].handoff,
+        Some(Handoff::MiniGame(MiniGameId::for_test("traffic_runner")))
     );
     assert_eq!(sequence.dialogues[2].text, "After");
 }
@@ -1207,22 +1328,45 @@ $clear_next_interaction mina $building mina_home $location kitchen
 
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, _, _, _, _, _, _, _, legacy_activations) =
-        DialogueSequence::from_file(path, &player, &mut movies).unwrap();
-
-    assert_eq!(sequence.presence_activations.len(), 1);
-    assert_eq!(sequence.presence_activations[0].building, "mina_home");
-    assert_eq!(sequence.presence_activations[0].location, "living_room");
-    assert_eq!(sequence.presence_activations[0].times, vec![2, 3]);
-    assert!(legacy_activations.is_empty());
-    assert_eq!(sequence.interaction_overrides.len(), 2);
-    assert!(sequence
-        .interaction_overrides
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let effects = script_effects(&sequence.dialogues);
+    let presences: Vec<&CharacterPresence> = effects
         .iter()
-        .all(|offer| { offer.building == "mina_home" && offer.location == "living_room" }));
-    assert_eq!(sequence.interaction_clears.len(), 1);
-    assert_eq!(sequence.interaction_clears[0].building, "mina_home");
-    assert_eq!(sequence.interaction_clears[0].location, "kitchen");
+        .filter_map(|effect| match effect {
+            ScriptEffect::Presence(presence) => Some(presence),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(presences.len(), 1);
+    assert_eq!(presences[0].building, "mina_home");
+    assert_eq!(presences[0].location, "living_room");
+    assert_eq!(presences[0].times, vec![2, 3]);
+    let interactions: Vec<&InteractionOverride> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            ScriptEffect::Interaction(interaction) => Some(interaction),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(interactions.len(), 2);
+    assert!(interactions
+        .iter()
+        .all(|offer| offer.building == "mina_home" && offer.location == "living_room"));
+    let clears: Vec<&InteractionClear> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            ScriptEffect::ClearInteraction(clear) => Some(clear),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clears.len(), 1);
+    assert_eq!(clears[0].building, "mina_home");
+    assert_eq!(clears[0].location, "kitchen");
+
+    // Applying the script records the presence and the interactions on the player.
+    let run = play(&sequence.dialogues, default_player(), &[]);
+    assert!(run.player.character_presences.contains_key("mina-evening"));
+    assert_eq!(run.player.interaction_overrides.len(), 2);
 }
 
 #[test]
@@ -1245,7 +1389,7 @@ mc neutral "Drawn again"
 
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
 
     assert_eq!(
         sequence.dialogues[0].dialogue_box_style,
@@ -1268,16 +1412,18 @@ mc neutral "Drawn again"
         sequence.dialogues[4].dialogue_box_style,
         DialogueBoxStyle::CUSTOM
     );
+    // The option's two lines follow the menu.
+    let choice_line = menu.choices[0].line;
     assert_eq!(
-        menu.choices[0].choice_dialogue.dialogue_box_style,
+        sequence.dialogues[choice_line].dialogue_box_style,
         DialogueBoxStyle::CUSTOM
     );
     assert_eq!(
-        menu.choices[0].response_dialogue.dialogue_box_style,
+        sequence.dialogues[choice_line + 1].dialogue_box_style,
         DialogueBoxStyle::CUSTOM
     );
     assert_eq!(
-        sequence.dialogues[5].dialogue_box_style,
+        sequence.dialogues[7].dialogue_box_style,
         DialogueBoxStyle::DRAWN
     );
 }
@@ -1351,9 +1497,13 @@ fn named_theme_layout_prefers_developer_override_then_shipped_block() {
     );
 
     // An editor-written override in developer config wins over the shipped block.
-    let mut tuned = crate::settings::DialogueLayoutConfig::default();
-    tuned.name_top_offset_ratio = 0.123;
-    developer.theme_layouts.insert("floating".to_string(), tuned);
+    let tuned = crate::settings::DialogueLayoutConfig {
+        name_top_offset_ratio: 0.123,
+        ..Default::default()
+    };
+    developer
+        .theme_layouts
+        .insert("floating".to_string(), tuned);
     assert_eq!(
         configured_dialogue_layout(&developer, floating).name_top_offset_ratio,
         0.123
@@ -1381,16 +1531,13 @@ mc neutral "Back to drawn"
 
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
 
     assert_eq!(
         sequence.dialogues[0].dialogue_box_style,
         DialogueBoxStyle::DRAWN
     );
-    assert_eq!(
-        sequence.dialogues[1].dialogue_box_style.name(),
-        "cinematic"
-    );
+    assert_eq!(sequence.dialogues[1].dialogue_box_style.name(), "cinematic");
     assert_eq!(
         sequence.dialogues[2].dialogue_box_style,
         DialogueBoxStyle::DRAWN
@@ -1477,8 +1624,8 @@ fn movie_paths_modifiers_and_speaker_compile_independently() {
 #[test]
 fn extensionless_movie_path_uses_an_existing_mp4() {
     assert_eq!(
-        resolve_movie_asset_path("susie/first_bj"),
-        "/movies/susie/first_bj.mp4"
+        resolve_movie_asset_path("_fixtures/with_audio"),
+        "/movies/_fixtures/with_audio.mp4"
     );
     assert_eq!(
         resolve_movie_asset_path("missing/movie"),
@@ -1506,98 +1653,73 @@ fn one_shot_movie_audio_compiles_as_movie_owned_audio() {
 #[test]
 fn repository_dialogue_library_validates() {
     let player = default_player();
-    let count = validate_dialogue_scripts("resources/dialogues", &player).unwrap();
+    let count = validate_dialogue_scripts(crate::paths::game_path("dialogues"), &player).unwrap();
     assert!(count > 0);
 }
 
-// Save on an unchanged script must replay exactly: same choice indices, same consequences,
-// same resume position.
-#[test]
-fn unchanged_script_save_replays_exactly() {
-    let script = r#"
+const ROSE_SCRIPT: &str = r#"
 mc neutral "Intro"
 $label decision
 $choices 2
 
 mc neutral "Take the rose"
 mc neutral "You took the rose"
-mina love 5
+ava love 5
 
 mc neutral "Refuse it"
 mc neutral "You refused"
-mina love -5
+ava love -5
 
 $label after
 mc neutral "Continuing"
 mc neutral "The end"
 "#;
-    let path = "target/test_save_exact.txt";
-    std::fs::write(path, script).unwrap();
-    let player = default_player();
-    let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
 
-    // Simulate playing: pick option 0 at the menu (index 1), then stand on the last line.
-    let menu_idx = sequence
-        .dialogues
-        .iter()
-        .position(|d| d.choice_menu.is_some())
-        .unwrap();
-    let mut spliced = sequence.initial_dialogues.clone();
-    splice_choice(&mut spliced, menu_idx, 0);
-    let history = vec![(menu_idx, 0)];
-    let position = spliced.len() - 1;
-    let (anchor_label, anchor_offset) = nearest_label_at_or_before(&spliced, position);
-    let saved = SavedDialogue {
-        current_dialogue_index: position,
-        choices_history: history.clone(),
-        dialogue_file_path: path.to_string(),
-        saved_quest_item_id: None,
-        saved_quest_character: None,
-        script_hash: script_file_hash(path),
-        anchor_label,
-        anchor_offset,
-        choice_anchors: build_save_anchors(&sequence.initial_dialogues, &history),
-        call_stack: Vec::new(),
-    };
-
-    let mut reloaded = sequence.initial_dialogues.clone();
-    let resolved = resolve_saved_dialogue(&mut reloaded, &saved);
-    assert!(
-        resolved.recovery_note.is_none(),
-        "unchanged script must not need recovery"
-    );
-    assert_eq!(resolved.choices_history, history);
-    assert_eq!(resolved.current_index, position);
-    assert_eq!(reloaded[menu_idx].text, "Take the rose");
-    assert_eq!(resolved.replayed_consequences.len(), 1);
-    assert_eq!(resolved.replayed_consequences[0].change, 5);
+fn ava_love(player: &Player) -> i32 {
+    player.character_stats.find("ava").unwrap().stat("love")
 }
 
-// The whole point of the anchors: edit the script after saving (insert lines before the
-// menu, reorder the options) and the save must still resolve the same choice by label +
-// option text and resume at the same labeled position.
+// Advance a live dialogue until the line with `text` is on screen.
+fn advance_to(state: &mut DialogueState, player: &mut Player, text: &str) {
+    for _ in 0..50 {
+        if shown_text(state) == text {
+            return;
+        }
+        state.advance_dialogue(player).unwrap();
+    }
+    panic!("never reached {:?}", text);
+}
+
+// A save on an unchanged script resumes at exactly the saved line; the choice consequence was
+// applied when the option was picked and lives in the saved player.
+#[test]
+fn unchanged_script_save_resumes_exactly() {
+    let mut player = default_player();
+    let before = ava_love(&player);
+    let mut state = start_dialogue("test_save_exact", ROSE_SCRIPT, &mut player);
+    state.advance_dialogue(&mut player).unwrap();
+    assert!(state.current_dialogue_sequence.as_ref().unwrap().dialogues
+        [state.current_dialogue_index]
+        .choice_menu
+        .is_some());
+    if let Some(next) = state.choose_option(0, &mut player) {
+        state.current_dialogue_index = next;
+    }
+    assert_eq!(ava_love(&player), before + 5);
+    advance_to(&mut state, &mut player, "The end");
+    let saved = state.to_saved_dialogue();
+
+    let mut loaded_player = player.clone();
+    let resumed = DialogueState::new_with_launch(&mut loaded_player, Some(saved), None).unwrap();
+    assert_eq!(shown_text(&resumed), "The end");
+    // Nothing is applied twice on resume.
+    assert_eq!(ava_love(&loaded_player), before + 5);
+}
+
+// Edit the script after saving (lines inserted before the menu, options reordered) and the
+// save still resumes at the same labeled position — also from inside a choice option.
 #[test]
 fn edited_script_save_recovers_via_labels() {
-    let v1 = r#"
-mc neutral "Intro"
-$label decision
-$choices 2
-
-mc neutral "Take the rose"
-mc neutral "You took the rose"
-mina love 5
-
-mc neutral "Refuse it"
-mc neutral "You refused"
-mina love -5
-
-$label after
-mc neutral "Continuing"
-mc neutral "The end"
-"#;
-    // v2: two new lines up front, options reordered, a third option added, and an extra
-    // line inside the "after" section before the resume point.
     let v2 = r#"
 mc neutral "Brand new opening line"
 mc neutral "Another new line"
@@ -1607,70 +1729,82 @@ $choices 3
 
 mc neutral "Walk away"
 mc neutral "You walked away"
-mina love -10
+ava love -10
 
 mc neutral "Refuse it"
 mc neutral "You refused"
-mina love -5
+ava love -5
 
 mc neutral "Take the rose"
 mc neutral "You took the rose"
-mina love 5
+ava love 5
 
 $label after
 mc neutral "Continuing"
 mc neutral "The end"
 "#;
-    let path = "target/test_save_recovery.txt";
-    std::fs::write(path, v1).unwrap();
-    let player = default_player();
-    let mut movies = Vec::new();
-    let (sequence_v1, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let mut player = default_player();
+    let mut state = start_dialogue("test_save_recovery", ROSE_SCRIPT, &mut player);
+    state.advance_dialogue(&mut player).unwrap();
+    state.current_dialogue_index = state.choose_option(0, &mut player).unwrap();
+    state.advance_dialogue(&mut player).unwrap();
+    assert_eq!(shown_text(&state), "You took the rose");
+    let in_option = state.to_saved_dialogue();
+    advance_to(&mut state, &mut player, "The end");
+    let at_end = state.to_saved_dialogue();
 
-    // Save taken in v1: picked "Take the rose" (option 0), resting on the final line.
-    let menu_idx_v1 = sequence_v1
+    // The script is edited after both saves.
+    std::fs::write("target/test_save_recovery.txt", v2).unwrap();
+    let mut movies = Vec::new();
+    let sequence = DialogueSequence::from_file(
+        "target/test_save_recovery.txt",
+        &default_player(),
+        &mut movies,
+    )
+    .unwrap();
+    for (saved, expected) in [(&at_end, "The end"), (&in_option, "You took the rose")] {
+        let resolved = resolve_saved_dialogue(&sequence.dialogues, saved);
+        assert!(resolved.recovery_note.is_some());
+        assert_eq!(sequence.dialogues[resolved.current_index].text, expected);
+    }
+}
+
+// Saves from the old layout (a picked menu replaced by its option's two lines) resume on the
+// same line, and are granted what the old runtime would have applied at the end for lines
+// already read — here the picked option's consequence.
+#[test]
+fn old_layout_save_resolves_and_keeps_its_choice_consequence() {
+    let sequence = compile_script("test_save_old_layout", ROSE_SCRIPT);
+    let menu = sequence
         .dialogues
         .iter()
         .position(|d| d.choice_menu.is_some())
         .unwrap();
-    let mut spliced_v1 = sequence_v1.initial_dialogues.clone();
-    splice_choice(&mut spliced_v1, menu_idx_v1, 0);
-    let history = vec![(menu_idx_v1, 0)];
-    let position_v1 = spliced_v1.len() - 1;
-    let (anchor_label, anchor_offset) = nearest_label_at_or_before(&spliced_v1, position_v1);
-    let saved = SavedDialogue {
-        current_dialogue_index: position_v1,
-        choices_history: history.clone(),
-        dialogue_file_path: path.to_string(),
-        saved_quest_item_id: None,
-        saved_quest_character: None,
-        script_hash: script_file_hash(path),
-        anchor_label,
-        anchor_offset,
-        choice_anchors: build_save_anchors(&sequence_v1.initial_dialogues, &history),
+    // Old layout: Intro, [Take the rose, You took the rose], Continuing, The end.
+    let legacy = LegacyDialoguePosition {
+        current_dialogue_index: 4,
+        choices_history: vec![(menu, 0)],
+        anchor_label: Some("after".to_string()),
+        anchor_offset: 1,
+        choice_anchors: vec![SavedChoiceAnchor {
+            menu_label: Some("decision".to_string()),
+            menu_offset: 0,
+            option_text: "Take the rose".to_string(),
+        }],
         call_stack: Vec::new(),
     };
-
-    // The script is edited after the save.
-    std::fs::write(path, v2).unwrap();
-    let mut movies = Vec::new();
-    let (sequence_v2, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
-    let mut reloaded = sequence_v2.initial_dialogues.clone();
-    let resolved = resolve_saved_dialogue(&mut reloaded, &saved);
-
-    // The choice re-resolved to the same option ("Take the rose"), now at index 2.
-    assert_eq!(resolved.choices_history.len(), 1);
-    let (menu_idx_v2, option_idx_v2) = resolved.choices_history[0];
-    assert_eq!(
-        option_idx_v2, 2,
-        "option should be re-matched by text, not raw index"
-    );
-    assert_eq!(reloaded[menu_idx_v2].text, "Take the rose");
-    assert_eq!(resolved.replayed_consequences[0].change, 5);
-
-    // The resume position re-anchored to $label after + offset -> still "The end".
-    let resume = resolved.current_index.min(reloaded.len() - 1);
-    assert_eq!(reloaded[resume].text, "The end");
+    let saved = SavedDialogue {
+        dialogue_file_path: "target/test_save_old_layout.txt".to_string(),
+        script_hash: script_file_hash("target/test_save_old_layout.txt"),
+        legacy: Some(legacy),
+        ..SavedDialogue::default()
+    };
+    let resolved = resolve_saved_dialogue(&sequence.dialogues, &saved);
+    assert_eq!(sequence.dialogues[resolved.current_index].text, "The end");
+    assert!(resolved.legacy_effects.iter().any(|effect| matches!(
+        effect,
+        ScriptEffect::Consequences(consequences) if consequences[0].change == 5
+    )));
 }
 
 // $set writes variables, $if var reads them, and and/or combine left-to-right.
@@ -1689,24 +1823,17 @@ mc neutral "Also skipped"
 $label end
 mc neutral "The end"
 "#;
-    let path = "target/test_variables.txt";
-    std::fs::write(path, script).unwrap();
-    let mut player = default_player();
-    let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
-
+    let sequence = compile_script("test_variables", script);
     // Both $set lines attach to the first dialogue.
-    assert_eq!(sequence.dialogues[0].variable_sets.len(), 2);
+    assert_eq!(sequence.dialogues[0].on_leave.len(), 2);
 
-    // Walk: leaving line 0 applies the sets, then the compound jump fires.
-    let mut call_stack = Vec::new();
-    apply_variable_sets(&sequence.dialogues[0].variable_sets, &mut player);
-    assert_eq!(player.script_variables.get("met_elanor"), Some(&1));
-    assert_eq!(player.script_variables.get("courage"), Some(&2));
-    let target = evaluate_flow(&sequence.dialogues, 0, &player, &mut call_stack).unwrap();
-    assert_eq!(sequence.dialogues[target].text, "Both conditions held");
-    let target = evaluate_flow(&sequence.dialogues, target, &player, &mut call_stack).unwrap();
-    assert_eq!(sequence.dialogues[target].text, "The end");
+    let run = play(&sequence.dialogues, default_player(), &[]);
+    assert_eq!(run.player.script_variables.get("met_elanor"), Some(&1));
+    assert_eq!(run.player.script_variables.get("courage"), Some(&2));
+    assert_eq!(
+        texts(&sequence.dialogues, &run.shown),
+        ["Start", "Both conditions held", "The end"]
+    );
 }
 
 // Choice gates hide options while their condition fails; option $jump routes after the
@@ -1724,17 +1851,14 @@ none $jump brave_path
 
 mc neutral "Plain option"
 mc neutral "Plain response"
-mina love 1
+ava love 1
 
+mc neutral "After the menu"
 $label brave_path
 mc neutral "The end"
 "#;
-    let path = "target/test_choice_gates.txt";
-    std::fs::write(path, script).unwrap();
+    let sequence = compile_script("test_choice_gates", script);
     let mut player = default_player();
-    let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
-
     let menu_idx = sequence
         .dialogues
         .iter()
@@ -1743,23 +1867,260 @@ mc neutral "The end"
     let menu = sequence.dialogues[menu_idx].choice_menu.as_ref().unwrap();
     assert_eq!(menu.choices.len(), 2);
     assert!(menu.choices[0].condition.is_some());
-    assert_eq!(menu.choices[0].jump.as_deref(), Some("brave_path"));
-    assert!(menu.choices[0].consequences.is_empty());
     assert!(menu.choices[1].condition.is_none());
-    assert_eq!(menu.choices[1].consequences.len(), 1);
+    assert_eq!(
+        sequence.dialogues[menu.choices[0].line].text,
+        "Brave option"
+    );
+    assert_eq!(
+        sequence.dialogues[menu.choices[0].line + 1].text,
+        "Brave response"
+    );
 
     // Gate hides option 0 until the variable is set; indices stay the real ones.
     assert_eq!(visible_option_indices(menu, &player), vec![1]);
     player.script_variables.insert("bold".to_string(), 1);
     assert_eq!(visible_option_indices(menu, &player), vec![0, 1]);
 
-    // Picking the gated option routes to its $jump label after the response line.
-    let mut spliced = sequence.dialogues.clone();
-    splice_choice(&mut spliced, menu_idx, 0);
-    assert_eq!(spliced[menu_idx].text, "Brave option");
-    assert_eq!(spliced[menu_idx + 1].text, "Brave response");
-    let target = evaluate_flow(&spliced, menu_idx + 1, &player, &mut Vec::new()).unwrap();
-    assert_eq!(spliced[target].text, "The end");
+    // The gated option jumps past the rest of the scene; the plain one continues after the
+    // menu and applies its consequence.
+    let love = ava_love(&player);
+    let brave = play(&sequence.dialogues, player.clone(), &[0]);
+    assert_eq!(
+        texts(&sequence.dialogues, &brave.shown),
+        ["Intro", "", "Brave option", "Brave response", "The end"]
+    );
+    assert_eq!(ava_love(&brave.player), love);
+    let plain = play(&sequence.dialogues, player, &[1]);
+    assert_eq!(
+        texts(&sequence.dialogues, &plain.shown),
+        [
+            "Intro",
+            "",
+            "Plain option",
+            "Plain response",
+            "After the menu",
+            "The end"
+        ]
+    );
+    assert_eq!(ava_love(&plain.player), love + 1);
+}
+
+// The bug this layout fixes: effects inside a branch only happen on that branch.
+#[test]
+fn effects_in_an_untaken_branch_are_not_applied() {
+    let script = r#"mc neutral "Pick"
+$choices 2
+
+mc neutral "A"
+ava neutral "ok"
+none $jump path_a
+
+mc neutral "B"
+ava neutral "ok"
+none $jump path_b
+
+$label path_a
+$items lantern 5
+$stats money 50
+mc neutral "path a"
+$jump finish
+
+$label path_b
+mc neutral "path b"
+
+$label finish
+mc neutral "done"
+"#;
+    let sequence = compile_script("test_branch_rewards", script);
+    let lanterns = |player: &Player| {
+        player
+            .inventory
+            .iter()
+            .find(|item| item.item == "lantern")
+            .map_or(0, |item| item.amount)
+    };
+    let start = default_player();
+    let a = play(&sequence.dialogues, start.clone(), &[0]);
+    assert_eq!(lanterns(&a.player), lanterns(&start) + 5);
+    assert_eq!(a.player.resource("money"), start.resource("money") + 50);
+    assert!(!a.outcome.is_empty());
+
+    let b = play(&sequence.dialogues, start.clone(), &[1]);
+    assert_eq!(lanterns(&b.player), lanterns(&start));
+    assert_eq!(b.player.resource("money"), start.resource("money"));
+    assert!(b.outcome.is_empty());
+}
+
+// A later `$if` sees what an earlier effect changed.
+#[test]
+fn conditions_see_effects_applied_earlier_in_the_script() {
+    let script = r#"mc neutral "Payday"
+$stats money absolute 1000
+$if money >= 1000 jump rich
+mc neutral "Still broke"
+$label rich
+mc neutral "Rich"
+"#;
+    let sequence = compile_script("test_effects_visible", script);
+    let mut player = default_player();
+    player.set_resource("money", 0);
+    let run = play(&sequence.dialogues, player, &[]);
+    assert_eq!(texts(&sequence.dialogues, &run.shown), ["Payday", "Rich"]);
+}
+
+// A hub menu can be returned to by jumping to its label after an option was picked.
+#[test]
+fn hub_menus_can_be_revisited() {
+    let script = r#"mc neutral "start"
+$label hub
+$choices 2
+
+mc neutral "Ask A"
+ava neutral "A answer"
+none $jump after_a
+
+mc neutral "Leave"
+ava neutral "bye"
+none $jump end
+
+$label after_a
+mc neutral "back to hub"
+$jump hub
+
+$label end
+mc neutral "done"
+"#;
+    let sequence = compile_script("test_hub_menu", script);
+    let run = play(&sequence.dialogues, default_player(), &[0, 0, 1]);
+    assert_eq!(
+        texts(&sequence.dialogues, &run.shown),
+        [
+            "start",
+            "",
+            "Ask A",
+            "A answer",
+            "back to hub",
+            "",
+            "Ask A",
+            "A answer",
+            "back to hub",
+            "",
+            "Leave",
+            "bye",
+            "done"
+        ]
+    );
+}
+
+// Directives between a $label and its line run whenever the reader arrives at the label.
+#[test]
+fn directives_after_a_label_run_on_arrival() {
+    let script = r#"mc neutral "Start"
+$jump counted
+mc neutral "Skipped"
+$label counted
+$set visits +1
+$if var visits >= 2 jump done
+mc neutral "Counted line"
+$jump counted
+$label done
+mc neutral "Done"
+"#;
+    let sequence = compile_script("test_arrival_ops", script);
+    let run = play(&sequence.dialogues, default_player(), &[]);
+    assert_eq!(run.player.script_variables.get("visits"), Some(&2));
+    assert_eq!(
+        texts(&sequence.dialogues, &run.shown),
+        ["Start", "Counted line", "Done"]
+    );
+}
+
+// Back undoes everything the step did: `$set`s, effects and choice consequences.
+#[test]
+fn back_rolls_back_effects_sets_and_choices() {
+    let script = r#"mc neutral "Before"
+$set coins +1
+$items lantern 1
+mc neutral "After"
+$choices 1
+
+mc neutral "Be kind"
+ava neutral "Thanks"
+ava love 3
+
+mc neutral "End"
+"#;
+    let mut player = default_player();
+    let lanterns = |player: &Player| {
+        player
+            .inventory
+            .iter()
+            .find(|item| item.item == "lantern")
+            .map_or(0, |item| item.amount)
+    };
+    let start_lanterns = lanterns(&player);
+    let love = ava_love(&player);
+    let mut state = start_dialogue("test_rollback", script, &mut player);
+
+    state.advance_dialogue(&mut player).unwrap();
+    assert_eq!(player.script_variables.get("coins"), Some(&1));
+    assert_eq!(lanterns(&player), start_lanterns + 1);
+    state.go_back_dialogue(&mut player).unwrap();
+    assert_eq!(shown_text(&state), "Before");
+    assert_eq!(player.script_variables.get("coins"), None);
+    assert_eq!(lanterns(&player), start_lanterns);
+
+    // Going forward again applies the step once, not twice.
+    state.advance_dialogue(&mut player).unwrap();
+    state.advance_dialogue(&mut player).unwrap();
+    assert_eq!(player.script_variables.get("coins"), Some(&1));
+    state.current_dialogue_index = state.choose_option(0, &mut player).unwrap();
+    assert_eq!(ava_love(&player), love + 3);
+    state.go_back_dialogue(&mut player).unwrap();
+    assert!(state.current_dialogue_sequence.as_ref().unwrap().dialogues
+        [state.current_dialogue_index]
+        .choice_menu
+        .is_some());
+    assert_eq!(ava_love(&player), love);
+}
+
+// A scene whose opening lines take more than the player has is turned away up front.
+#[test]
+fn unaffordable_scenes_are_turned_away_before_they_start() {
+    let script = r#"mc neutral "Buying the boat"
+$stats money absolute -500
+mc neutral "Sold!"
+"#;
+    let mut player = default_player();
+    player.set_resource("money", 20);
+    let state = start_dialogue("test_unaffordable", script, &mut player);
+    let lines = &state.current_dialogue_sequence.as_ref().unwrap().dialogues;
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].text.contains("480"), "{}", lines[0].text);
+
+    player.set_resource("money", 600);
+    let state = start_dialogue("test_unaffordable", script, &mut player);
+    assert_eq!(shown_text(&state), "Buying the boat");
+}
+
+// Typos in choice consequences are compile errors instead of changes that never happen.
+#[test]
+fn consequences_must_name_a_known_character_and_stat() {
+    for line in ["ava lov +5", "nobody love +3"] {
+        let script = format!(
+            "mc neutral \"Pick\"\n$choices 1\n\nmc neutral \"A\"\nava neutral \"ok\"\n{}\n",
+            line
+        );
+        std::fs::write("target/test_bad_consequence.txt", script).unwrap();
+        let mut movies = Vec::new();
+        let result = DialogueSequence::from_file(
+            "target/test_bad_consequence.txt",
+            &default_player(),
+            &mut movies,
+        );
+        assert!(result.is_err(), "{} should be rejected", line);
+    }
 }
 
 // $include splices the referenced file's lines in place; cycles are an error.
@@ -1778,7 +2139,7 @@ fn include_splices_and_detects_cycles() {
     .unwrap();
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) =
+    let sequence =
         DialogueSequence::from_file("target/include_test/main.txt", &player, &mut movies).unwrap();
     let texts: Vec<&str> = sequence.dialogues.iter().map(|d| d.text.as_str()).collect();
     assert_eq!(texts, vec!["Before", "Shared line", "After"]);
@@ -1824,26 +2185,42 @@ $return
 $label end
 mc neutral "The end"
 "#;
-    let path = "target/test_call_return.txt";
-    std::fs::write(path, script).unwrap();
-    let player = default_player();
-    let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
-
-    let mut call_stack = Vec::new();
-    // Leaving "Before call" calls into the subroutine, remembering the fall-through.
-    let target = evaluate_flow(&sequence.dialogues, 0, &player, &mut call_stack).unwrap();
-    assert_eq!(sequence.dialogues[target].text, "Inside subroutine");
-    assert_eq!(call_stack, vec![1]);
-    // Leaving the subroutine returns to "After call".
-    let target = evaluate_flow(&sequence.dialogues, target, &player, &mut call_stack).unwrap();
-    assert_eq!(sequence.dialogues[target].text, "After call");
-    assert!(call_stack.is_empty());
-    // $return with an empty stack falls through (None -> +1) with a warning.
+    let sequence = compile_script("test_call_return", script);
+    let run = play(&sequence.dialogues, default_player(), &[]);
     assert_eq!(
-        evaluate_flow(&sequence.dialogues, 2, &player, &mut Vec::new()),
-        None
+        texts(&sequence.dialogues, &run.shown),
+        ["Before call", "Inside subroutine", "After call", "The end"]
     );
+    // $return with an empty stack falls through with a warning.
+    assert_eq!(
+        next_line(&sequence.dialogues, 2, &default_player()),
+        Some(3)
+    );
+}
+
+// A $call written right after a $label returns to the rest of that label's arrival directives.
+#[test]
+fn call_from_an_arrival_point_resumes_its_remaining_directives() {
+    let script = r#"mc neutral "Start"
+$jump scene
+$label scene
+$call setup
+$set after_setup 1
+mc neutral "Scene line"
+$jump end
+$label setup
+mc neutral "Setting up"
+$return
+$label end
+mc neutral "End"
+"#;
+    let sequence = compile_script("test_arrival_call", script);
+    let run = play(&sequence.dialogues, default_player(), &[]);
+    assert_eq!(
+        texts(&sequence.dialogues, &run.shown),
+        ["Start", "Setting up", "Scene line", "End"]
+    );
+    assert_eq!(run.player.script_variables.get("after_setup"), Some(&1));
 }
 
 // The tokenizer keeps spacing inside quotes and rejects unterminated quotes with a
@@ -1855,7 +2232,7 @@ fn quoted_text_spacing_survives_parsing() {
     std::fs::write(path, script).unwrap();
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let sequence = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
     assert_eq!(sequence.dialogues[0].text, "Two  spaces   stay");
     assert!((sequence.dialogues[0].image_scale - 0.5).abs() < 1e-6);
 
@@ -1868,16 +2245,102 @@ fn quoted_text_spacing_survives_parsing() {
 // A legacy save (no anchors, hash 0) on an unchanged script must land where it always did.
 #[test]
 fn legacy_save_still_resolves() {
-    let script = "mc neutral \"One\"\nmc neutral \"Two\"\nmc neutral \"Three\"\n";
-    let path = "target/test_save_legacy.txt";
-    std::fs::write(path, script).unwrap();
+    let sequence = compile_script(
+        "test_save_legacy",
+        "mc neutral \"One\"\nmc neutral \"Two\"\nmc neutral \"Three\"\n",
+    );
+    let saved = SavedDialogue {
+        dialogue_file_path: "target/test_save_legacy.txt".to_string(),
+        legacy: Some(LegacyDialoguePosition {
+            current_dialogue_index: 2,
+            anchor_offset: 2,
+            ..LegacyDialoguePosition::default()
+        }),
+        ..SavedDialogue::default()
+    };
+    let resolved = resolve_saved_dialogue(&sequence.dialogues, &saved);
+    assert_eq!(sequence.dialogues[resolved.current_index].text, "Three");
+}
+
+fn never_built_screen(
+    _ctx: &mut ggez::Context,
+    _player: &mut Player,
+) -> GameResult<Box<dyn crate::GameState>> {
+    unreachable!("the handoff only names the screen; the shell builds it")
+}
+
+// `$screen` hands the reader to a registered screen. Stepping past the line runs the directives
+// written after it, so the screen sees them and the dialogue resumes on the following line.
+#[test]
+fn screen_directive_hands_off_after_running_its_directives() {
+    crate::game_state::register_screen("test_journal", never_built_screen);
+    let script = "mc neutral \"Before\"\n$screen test_journal\n$set journal_read true\nmc neutral \"After\"\n";
+    let mut player = default_player();
+    let mut state = start_dialogue("test_screen_handoff", script, &mut player);
+    assert_eq!(shown_text(&state), "Before");
+    assert!(state.take_handoff(&mut player).is_none());
+
+    state.advance_dialogue(&mut player).unwrap();
+    let next = state.take_handoff(&mut player);
+    assert!(
+        matches!(&next, Some(GameStateType::Custom(name)) if name == "test_journal"),
+        "{:?}",
+        next.is_some()
+    );
+    assert_eq!(shown_text(&state), "After");
+    assert_eq!(player.script_variables.get("journal_read"), Some(&1));
+}
+
+#[test]
+fn screen_directive_needs_a_registered_screen() {
+    let path = "target/test_unknown_screen.txt";
+    std::fs::write(path, "mc neutral \"Hi\"\n$screen no_such_screen\n").unwrap();
     let player = default_player();
     let mut movies = Vec::new();
-    let (sequence, ..) = DialogueSequence::from_file(path, &player, &mut movies).unwrap();
+    let error = DialogueSequence::from_file(path, &player, &mut movies)
+        .err()
+        .expect("an unregistered screen is a script error")
+        .to_string();
+    assert!(
+        error.contains("unknown screen 'no_such_screen'"),
+        "{}",
+        error
+    );
+}
 
-    let saved = SavedDialogue::from_legacy(2, Vec::new(), path.to_string(), None, None);
-    let mut reloaded = sequence.initial_dialogues.clone();
-    let resolved = resolve_saved_dialogue(&mut reloaded, &saved);
-    assert_eq!(resolved.current_index, 2);
-    assert_eq!(reloaded[resolved.current_index].text, "Three");
+// Coming back from a handed-off screen rebuilds the dialogue from the snapshot taken as it
+// left: the reader lands on the line after `$screen`, and the directives after it ran once.
+#[test]
+fn a_handoff_resumes_on_the_following_line() {
+    crate::game_state::register_screen("test_resume_journal", never_built_screen);
+    let script = "mc neutral \"Before\"\n$screen test_resume_journal\n$stats money 7\nmc neutral \"After\"\nmc neutral \"Later\"\n";
+    let mut player = default_player();
+    let money = player.resource("money");
+    let mut state = start_dialogue("test_handoff_resume", script, &mut player);
+    state.advance_dialogue(&mut player).unwrap();
+    assert!(state.take_handoff(&mut player).is_some());
+    let snapshot = state.to_saved_dialogue();
+
+    let resumed = DialogueState::new_with_launch(&mut player, Some(snapshot), None).unwrap();
+    assert_eq!(shown_text(&resumed), "After");
+    assert_eq!(player.resource("money"), money + 7);
+}
+
+// `$minigame` used to skip the directives written after it; it now runs them on the way out.
+#[test]
+fn minigame_handoff_runs_the_directives_after_it() {
+    let script =
+        "mc neutral \"Before\"\n$minigame traffic_runner\n$set raced true\nmc neutral \"After\"\n";
+    let mut player = default_player();
+    let mut state = start_dialogue("test_minigame_handoff", script, &mut player);
+    state.advance_dialogue(&mut player).unwrap();
+    let next = state.take_handoff(&mut player);
+    assert!(matches!(
+        next,
+        Some(GameStateType::MiniGame { ref game, options })
+            if game.as_str() == "traffic_runner"
+                && options.return_to == MiniGameReturnTarget::Dialogue
+    ));
+    assert_eq!(shown_text(&state), "After");
+    assert_eq!(player.script_variables.get("raced"), Some(&1));
 }

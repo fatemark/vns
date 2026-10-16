@@ -3,19 +3,20 @@ use std::collections::HashMap;
 use std::default::Default;
 
 use crate::phone_apps::messages::{receive_message_message, Message};
-use crate::player::{Player, PlayerStats};
+use crate::player::{Player, Resources};
 use crate::script_ir::ConditionExpr;
 
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
 pub struct AllProgress {
     pub quests: HashMap<String, Vec<Quest>>,
     // Runtime quest-step gates keyed by (quest owner, quest id, quest item id). Keeping these
     // beside quest progress avoids baking dialogue-only parsing state into QuestItem payloads
     // that can also be embedded in phone messages.
+    #[serde(with = "crate::serde_pairs")]
     pub activation_conditions: HashMap<(String, i32, i32), ConditionExpr>,
     // World staging per quest step (extra cast members, named stage position), keyed like
-    // activation_conditions. Stored beside the quests for the same reason: QuestItem payloads
-    // are embedded in phone messages, so their byte layout must stay frozen.
+    // activation_conditions.
+    #[serde(with = "crate::serde_pairs", default)]
     pub step_staging: HashMap<(String, i32, i32), QuestStepStaging>,
 }
 
@@ -31,61 +32,6 @@ pub struct QuestStepStaging {
 impl QuestStepStaging {
     pub fn is_empty(&self) -> bool {
         self.cast.is_empty() && self.position.is_none()
-    }
-}
-
-// Save formats through v8 predate step staging. Frozen because bincode is positional.
-#[derive(Clone, Deserialize, Debug)]
-#[cfg_attr(test, derive(Serialize))]
-pub(crate) struct AllProgressV8 {
-    pub quests: HashMap<String, Vec<Quest>>,
-    pub activation_conditions: HashMap<(String, i32, i32), ConditionExpr>,
-}
-
-impl From<AllProgressV8> for AllProgress {
-    fn from(old: AllProgressV8) -> Self {
-        Self {
-            quests: old.quests,
-            activation_conditions: old.activation_conditions,
-            step_staging: HashMap::new(),
-        }
-    }
-}
-
-#[cfg(test)]
-impl From<&AllProgress> for AllProgressV8 {
-    fn from(progress: &AllProgress) -> Self {
-        Self {
-            quests: progress.quests.clone(),
-            activation_conditions: progress.activation_conditions.clone(),
-        }
-    }
-}
-
-// Save formats through v5 stored only the quest map. Bincode is positional, so the old shape is
-// retained explicitly for migration instead of relying on serde defaults.
-#[derive(Clone, Deserialize, Debug)]
-#[cfg_attr(test, derive(Serialize))]
-pub(crate) struct AllProgressV5 {
-    pub quests: HashMap<String, Vec<Quest>>,
-}
-
-impl From<AllProgressV5> for AllProgress {
-    fn from(old: AllProgressV5) -> Self {
-        Self {
-            quests: old.quests,
-            activation_conditions: HashMap::new(),
-            step_staging: HashMap::new(),
-        }
-    }
-}
-
-#[cfg(test)]
-impl From<&AllProgress> for AllProgressV5 {
-    fn from(progress: &AllProgress) -> Self {
-        Self {
-            quests: progress.quests.clone(),
-        }
     }
 }
 
@@ -122,7 +68,8 @@ impl Default for Quest {
 pub struct QuestItem {
     pub quest_item_id: i32,
     pub quest_item_name: String,
-    pub stats_required: Option<PlayerStats>,
+    // Resources the player must hold (resource id -> amount) for the step to start.
+    pub stats_required: Option<Resources>,
     pub item_requirements: Option<Vec<Item>>,
     pub building: String,
     pub location: String,
@@ -145,19 +92,6 @@ impl Default for QuestItem {
             completed: false,
         }
     }
-}
-
-#[derive(Clone, Serialize, Deserialize, Debug)]
-pub struct QuestReward {
-    pub stats_reward: PlayerStats,
-    pub new_quests: Option<Vec<Quest>>,
-}
-
-#[derive(Clone, Serialize, Deserialize, Debug)]
-pub struct CharacterQuestChange {
-    pub love: i32,
-    pub lust: i32,
-    pub submissiveness: i32,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -185,15 +119,7 @@ pub fn get_first_quest() -> AllProgress {
             .map(|step| QuestItem {
                 quest_item_id: step.id,
                 quest_item_name: step.name.clone(),
-                stats_required: if step.required_money.is_some() || step.required_elixer.is_some() {
-                    Some(PlayerStats {
-                        money: step.required_money.unwrap_or(0),
-                        elixer: step.required_elixer.unwrap_or(0),
-                        ..PlayerStats::default()
-                    })
-                } else {
-                    None
-                },
+                stats_required: step_resource_requirements(step),
                 item_requirements: if step.required_items.is_empty() {
                     None
                 } else {
@@ -322,22 +248,32 @@ pub fn increase_progress(
     }
 }
 
-pub fn check_quest_requirements(
-    player_stats: &PlayerStats,
-    required_stats: Option<&PlayerStats>,
-) -> bool {
-    match required_stats {
-        None => true,
-        Some(required) => {
-            required.money <= player_stats.money && required.elixer <= player_stats.elixer
-        }
+// A step's resource requirements, merging the legacy money/elixer fields into the map.
+fn step_resource_requirements(step: &crate::game_config::QuestStepDefinition) -> Option<Resources> {
+    let mut required: Resources = step
+        .required_resources
+        .iter()
+        .map(|(id, amount)| (id.to_ascii_lowercase(), *amount))
+        .collect();
+    if let Some(money) = step.required_money {
+        required.entry("money".to_string()).or_insert(money);
     }
+    if let Some(elixer) = step.required_elixer {
+        required.entry("elixer".to_string()).or_insert(elixer);
+    }
+    required.retain(|_, amount| *amount > 0);
+    (!required.is_empty()).then_some(required)
 }
 
-pub fn check_item_requirements(
-    player_items: &[Item],
-    required_items: Option<&Vec<Item>>,
-) -> bool {
+pub fn check_quest_requirements(player: &Player, required: Option<&Resources>) -> bool {
+    required.is_none_or(|required| {
+        required
+            .iter()
+            .all(|(id, amount)| player.resource(id) >= *amount)
+    })
+}
+
+pub fn check_item_requirements(player_items: &[Item], required_items: Option<&Vec<Item>>) -> bool {
     if required_items.is_none() {
         return true;
     }
@@ -385,7 +321,7 @@ pub fn active_quests_at(
             if !item.building.eq_ignore_ascii_case(building)
                 || !item.location.eq_ignore_ascii_case(location)
                 || item.time != *time
-                || !check_quest_requirements(&player.player_stats, item.stats_required.as_ref())
+                || !check_quest_requirements(player, item.stats_required.as_ref())
                 || !check_item_requirements(&player.inventory, item.item_requirements.as_ref())
                 || !quest_activation_condition_met(player, owner, quest, item)
                 || (owner != "main"
@@ -481,7 +417,7 @@ pub fn add_quest_item_to_quest_with_condition(
                 *quest_id,
                 new_quest_item.quest_item_id,
             ));
-            println!("new quest item in add function: {:?}", new_quest_item);
+            log::debug!("new quest item in add function: {:?}", new_quest_item);
             target_quest.quest_item.push(new_quest_item);
             // An incomplete step on a quest flagged completed would never activate
             // (check_active_quest skips completed quests), so adding one reopens the
@@ -497,10 +433,10 @@ pub fn add_quest_item_to_quest_with_condition(
                 target_quest.active_quest_item_id = next_item_id;
             }
         } else {
-            println!("target quest not found in add function");
+            log::warn!("target quest not found in add function");
         }
     } else {
-        println!("quests not found in add function");
+        log::warn!("quests not found in add function");
     }
     if let Some(key) = activation_key {
         if let Some(condition) = activation_condition {
@@ -574,91 +510,6 @@ pub fn add_quest_to_quests_with_condition(
     }
 }
 
-#[allow(dead_code)] // Constructor API retained for game-specific quest integrations.
-pub fn new_quest_item(
-    quest_item_id: i32,
-    quest_item_name: String,
-    quest_item_requirements: Option<Vec<Item>>,
-    stats_required: Option<PlayerStats>,
-    building: String,
-    location: String,
-    time: u8,
-    initiator: String,
-) -> QuestItem {
-    QuestItem {
-        quest_item_id,
-        quest_item_name,
-        stats_required,
-        item_requirements: quest_item_requirements,
-        building,
-        location,
-        time,
-        initiator,
-        completed: false,
-    }
-}
-
-#[allow(dead_code)] // Constructor API retained for game-specific quest integrations.
-pub fn require_item(item: String, amount: i32) -> Item {
-    Item {
-        item,
-        amount,
-    }
-}
-
-#[allow(dead_code)] // Constructor API retained for game-specific quest integrations.
-pub fn require_stat(
-    money: i64,
-    _health: i64,
-    _energy: i64,
-    _intelligence: i64,
-    _strength: i64,
-    _fame: i64,
-    _loyalty: i64,
-    _infamy: i64,
-    elixer: i64,
-) -> PlayerStats {
-    PlayerStats {
-        money,
-        elixer,
-        ..PlayerStats::default() // health: health,
-                                 // energy: energy,
-                                 // intelligence: intelligence,
-                                 // strength: strength,
-                                 // fame: fame,
-                                 // loyalty: loyalty,
-                                 // infamy: infamy,
-    }
-}
-
-#[allow(dead_code)] // Constructor API retained for game-specific quest integrations.
-pub fn get_reward(
-    money: i64,
-    health: i64,
-    energy: i64,
-    intelligence: i64,
-    strength: i64,
-    fame: i64,
-    loyalty: i64,
-    infamy: i64,
-    elixer: i64,
-) -> QuestReward {
-    QuestReward {
-        stats_reward: require_stat(
-            money,
-            health,
-            energy,
-            intelligence,
-            strength,
-            fame,
-            loyalty,
-            infamy,
-            elixer,
-        ),
-        new_quests: None,
-    }
-}
-
 pub fn get_quests_for_map(player: &Player) -> HashMap<String, (String, f32, f32)> {
     let mut map_quests: HashMap<String, (String, f32, f32)> = HashMap::new();
 
@@ -713,33 +564,30 @@ mod tests {
     }
 
     #[test]
-    fn stat_requirements_enforce_money_and_elixer() {
-        let stats = PlayerStats {
-            money: 100,
-            elixer: 5,
-            max_money: 1000,
-            max_elixer: 10,
-        };
-        let affordable = PlayerStats {
-            money: 100,
-            elixer: 5,
-            ..stats.clone()
-        };
-        let too_much_money = PlayerStats {
-            money: 101,
-            elixer: 0,
-            ..stats.clone()
-        };
-        let too_much_elixer = PlayerStats {
-            money: 0,
-            elixer: 6,
-            ..stats.clone()
+    fn resource_requirements_compare_every_listed_resource() {
+        let mut player = crate::player::default_player();
+        player.set_resource("money", 100);
+        player.set_resource("elixer", 5);
+        let need = |pairs: &[(&str, i64)]| -> Resources {
+            pairs
+                .iter()
+                .map(|(id, amount)| (id.to_string(), *amount))
+                .collect()
         };
 
-        assert!(check_quest_requirements(&stats, None));
-        assert!(check_quest_requirements(&stats, Some(&affordable)));
-        assert!(!check_quest_requirements(&stats, Some(&too_much_money)));
-        assert!(!check_quest_requirements(&stats, Some(&too_much_elixer)));
+        assert!(check_quest_requirements(&player, None));
+        assert!(check_quest_requirements(
+            &player,
+            Some(&need(&[("money", 100), ("elixer", 5)]))
+        ));
+        assert!(!check_quest_requirements(
+            &player,
+            Some(&need(&[("money", 101)]))
+        ));
+        assert!(!check_quest_requirements(
+            &player,
+            Some(&need(&[("elixer", 6)]))
+        ));
     }
 
     #[test]
@@ -779,13 +627,8 @@ mod tests {
         let quest = &player.all_quests.quests["main"][0];
         assert!(!quest.completed);
         assert_eq!(quest.active_quest_item_id, 1);
-        let found = check_active_quest(
-            &player,
-            &"mina_home".to_string(),
-            &"living_room".to_string(),
-            &2,
-        )
-        .expect("new step should activate");
+        let found = check_active_quest(&player, "mina_home", "living_room", &2)
+            .expect("new step should activate");
         assert_eq!(found.quest_item_id, 1);
         assert_eq!(found.initiator, "mina");
     }

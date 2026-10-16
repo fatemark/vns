@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -13,27 +12,45 @@ const DEFAULT_MUSIC_FADE_SECONDS: f32 = 0.6;
 const VOICE_DUCK_LEVEL: f32 = 0.38;
 const DUCK_RESPONSE_PER_SECOND: f32 = 8.0;
 
-#[derive(Clone, Debug, Hash, Eq, PartialEq)]
-pub enum MusicType {
-    Dark,
-    Energetic,
-    Excited,
-    Happy,
-    Sad,
-    None,
-}
+// A music cue: an id from presentation.json `music.tracks`, or `none` for silence. Scripts pick
+// cues with `$music <id>`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MusicType(String);
 
 impl MusicType {
+    pub const SILENCE: &'static str = "none";
+
+    /// The cue for a configured track id (or `none`); `None` for an unknown id.
     pub fn from_config_id(id: &str) -> Option<Self> {
-        match id {
-            "dark" => Some(Self::Dark),
-            "energetic" => Some(Self::Energetic),
-            "excited" => Some(Self::Excited),
-            "happy" => Some(Self::Happy),
-            "sad" => Some(Self::Sad),
-            "none" => Some(Self::None),
-            _ => None,
+        let id = id.trim().to_ascii_lowercase();
+        if id == Self::SILENCE
+            || crate::game_config::get()
+                .presentation
+                .music
+                .tracks
+                .contains_key(&id)
+        {
+            Some(Self(id))
+        } else {
+            None
         }
+    }
+
+    pub fn silence() -> Self {
+        Self(Self::SILENCE.to_string())
+    }
+
+    pub fn is_silence(&self) -> bool {
+        self.0 == Self::SILENCE
+    }
+
+    pub fn id(&self) -> &str {
+        &self.0
+    }
+
+    #[cfg(test)]
+    pub fn named(id: &str) -> Self {
+        Self(id.to_string())
     }
 }
 
@@ -244,7 +261,7 @@ impl AudioManager {
             if video.source.stopped() {
                 if video.looped {
                     if let Err(error) = video.source.play(ctx) {
-                        eprintln!("failed to restart looping movie audio: {}", error);
+                        log::warn!("failed to restart looping movie audio: {}", error);
                         self.video_audio = None;
                     }
                 } else {
@@ -289,7 +306,7 @@ impl AudioManager {
             if fade.elapsed >= fade.duration {
                 if let Some(mut outgoing) = self.outgoing_music.take() {
                     if let Err(error) = outgoing.stop(ctx) {
-                        eprintln!("failed to stop faded music: {}", error);
+                        log::warn!("failed to stop faded music: {}", error);
                     }
                 }
                 self.music_fade = None;
@@ -300,7 +317,7 @@ impl AudioManager {
             if fade.elapsed >= fade.duration {
                 if let Some(mut outgoing) = self.outgoing_ambience.take() {
                     if let Err(error) = outgoing.source.stop(ctx) {
-                        eprintln!("failed to stop faded ambience: {}", error);
+                        log::warn!("failed to stop faded ambience: {}", error);
                     }
                 }
                 self.ambience_fade = None;
@@ -351,7 +368,7 @@ impl AudioManager {
             return Ok(());
         }
 
-        let disk_path = Path::new("resources").join(runtime_path.trim_start_matches('/'));
+        let disk_path = crate::paths::game_path(&runtime_path);
         let (sender, receiver) = mpsc::channel();
         let worker_path = disk_path.clone();
         let worker = std::thread::Builder::new()
@@ -399,7 +416,7 @@ impl AudioManager {
             Ok(bytes) => {
                 let data = SoundData::from_bytes(&bytes);
                 if !data.can_play() {
-                    eprintln!(
+                    log::warn!(
                         "ambient audio '{}' could not be decoded",
                         pending.runtime_path
                     );
@@ -409,12 +426,12 @@ impl AudioManager {
                 self.cache
                     .insert(pending.runtime_path.clone(), data.clone());
                 if let Err(error) = self.start_ambience(ctx, pending.runtime_path, data) {
-                    eprintln!("could not start location ambience: {}", error);
+                    log::warn!("could not start location ambience: {}", error);
                     self.fail_ambience(ctx);
                 }
             }
             Err(error) => {
-                eprintln!("could not load location ambience: {}", error);
+                log::warn!("could not load location ambience: {}", error);
                 self.fail_ambience(ctx);
             }
         }
@@ -425,7 +442,7 @@ impl AudioManager {
         self.update_music_policy();
         self.fade_to_ambience(None);
         if let Err(error) = self.restore_base_music_if_automatic(ctx) {
-            eprintln!("could not restore music after ambience failure: {}", error);
+            log::warn!("could not restore music after ambience failure: {}", error);
         }
     }
 
@@ -541,7 +558,7 @@ impl AudioManager {
     }
 
     fn set_music_source(&mut self, ctx: &mut Context, cue: MusicType) -> GameResult {
-        if cue == MusicType::None {
+        if cue.is_silence() {
             return self.stop_music_with_fade();
         }
         if self.active_music.as_ref() == Some(&cue)
@@ -790,7 +807,7 @@ impl AudioManager {
     pub fn preload<'a>(&mut self, ctx: &mut Context, paths: impl IntoIterator<Item = &'a str>) {
         for path in paths {
             if let Err(error) = self.load_data(ctx, path) {
-                eprintln!("failed to preload audio '{}': {}", path, error);
+                log::warn!("failed to preload audio '{}': {}", path, error);
             }
         }
     }
@@ -804,7 +821,7 @@ impl AudioManager {
     }
 
     fn start_initial_music(&mut self, ctx: &mut Context, cue: MusicType) -> GameResult {
-        if cue == MusicType::None {
+        if cue.is_silence() {
             return Ok(());
         }
         let path = self.music_paths.get(&cue).cloned().ok_or_else(|| {
@@ -961,7 +978,7 @@ fn music_policy_targets(
     } else {
         1.0
     };
-    let ambience_volume = if dialogue_override.is_some_and(|cue| *cue != MusicType::None) {
+    let ambience_volume = if dialogue_override.is_some_and(|cue| !cue.is_silence()) {
         clamp_volume(ambience_under_dialogue_music)
     } else {
         1.0
@@ -996,11 +1013,11 @@ mod tests {
             (0.0, 1.0)
         );
         assert_eq!(
-            music_policy_targets(true, true, Some(&MusicType::Happy), true, 0.35),
+            music_policy_targets(true, true, Some(&MusicType::named("happy")), true, 0.35),
             (1.0, 0.35)
         );
         assert_eq!(
-            music_policy_targets(true, true, Some(&MusicType::None), true, 0.35),
+            music_policy_targets(true, true, Some(&MusicType::silence()), true, 0.35),
             (1.0, 1.0)
         );
         assert_eq!(
@@ -1013,18 +1030,18 @@ mod tests {
     fn manual_ambience_overrides_and_then_restores_location_resolution() {
         assert_eq!(
             resolved_ambience_runtime_path(
-                Some("school"),
-                Some("school_entrance"),
+                Some("cottage"),
+                Some("den"),
                 0,
-                Some("ardulin/hall_council.wav"),
+                Some("harbor/gulls.wav"),
             )
             .as_deref(),
-            Some("/sounds/ambient/ardulin/hall_council.wav")
+            Some("/sounds/ambient/harbor/gulls.wav")
         );
         assert_eq!(
-            resolved_ambience_runtime_path(Some("school"), Some("school_entrance"), 0, None,)
+            resolved_ambience_runtime_path(Some("cottage"), Some("den"), 0, None)
                 .as_deref(),
-            Some("/sounds/ambient/school/inside_school.wav")
+            Some("/sounds/ambient/room.wav")
         );
     }
 
@@ -1035,7 +1052,7 @@ mod tests {
             (0.0, 1.0)
         );
         assert_eq!(
-            music_policy_targets(false, false, Some(&MusicType::Happy), true, 0.35),
+            music_policy_targets(false, false, Some(&MusicType::named("happy")), true, 0.35),
             (1.0, 0.35)
         );
         assert_eq!(

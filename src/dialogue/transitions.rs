@@ -11,60 +11,161 @@ pub(crate) fn music_at_or_before(dialogues: &[Dialogue], index: usize) -> Option
         .next_back()
 }
 
-// Where to go after advancing past `current`: the first jump whose condition passes, resolved by
-// label search (labels live on Dialogue so they survive choice splices). None = fall through +1.
-// $call pushes the fall-through index onto `call_stack` before jumping; $return pops it.
-pub(crate) fn evaluate_flow(
+/// Where the reader goes next: a line, starting with its `first_op`-th arrival directive (non-zero
+/// only when a `$call` made from an arrival directive returns).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CallFrame {
+    pub(crate) line: usize,
+    pub(crate) first_op: usize,
+}
+
+impl CallFrame {
+    pub(crate) fn line(line: usize) -> Self {
+        Self { line, first_op: 0 }
+    }
+}
+
+// Most lines a single step may pass through (arrival jumps chaining into each other) before the
+// step is treated as a jump loop.
+const MAX_FLOW_STEPS: usize = 10_000;
+
+// Where one jump leads when its condition passes. `$call` records `return_to`.
+fn jump_destination(
+    jump: &DialogueJump,
     dialogues: &[Dialogue],
-    current: usize,
     player: &Player,
-    call_stack: &mut Vec<usize>,
-) -> Option<usize> {
-    for jump in &dialogues[current].jumps {
-        let passes = match &jump.condition {
-            None => true,
-            Some(condition) => condition.eval(player),
-        };
-        if !passes {
-            continue;
-        }
-        match &jump.target {
-            FlowTarget::Return => match call_stack.pop() {
-                Some(return_index) if return_index < dialogues.len() => return Some(return_index),
-                Some(_) => {
-                    println!("script warning: $return target is past the end of the script");
-                    return None;
+    call_stack: &mut Vec<CallFrame>,
+    return_to: CallFrame,
+) -> Option<CallFrame> {
+    if !jump
+        .condition
+        .as_ref()
+        .is_none_or(|condition| condition.eval(player))
+    {
+        return None;
+    }
+    match &jump.target {
+        FlowTarget::Return => match call_stack.pop() {
+            Some(frame) if frame.line <= dialogues.len() => Some(frame),
+            Some(_) => {
+                log::warn!("script: $return target is past the end of the script");
+                None
+            }
+            None => {
+                log::warn!("script: $return with no matching $call (falling through)");
+                None
+            }
+        },
+        FlowTarget::Index(index) => Some(CallFrame::line(*index)),
+        FlowTarget::Label(label) | FlowTarget::Call(label) => {
+            match dialogues
+                .iter()
+                .position(|d| d.label.as_deref() == Some(label.as_str()))
+            {
+                Some(index) => {
+                    if matches!(jump.target, FlowTarget::Call(_)) {
+                        call_stack.push(return_to);
+                    }
+                    Some(CallFrame::line(index))
                 }
                 None => {
-                    println!("script warning: $return with no matching $call (falling through)");
-                    return None;
-                }
-            },
-            FlowTarget::Label(label) | FlowTarget::Call(label) => {
-                if let Some(index) = dialogues
-                    .iter()
-                    .position(|d| d.label.as_deref() == Some(label.as_str()))
-                {
-                    if matches!(jump.target, FlowTarget::Call(_)) {
-                        call_stack.push(current + 1);
-                    }
-                    return Some(index);
-                } else {
-                    println!("script warning: jump label '{}' not found", label);
+                    log::warn!("script: jump label '{}' not found", label);
+                    None
                 }
             }
         }
     }
+}
+
+// Runs one `$set` or effect.
+fn run_op(
+    op: &LineOp,
+    player: &mut Player,
+    apply_effect: &mut dyn FnMut(&ScriptEffect, &mut Player),
+) {
+    match op {
+        LineOp::Set(set) => apply_variable_sets(std::slice::from_ref(set), player),
+        LineOp::Effect(effect) => apply_effect(effect, player),
+        LineOp::Jump(_) => {}
+    }
+}
+
+/// Leaves line `current`: its `$set`s and effects run in source order, then the first passing
+/// jump is taken (or the reader falls through to the next line). Returns where the reader goes;
+/// [`arrive`] then runs that line's arrival directives.
+pub(crate) fn leave_line(
+    dialogues: &[Dialogue],
+    current: usize,
+    player: &mut Player,
+    call_stack: &mut Vec<CallFrame>,
+    apply_effect: &mut dyn FnMut(&ScriptEffect, &mut Player),
+) -> CallFrame {
+    let line = &dialogues[current];
+    for op in &line.on_leave {
+        run_op(op, player, apply_effect);
+    }
+    let fall_through = CallFrame::line(current + 1);
+    line.jumps
+        .iter()
+        .find_map(|jump| jump_destination(jump, dialogues, player, call_stack, fall_through))
+        .unwrap_or(fall_through)
+}
+
+/// Arrives at `destination`: its arrival directives run in order, and a passing jump among them
+/// moves the reader on at once. Returns the line that ends up shown, or `None` when the script
+/// has ended.
+pub(crate) fn arrive(
+    dialogues: &[Dialogue],
+    destination: CallFrame,
+    player: &mut Player,
+    call_stack: &mut Vec<CallFrame>,
+    apply_effect: &mut dyn FnMut(&ScriptEffect, &mut Player),
+) -> Option<usize> {
+    let mut at = destination;
+    'arrival: for _ in 0..MAX_FLOW_STEPS {
+        let line = dialogues.get(at.line)?;
+        for (op_index, op) in line.on_enter.iter().enumerate().skip(at.first_op) {
+            match op {
+                LineOp::Jump(jump) => {
+                    let return_to = CallFrame {
+                        line: at.line,
+                        first_op: op_index + 1,
+                    };
+                    if let Some(next) =
+                        jump_destination(jump, dialogues, player, call_stack, return_to)
+                    {
+                        at = next;
+                        continue 'arrival;
+                    }
+                }
+                other => run_op(other, player, apply_effect),
+            }
+        }
+        return Some(at.line);
+    }
+    log::warn!(
+        "script: stopped after {} arrival jumps in a row (jump loop?)",
+        MAX_FLOW_STEPS
+    );
     None
 }
 
-// Back follows the route the player actually saw. Falling back to the adjacent raw index keeps
-// Back useful immediately after loading an older save, which has no in-memory navigation trail.
-pub(crate) fn previous_visited_dialogue(
-    current: usize,
-    navigation_history: &mut Vec<usize>,
-) -> Option<usize> {
-    navigation_history.pop().or_else(|| current.checked_sub(1))
+/// The jumps a line can take when the reader leaves it or arrives at it, for analysis.
+pub(crate) fn line_jumps(line: &Dialogue) -> impl Iterator<Item = &DialogueJump> {
+    line.jumps
+        .iter()
+        .chain(line.on_enter.iter().filter_map(|op| match op {
+            LineOp::Jump(jump) => Some(jump),
+            _ => None,
+        }))
+}
+
+/// Every `$set` and effect written on a line (leaving and arriving), for analysis.
+pub(crate) fn line_ops(line: &Dialogue) -> impl Iterator<Item = &LineOp> {
+    line.on_leave
+        .iter()
+        .chain(line.on_enter.iter())
+        .filter(|op| !matches!(op, LineOp::Jump(_)))
 }
 
 pub(crate) fn transition_is_fading_out(
@@ -127,20 +228,10 @@ pub fn location_background_path(
     time: u8,
     day_background_overrides: &[String],
 ) -> String {
-    let variant = if crate::game_config::is_day(time)
-        || day_background_overrides
-            .iter()
-            .any(|override_building| override_building == building)
-    {
-        "default"
-    } else {
-        "night"
-    };
-    format!(
-        "/locations/{}/{}/{}.webp",
-        building.to_lowercase(),
-        location.to_lowercase(),
-        variant
+    crate::game_config::location_background(
+        building,
+        location,
+        crate::game_config::art_variant(time, building, day_background_overrides),
     )
 }
 

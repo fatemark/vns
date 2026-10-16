@@ -15,6 +15,8 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
 $OutBase = if ($env:PACKAGE_OUT) { $env:PACKAGE_OUT } else { Join-Path $RepoRoot "target\package" }
+# The game is read from resources\ unless the GAME_ROOT environment variable names another folder.
+$GameRoot = if ($env:GAME_ROOT) { $env:GAME_ROOT } else { "resources" }
 
 Write-Host "==> building release binary"
 cargo build --release
@@ -22,11 +24,11 @@ if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
 Write-Host "==> exporting used-asset manifest"
 $ManifestPath = Join-Path $OutBase "used_assets.json"
-& target\release\game.exe --export-assets $ManifestPath
+& target\release\game.exe --game $GameRoot --export-assets $ManifestPath
 if ($LASTEXITCODE -ne 0) { throw "asset export failed" }
 $Manifest = Get-Content $ManifestPath -Raw | ConvertFrom-Json
 
-$Presentation = Get-Content "resources\game\presentation.json" -Raw | ConvertFrom-Json
+$Presentation = Get-Content (Join-Path $GameRoot "game\presentation.json") -Raw | ConvertFrom-Json
 $Title = $Presentation.window.title
 
 $Stage = Join-Path $OutBase "windows\$Title"
@@ -36,13 +38,14 @@ New-Item -ItemType Directory -Force $Stage | Out-Null
 Write-Host "==> staging binary and $($Manifest.file_count) asset files into $Stage"
 Copy-Item "target\release\game.exe" (Join-Path $Stage "$Title.exe")
 $CreatedDirs = New-Object 'System.Collections.Generic.HashSet[string]'
+# Manifest paths are relative to the game root; the shipped game reads them from resources\.
 foreach ($File in $Manifest.files) {
-    $Destination = Join-Path $Stage ($File -replace '/', '\')
+    $Destination = Join-Path (Join-Path $Stage "resources") ($File -replace '/', '\')
     $DestinationDir = Split-Path -Parent $Destination
     if ($CreatedDirs.Add($DestinationDir) -and -not (Test-Path $DestinationDir)) {
         New-Item -ItemType Directory -Force $DestinationDir | Out-Null
     }
-    [System.IO.File]::Copy((Join-Path $RepoRoot ($File -replace '/', '\')), $Destination, $true)
+    [System.IO.File]::Copy((Join-Path $Manifest.root ($File -replace '/', '\')), $Destination, $true)
 }
 
 Write-Host "==> bundling FFmpeg DLLs"
@@ -65,7 +68,7 @@ function Get-MissingFiles($Output) {
         if ("$_" -match ' file (.+)$') { $Matches[1] }
     } | Sort-Object -Unique)
 }
-$DevMissing = Get-MissingFiles (& target\release\game.exe --lint)
+$DevMissing = Get-MissingFiles (& target\release\game.exe --game $GameRoot --lint)
 if ($LASTEXITCODE -ne 0) { throw "lint failed in the dev tree; fix scripts before packaging" }
 Push-Location $Stage
 try {

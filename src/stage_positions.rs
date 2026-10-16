@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 use std::sync::{OnceLock, RwLock};
 
 use crate::world::Position;
@@ -7,7 +6,9 @@ use crate::world::Position;
 // Named character stage positions, shared by every location. Coordinates are fractions of the
 // viewport (0..1), so a position means the same screen spot regardless of the background image
 // or its resolution. WorldState converts to background-pixel space at construction.
-pub const CONFIG_PATH: &str = "resources/game/stage_positions.json";
+pub fn config_path() -> std::path::PathBuf {
+    crate::paths::game_path("game/stage_positions.json")
+}
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct StagePosition {
@@ -63,7 +64,7 @@ fn builtin_config() -> StagePositionsConfig {
 fn store() -> &'static RwLock<StagePositionsConfig> {
     static STORE: OnceLock<RwLock<StagePositionsConfig>> = OnceLock::new();
     STORE.get_or_init(|| {
-        let config = match std::fs::read_to_string(CONFIG_PATH) {
+        let config = match std::fs::read_to_string(config_path()) {
             Ok(content) => match serde_json::from_str::<StagePositionsConfig>(&content) {
                 Ok(mut config) => {
                     if config.positions.is_empty() {
@@ -72,13 +73,13 @@ fn store() -> &'static RwLock<StagePositionsConfig> {
                     config
                 }
                 Err(error) => {
-                    println!("Error parsing {}: {}", CONFIG_PATH, error);
+                    log::warn!("Error parsing {}: {}", config_path().display(), error);
                     builtin_config()
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => builtin_config(),
             Err(error) => {
-                println!("Error reading {}: {}", CONFIG_PATH, error);
+                log::warn!("Error reading {}: {}", config_path().display(), error);
                 builtin_config()
             }
         };
@@ -154,7 +155,7 @@ pub fn resolve(requested: Option<&str>, used: &mut Vec<String>) -> (String, Posi
         .position(|position| position.name.eq_ignore_ascii_case(wanted))
         .unwrap_or_else(|| {
             if requested.is_some() {
-                println!(
+                log::warn!(
                     "Unknown stage position '{}', falling back to '{}'",
                     wanted, config.default
                 );
@@ -223,17 +224,17 @@ pub fn create_from(template: &str) -> String {
 
 pub fn save_to_disk() {
     let config = store().read().unwrap();
-    if let Some(dir) = Path::new(CONFIG_PATH).parent() {
+    if let Some(dir) = config_path().parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     match serde_json::to_string_pretty(&*config) {
         Ok(json) => {
-            if let Err(error) = std::fs::write(CONFIG_PATH, json + "\n") {
-                println!("Error writing {}: {}", CONFIG_PATH, error);
+            if let Err(error) = std::fs::write(config_path(), json + "\n") {
+                log::warn!("Error writing {}: {}", config_path().display(), error);
             } else {
-                println!("Saved stage positions to {}", CONFIG_PATH);
+                log::info!("Saved stage positions to {}", config_path().display());
             }
         }
-        Err(error) => println!("Error serializing stage positions: {}", error),
+        Err(error) => log::warn!("Error serializing stage positions: {}", error),
     }
 }

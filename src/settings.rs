@@ -3,8 +3,23 @@ use std::sync::{LazyLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
-const SETTINGS_PATH: &str = "settings.json";
-const DEVELOPER_CONFIG_PATH: &str = "developer_config.json";
+// Player preferences belong to the player, so they live in the user directory.
+fn settings_path() -> std::path::PathBuf {
+    crate::paths::user_path("settings.json")
+}
+
+// Development tuning belongs to the game being tuned: `<game root>/developer_config.json`.
+// Older checkouts kept it in the working directory; keep reading (and writing) that file when it
+// is the only one present so existing tuning is never lost.
+fn developer_config_path() -> std::path::PathBuf {
+    let in_game = crate::paths::game_path("developer_config.json");
+    let legacy = std::path::PathBuf::from("developer_config.json");
+    if !in_game.exists() && legacy.is_file() {
+        legacy
+    } else {
+        in_game
+    }
+}
 
 fn default_volume() -> f32 {
     1.0
@@ -16,8 +31,8 @@ fn default_auto_advance_delay() -> f32 {
     2.0
 }
 
-// Player-facing preferences, persisted to settings.json next to the executable's working dir
-// (not part of any save file). Every field needs a serde default so old settings files keep
+// Player-facing preferences, persisted to settings.json in the user directory (not part of any
+// save file). Every field needs a serde default so old settings files keep
 // loading as new fields are added.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct GameSettings {
@@ -214,7 +229,7 @@ impl Default for GameSettings {
 static SETTINGS: LazyLock<RwLock<GameSettings>> = LazyLock::new(|| RwLock::new(load_settings()));
 static DEVELOPER_CONFIG: LazyLock<RwLock<DeveloperConfig>> = LazyLock::new(|| {
     RwLock::new(
-        std::fs::read_to_string(DEVELOPER_CONFIG_PATH)
+        std::fs::read_to_string(developer_config_path())
             .ok()
             .and_then(|contents| serde_json::from_str(&contents).ok())
             .unwrap_or_default(),
@@ -222,7 +237,7 @@ static DEVELOPER_CONFIG: LazyLock<RwLock<DeveloperConfig>> = LazyLock::new(|| {
 });
 
 fn load_settings() -> GameSettings {
-    match std::fs::read_to_string(SETTINGS_PATH) {
+    match std::fs::read_to_string(settings_path()) {
         Ok(contents) => serde_json::from_str(&contents).unwrap_or_default(),
         Err(_) => GameSettings::default(),
     }
@@ -245,15 +260,16 @@ pub fn update_developer_config(f: impl FnOnce(&mut DeveloperConfig)) {
     let json = match serde_json::to_string_pretty(&snapshot) {
         Ok(json) => json,
         Err(err) => {
-            eprintln!("failed to serialize developer config: {}", err);
+            log::warn!("failed to serialize developer config: {}", err);
             return;
         }
     };
-    let tmp_path = format!("{}.tmp", DEVELOPER_CONFIG_PATH);
-    if let Err(err) = std::fs::write(&tmp_path, &json)
-        .and_then(|_| std::fs::rename(&tmp_path, DEVELOPER_CONFIG_PATH))
+    let path = developer_config_path();
+    let tmp_path = path.with_extension("json.tmp");
+    if let Err(err) =
+        std::fs::write(&tmp_path, &json).and_then(|_| std::fs::rename(&tmp_path, &path))
     {
-        eprintln!("failed to write developer config: {}", err);
+        log::warn!("failed to write developer config: {}", err);
     }
 }
 
@@ -267,15 +283,16 @@ pub fn update_settings(f: impl FnOnce(&mut GameSettings)) {
     let json = match serde_json::to_string_pretty(&snapshot) {
         Ok(json) => json,
         Err(err) => {
-            eprintln!("failed to serialize settings: {}", err);
+            log::warn!("failed to serialize settings: {}", err);
             return;
         }
     };
-    let tmp_path = format!("{}.tmp", SETTINGS_PATH);
+    let path = settings_path();
+    let tmp_path = path.with_extension("json.tmp");
     if let Err(err) =
-        std::fs::write(&tmp_path, &json).and_then(|_| std::fs::rename(&tmp_path, SETTINGS_PATH))
+        std::fs::write(&tmp_path, &json).and_then(|_| std::fs::rename(&tmp_path, &path))
     {
-        eprintln!("failed to write settings: {}", err);
+        log::warn!("failed to write settings: {}", err);
     }
 }
 

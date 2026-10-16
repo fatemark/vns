@@ -1,15 +1,18 @@
 # Example project — "The Island"
 
 A complete, runnable game project for this engine. The engine loads a game from
-`resources/` (relative to the working directory), which is intentionally not
-tracked by git — engine updates via `git pull` never touch your game data.
+`--game <dir>`, or from `resources/` (relative to the working directory) by
+default, which is intentionally not tracked by git — engine updates via
+`git pull` never touch your game data.
 
 ## Quick start
 
 ```sh
-cp -r resources_example resources
-cargo run
+cargo run -- --game resources_example
 ```
+
+To start your own game from it, copy it (`cp -r resources_example resources`)
+and run `cargo run`.
 
 That's it: the game compiles and boots to the home page with no edits. Start a
 new game and you get a short two-scene story that exercises most of the
@@ -29,14 +32,20 @@ engine's systems.
   scene completes the quest and sends a completion phone message.
 - **World navigation** — arrow gateways between two locations
   (`locations/cottage/*/gateways/`), the facade exit, and the tile-map
-  overworld (`maps/island.json` + `tiles/`).
+  overworld (`maps/island.json` + `tiles/`). Switching
+  `world_rules.json` `overworld_mode` to `pin_map` or `location` swaps the
+  overworld for a clickable picture or a plain location; see
+  [game/README.md](game/README.md).
 - **The phone** — messages with response options, contacts, wallpaper, and the
   save/progress apps.
 - **A configured minigame** — `game/minigames/traffic_runner.json`, offered as
   an optional choice in Ava's scene.
+- **Game-defined vocabulary** — the money and elixer resources, the
+  character stats and the music cues are all declared in
+  `game/presentation.json`; the engine has no built-in names for them.
 - **Ambience and music** — per-building/location ambient loops
-  (`game/ambience.json`) and the five engine music cues (all mapped to one
-  placeholder track).
+  (`game/ambience.json`) and five music cues (all mapped to one placeholder
+  track).
 - **A configured home page** — engine-drawn title, glass buttons, and a
   background with a transparent zone the looping video panel shows through.
   Every layer is optional (see the Home page section of
@@ -72,9 +81,9 @@ The engine validates all configuration at startup and refuses to boot on
 errors, with diagnostics. For fast iteration run the headless checks:
 
 ```sh
-cargo run -- --lint
-cargo run -- --playthrough
-cargo run -- --check-dialogue
+cargo run -- --game resources_example --lint
+cargo run -- --game resources_example --playthrough
+cargo run -- --game resources_example --check-dialogue
 ```
 
 All three pass on this example as shipped.

@@ -1,48 +1,101 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::reward::Consequence;
 
-#[derive(Clone, Serialize, Deserialize, Debug)]
-
+// Per-character progress, keyed by the character's (lowercase) id from characters.json. Look
+// characters up through `find`/`find_mut`, which also accept an alias or the display name.
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
 pub struct AllCharacterStats {
     pub characters: HashMap<String, CharacterStats>,
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
 pub struct CharacterStats {
+    // Display name, kept for the phone UI.
     pub character: String,
     pub character_progress: i32,
     pub phone_number: bool,
     pub color: [f32; 4],
     pub working: Option<String>,
     pub quality: Option<u8>,
-    pub change_stats: CharacterChangeStats,
+    // Value of every stat declared in presentation.json `stats`, by stat id.
+    #[serde(alias = "change_stats", default)]
+    pub stats: BTreeMap<String, i32>,
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug)]
-pub struct CharacterChangeStats {
-    pub love: i32,
-    pub lust: i32,
-    pub energy: i32,
-    pub submissiveness: i32,
+impl CharacterStats {
+    pub fn stat(&self, stat: &str) -> i32 {
+        self.stats
+            .get(&stat.to_ascii_lowercase())
+            .copied()
+            .unwrap_or_else(|| crate::game_config::stat_default(stat))
+    }
+
+    /// Adds `delta` to a stat, clamped to the stat's configured limits. Returns the applied
+    /// change.
+    pub fn change_stat(&mut self, stat: &str, delta: i32) -> i32 {
+        let stat = stat.to_ascii_lowercase();
+        let (min, max) = crate::game_config::stat_limits(&stat);
+        let before = self.stat(&stat);
+        let after = before.saturating_add(delta).clamp(min, max);
+        self.stats.insert(stat, after);
+        after - before
+    }
 }
 
-impl Default for CharacterStats {
-    fn default() -> Self {
-        CharacterStats {
-            character: "".to_string(),
-            character_progress: 0,
-            phone_number: false,
-            color: [255.0, 255.0, 255.0, 1.0],
-            working: None,
-            quality: None,
-            change_stats: CharacterChangeStats {
-                love: 0,
-                lust: 0,
-                energy: 60,
-                submissiveness: 0,
-            },
+impl AllCharacterStats {
+    pub fn find(&self, who: &str) -> Option<&CharacterStats> {
+        let key = self.key_for(who)?;
+        self.characters.get(&key)
+    }
+
+    pub fn find_mut(&mut self, who: &str) -> Option<&mut CharacterStats> {
+        let key = self.key_for(who)?;
+        self.characters.get_mut(&key)
+    }
+
+    // The map key for an id, alias or display name.
+    fn key_for(&self, who: &str) -> Option<String> {
+        if let Some(id) = crate::game_config::character_id(who) {
+            if self.characters.contains_key(&id) {
+                return Some(id);
+            }
+        }
+        self.characters
+            .iter()
+            .find(|(key, stats)| key.eq_ignore_ascii_case(who) || stats.character.eq_ignore_ascii_case(who))
+            .map(|(key, _)| key.clone())
+    }
+
+    /// Characters whose phone number the player has, in characters.json order.
+    pub fn contacts(&self) -> Vec<&CharacterStats> {
+        crate::game_config::get()
+            .characters
+            .characters
+            .iter()
+            .filter_map(|definition| self.characters.get(&definition.id.to_ascii_lowercase()))
+            .filter(|stats| stats.phone_number)
+            .collect()
+    }
+
+    /// Adds characters and stats introduced to the configuration after a save was made, and
+    /// clamps values to changed limits.
+    pub fn reconcile_with_config(&mut self) {
+        let defaults = make_default_progress();
+        for (id, default) in defaults.characters {
+            let entry = self.characters.entry(id).or_insert_with(|| default.clone());
+            entry.character = default.character.clone();
+            for (stat, value) in default.stats {
+                entry.stats.entry(stat).or_insert(value);
+            }
+            let stats: Vec<String> = entry.stats.keys().cloned().collect();
+            for stat in stats {
+                let (min, max) = crate::game_config::stat_limits(&stat);
+                if let Some(value) = entry.stats.get_mut(&stat) {
+                    *value = (*value).clamp(min, max);
+                }
+            }
         }
     }
 }
@@ -59,28 +112,40 @@ pub fn get_all_characters() -> Vec<String> {
 }
 
 pub fn make_default_progress() -> AllCharacterStats {
-    let characters = crate::game_config::get()
+    let config = crate::game_config::get();
+    let characters = config
         .characters
         .characters
         .iter()
         .filter(|definition| definition.tracked)
         .map(|definition| {
-            let stats = &definition.stats;
+            let configured = &definition.stats;
+            let stats = config
+                .presentation
+                .stats
+                .iter()
+                .map(|stat| {
+                    let id = stat.id.to_ascii_lowercase();
+                    let value = configured
+                        .values
+                        .iter()
+                        .find(|(key, _)| key.eq_ignore_ascii_case(&id))
+                        .map(|(_, value)| *value)
+                        .unwrap_or_else(|| crate::game_config::stat_default(&id));
+                    let (min, max) = crate::game_config::stat_limits(&id);
+                    (id, value.clamp(min, max))
+                })
+                .collect();
             (
-                definition.display_name.clone(),
+                definition.id.to_ascii_lowercase(),
                 CharacterStats {
                     character: definition.display_name.clone(),
-                    character_progress: stats.progress,
+                    character_progress: configured.progress,
                     phone_number: definition.initially_contactable,
                     color: definition.color,
-                    working: stats.working.clone(),
-                    quality: stats.quality,
-                    change_stats: CharacterChangeStats {
-                        love: stats.love,
-                        lust: stats.lust,
-                        energy: stats.energy,
-                        submissiveness: stats.submissiveness,
-                    },
+                    working: configured.working.clone(),
+                    quality: configured.quality,
+                    stats,
                 },
             )
         })
@@ -89,107 +154,46 @@ pub fn make_default_progress() -> AllCharacterStats {
 }
 
 pub fn set_number_true(character: &str, all_character_stats: &mut AllCharacterStats) {
-    let character_lowercase = character.to_lowercase();
-    if let Some((_, stats)) = all_character_stats
-        .characters
-        .iter_mut()
-        .find(|(key, _)| key.to_lowercase() == character_lowercase)
-    {
+    if let Some(stats) = all_character_stats.find_mut(character) {
         stats.phone_number = true;
     }
 }
 
-#[allow(dead_code)] // Public mutation helper retained for game-specific progress effects.
-pub fn set_color<'a>(
-    character: &str,
-    color: [f32; 4],
-    all_character_stats: &'a mut AllCharacterStats,
-) -> &'a AllCharacterStats {
-    all_character_stats
-        .characters
-        .get_mut(character)
-        .unwrap()
-        .color = color;
-    all_character_stats
-}
-
 pub fn check_color(character: &str, all_character_stats: &AllCharacterStats) -> [f32; 4] {
-    let character_lowercase = character.to_lowercase();
     all_character_stats
-        .characters
-        .iter()
-        .find(|(key, _)| key.to_lowercase() == character_lowercase)
-        .map(|(_, stats)| stats.color)
+        .find(character)
+        .map(|stats| stats.color)
         .unwrap_or([255.0, 255.0, 255.0, 1.0]) // Default white color if character not found
 }
 
+/// Applies resolved (already rolled) stat changes. Returns the change actually applied per
+/// (character id, stat), after clamping to each stat's limits. Unknown characters or stats are
+/// reported and skipped; the linter rejects them in scripts.
 pub fn apply_consequences(
     all_character_stats: &mut AllCharacterStats,
-    consequences: Vec<Consequence>,
-) {
-    // Group consequences by character and stat type
-    let mut grouped_changes: HashMap<String, HashMap<String, i32>> = HashMap::new();
-
-    // Combine consequences for each character by stat type
+    consequences: &[Consequence],
+) -> Vec<((String, String), i32)> {
+    let mut applied = Vec::new();
     for consequence in consequences {
-        let stat_changes = grouped_changes
-            .entry(consequence.character.clone())
-            .or_default();
-
-        let current_change = stat_changes.entry(consequence.stat.clone()).or_insert(0);
-        *current_change += consequence.change;
-    }
-
-    // Apply combined changes to character stats
-    for (character, stat_changes) in grouped_changes {
-        // Case-insensitive character lookup
-        let character_lowercase = character.to_lowercase();
-        let existing_character = all_character_stats
-            .characters
-            .keys()
-            .find(|key| key.to_lowercase() == character_lowercase)
-            .cloned();
-
-        // Dialogue scripts should never create schema entries through a typo. Character
-        // registration belongs to game-data initialization, not consequence application.
-        if existing_character.is_none() {
-            eprintln!(
-                "dialogue consequence references unknown character '{}'",
-                character
+        if !crate::game_config::is_stat(&consequence.stat) {
+            log::warn!(
+                "consequence references unknown stat '{}' for '{}'",
+                consequence.stat,
+                consequence.character
             );
             continue;
         }
-
-        // Now apply the changes to the character (use the existing key if found)
-        let char_key = existing_character.unwrap();
-        if let Some(character_stats) = all_character_stats.characters.get_mut(&char_key) {
-            // Apply each stat change
-            for (stat, change) in stat_changes {
-                match stat.to_lowercase().as_str() {
-                    "love" => {
-                        character_stats.change_stats.love =
-                            (character_stats.change_stats.love + change).clamp(0, 100);
-                    }
-                    "lust" => {
-                        character_stats.change_stats.lust =
-                            (character_stats.change_stats.lust + change).clamp(0, 100);
-                    }
-                    "submissiveness" => {
-                        character_stats.change_stats.submissiveness =
-                            (character_stats.change_stats.submissiveness + change).clamp(0, 100);
-                    }
-                    "energy" => {
-                        character_stats.change_stats.energy =
-                            (character_stats.change_stats.energy + change).clamp(0, 100);
-                    }
-                    _ => {
-                        eprintln!(
-                            "dialogue consequence references unknown stat '{}' for '{}'",
-                            stat, character
-                        );
-                    }
-                }
-            }
-        }
+        let Some(stats) = all_character_stats.find_mut(&consequence.character) else {
+            log::warn!(
+                "consequence references unknown character '{}'",
+                consequence.character
+            );
+            continue;
+        };
+        let delta = stats.change_stat(&consequence.stat, consequence.change);
+        let id = crate::game_config::character_id(&consequence.character)
+            .unwrap_or_else(|| consequence.character.to_ascii_lowercase());
+        applied.push(((id, consequence.stat.to_ascii_lowercase()), delta));
     }
+    applied
 }
