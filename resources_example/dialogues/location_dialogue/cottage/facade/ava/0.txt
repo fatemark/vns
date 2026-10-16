@@ -1,0 +1,5 @@
+// Example project — what Ava says when you click her outside the cottage (her "Talk" option).
+// Ambient talk is looked up as location_dialogue/<building>/<location>/<character>/<progress>.txt.
+$characters ava $mirror mc
+ava smiling "The tide's out. Best time to walk the shore, [mc]."
+mc_thoughts neutral "She says it like she's been waiting all morning to say it."

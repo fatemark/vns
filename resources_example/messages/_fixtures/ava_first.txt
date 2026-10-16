@@ -1,0 +1,9 @@
+// Test fixture (not shipped): a flow that waits on the player's reply.
+$contact ava
+ava "Are you settling in?"
+$label reply
+$choices 1
+mc "Continue." $jump done
+$label done
+ava "First flow complete."
+$end

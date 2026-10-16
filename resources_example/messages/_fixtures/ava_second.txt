@@ -1,0 +1,4 @@
+// Test fixture (not shipped): queued behind ava_first while that flow is still active.
+$contact ava
+ava "Queued scripted message."
+$end

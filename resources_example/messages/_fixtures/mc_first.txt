@@ -1,0 +1,5 @@
+// Test fixture (not shipped): a thread the player starts.
+$contact ava
+mc "I found the lantern."
+ava "Bring it by the lighthouse!"
+$end

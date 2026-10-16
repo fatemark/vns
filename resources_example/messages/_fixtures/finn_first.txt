@@ -1,0 +1,9 @@
+// Test fixture (not shipped): an independent flow for another contact.
+$contact finn
+finn "Ferry's late again."
+$label wait
+$choices 1
+mc "No rush." $jump bye
+$label bye
+finn "See you at the dock."
+$end
