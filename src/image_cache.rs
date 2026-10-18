@@ -12,7 +12,9 @@ use ggez::{Context, GameResult};
 
 const EVICTION_INTERVAL: Duration = Duration::from_secs(1);
 const EVICTION_TTL: Duration = Duration::from_secs(20);
-const MAX_CACHED_IMAGES: usize = 60;
+// Soft cap on the GPU memory of cached (unpinned) images. A count would mean very different
+// budgets for a game of icons and a game of 4K backgrounds (60 of those are ~2 GB).
+const MAX_CACHED_BYTES: usize = 640 * 1024 * 1024;
 const MAX_UPLOADS_PER_FRAME: usize = 3;
 
 pub struct ImageCache {
@@ -36,6 +38,13 @@ struct CachedImage {
     last_used: Instant,
     last_draw_id: u64,
     pinned: bool,
+}
+
+impl CachedImage {
+    // RGBA8 texture size.
+    fn bytes(&self) -> usize {
+        self.image.width() as usize * self.image.height() as usize * 4
+    }
 }
 
 struct LoadResult {
@@ -222,18 +231,23 @@ impl ImageCache {
                 || entry.last_used.elapsed() < EVICTION_TTL
         });
 
-        // soft cap: drop the least recently used unpinned entries beyond the limit
-        if self.cache.len() > MAX_CACHED_IMAGES {
-            let mut candidates: Vec<(String, Instant)> = self
+        // Soft cap: drop the least recently used unpinned entries (never one drawn in the latest
+        // frame) until the cache fits its memory budget.
+        let mut cached_bytes: usize = self.cache.values().map(CachedImage::bytes).sum();
+        if cached_bytes > MAX_CACHED_BYTES {
+            let mut candidates: Vec<(String, Instant, usize)> = self
                 .cache
                 .iter()
                 .filter(|(_, e)| !e.pinned && e.last_draw_id != draw_id)
-                .map(|(path, e)| (path.clone(), e.last_used))
+                .map(|(path, e)| (path.clone(), e.last_used, e.bytes()))
                 .collect();
-            candidates.sort_by_key(|(_, last_used)| *last_used);
-            let excess = self.cache.len().saturating_sub(MAX_CACHED_IMAGES);
-            for (path, _) in candidates.into_iter().take(excess) {
+            candidates.sort_by_key(|(_, last_used, _)| *last_used);
+            for (path, _, bytes) in candidates {
+                if cached_bytes <= MAX_CACHED_BYTES {
+                    break;
+                }
                 self.cache.remove(&path);
+                cached_bytes -= bytes;
             }
         }
 

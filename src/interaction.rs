@@ -184,7 +184,8 @@ pub fn take_dev_hovers() -> Vec<String> {
 //                      for drag & drop UIs (e.g. crown court: "drag cc:hand_0 cc:row_inner")
 //   hover <id>      -> queues a synthesized mouse motion to the owner's click point
 //   type <text>     -> queues text typed through text_input_event (one char at a time)
-//   key <name>      -> queues a key press (enter, escape, space, backspace, f5, f9)
+//   key <name>      -> queues a key press (enter, escape, space, backspace, f5, f9, up, down,
+//                      left, right, l, 1-3, ...)
 //   hover           -> currently hovered id or "none"
 //   state           -> current screen label + owner/frame counts
 // Binds localhost only; never enable in shipped builds.

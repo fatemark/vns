@@ -25,6 +25,7 @@
     "videos_count": 1,
     "buttons": [
       {"id": "continue", "label": "Continue", "action": "continue"},
+      {"id": "new_game", "label": "New Game", "action": "new_game"},
       {"id": "load", "label": "Load", "action": "load"},
       {"id": "quit", "label": "Quit", "action": "quit"}
     ],

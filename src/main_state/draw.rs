@@ -59,7 +59,7 @@ pub(crate) fn draw_phone_message_notifications(
         draw_centralized_text_with_stroke(
             ctx,
             canvas,
-            "New Message",
+            &crate::ui_text::get("new_message"),
             StrokedText::new(
                 "HostGroteskBoldExtra",
                 75.0 * icon_scale,
@@ -970,7 +970,7 @@ impl MainState {
                         &self.player,
                         dialogue,
                         player::QUICKSAVE_STEM,
-                        "Quick Save",
+                        &crate::ui_text::get("menu_quick_save"),
                         thumbnail,
                     );
                     self.report_save_result(result);
@@ -979,8 +979,13 @@ impl MainState {
                 }
                 CaptureRequest::AutoSave { dialogue } => {
                     let stem = self.player.save.to_string();
-                    let result =
-                        player::save_game(&self.player, dialogue, &stem, "Autosave", thumbnail);
+                    let result = player::save_game(
+                        &self.player,
+                        dialogue,
+                        &stem,
+                        &crate::ui_text::get("autosave_name"),
+                        thumbnail,
+                    );
                     self.report_save_result(result);
                     self.dirty = true;
                 }
@@ -1107,6 +1112,36 @@ impl MainState {
                     &mut self.image_cache,
                     reveal,
                     Viewport::new(viewport_width, viewport_height, offset_x, offset_y),
+                )?;
+            }
+
+            if let Some(confirm) = &self.confirm {
+                let window_size = ctx.gfx.window().inner_size();
+                let (viewport_width, viewport_height, offset_x, offset_y) = self
+                    .current_state
+                    .get_scaled_dimensions(window_size.width as f32, window_size.height as f32);
+                let cancel = crate::ui_text::get("save_menu_cancel");
+                let mut buttons = Vec::new();
+                if confirm.action.is_some() {
+                    buttons.push(ConfirmButton {
+                        id: "confirm:no",
+                        label: &cancel,
+                        danger: false,
+                    });
+                }
+                buttons.push(ConfirmButton {
+                    id: "confirm:yes",
+                    label: &confirm.confirm_label,
+                    danger: confirm.action.is_some(),
+                });
+                draw_confirm_dialog(
+                    ctx,
+                    &mut canvas,
+                    Viewport::new(viewport_width, viewport_height, offset_x, offset_y),
+                    "confirm:blocker",
+                    &confirm.title,
+                    &confirm.detail,
+                    &buttons,
                 )?;
             }
 

@@ -32,14 +32,14 @@ Good:
 mc neutral "I said \"hello\" twice.  Really."
 ```
 
-Avoid unquoted prose. In a normal dialogue line, an unquoted `.wav`, `.mp3`, or numeric token starts the parameter section. Quoting prevents a number in the prose from being mistaken for image scale.
+Avoid unquoted prose. In a normal dialogue line, an unquoted audio file (`.wav`, `.mp3`, `.ogg`, `.flac`) or plain decimal number (`3`, `-0.5`) starts the parameter section, so `mc neutral I have 3 apples` shows only "I have" (`--lint` warns about it). Words such as `Nan` or `inf` stay prose. Quoting avoids all of this.
 
 ## 3. Normal dialogue lines
 
 Grammar:
 
 ```text
-<speaker> <emotion> "<text>" [audio.wav|audio.mp3] [scale] [offset_x] [offset_y]
+<speaker> <emotion> "<text>" [audio.wav|.mp3|.ogg|.flac] [scale] [offset_x] [offset_y]
 ```
 
 Examples:
@@ -132,6 +132,8 @@ Supported inline tags inside dialogue text:
 
 The parser walks the file from top to bottom and snapshots current presentation state into each dialogue-producing instruction. State directives generally do not create a playable line themselves.
 
+Because the snapshot follows file order, a line reached by `$jump` shows the scene written above its `$label` in the file, not the scene of the line that jumped there. Set the background/cast right after a label that is reached from different scenes; `--lint` warns when a jump would otherwise change the scene unexpectedly.
+
 ```text
 $outfits mina formal
 $characters mina $mirror mc
@@ -209,7 +211,7 @@ $clear_sound
 
 ```text
 $scene <scene-id>
-$scene <scene-id> <speaker> "<text>" [audio.wav|audio.mp3]
+$scene <scene-id> <speaker> "<text>" [audio.wav|.mp3|.ogg|.flac]
 ```
 
 The scene ID resolves to `resources/scenes/<scene-id>.webp`. With no speaker/text, the instruction still creates a playable visual line. If a speaker is supplied but text is omitted, the displayed text defaults to `...`.
@@ -263,7 +265,7 @@ line when the screen returns. Unregistered names are a script error.
 ### Name input over a scene
 
 ```text
-$change_name <scene-id> <name-key> "<prompt>" [audio.wav|audio.mp3]
+$change_name <scene-id> <name-key> "<prompt>" [audio.wav|.mp3|.ogg|.flac]
 ```
 
 Example:
@@ -432,7 +434,10 @@ item <item-name> <op> <integer>
 progress <character> <op> <integer>
 stat <character> <stat-id> <op> <integer>   # any stat declared in presentation.json
 var <variable-name> <op> <integer|true|false>
+chance <op> <integer>                       # a roll in 0..100, jump conditions only
 ```
+
+`chance` rolls are reproducible: they come from the player's script RNG, which Back restores and saves store, so reading past a line again takes the same branch (no re-rolling by going back). Choice gates cannot use `chance` (they are re-checked every frame); roll with `$if chance ... jump` before the menu and gate on a variable instead. Randomized `$stats` rewards follow the same rule.
 
 Operators are `>=`, `<=`, `==`, `!=`, `>`, and `<`.
 

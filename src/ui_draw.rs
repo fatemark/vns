@@ -866,6 +866,123 @@ pub fn draw_vertically_centralized_text_with_stroke(
 //     Ok(())
 // }
 
+/// One button of [`draw_confirm_dialog`]: its interaction id, label, and whether it is the
+/// destructive choice (drawn red).
+pub struct ConfirmButton<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    pub danger: bool,
+}
+
+/// A modal question over the whole window: a shade that swallows clicks (registered as
+/// `blocker_id`), a panel with a title and one detail line, and up to three buttons whose ids
+/// are registered for hit-testing. Callers own the answer: they hit-test the ids.
+pub fn draw_confirm_dialog(
+    ctx: &mut Context,
+    canvas: &mut graphics::Canvas,
+    viewport: Viewport,
+    blocker_id: &str,
+    title: &str,
+    detail: &str,
+    buttons: &[ConfirmButton],
+) -> GameResult {
+    let window = ctx.gfx.window().inner_size();
+    let blocker = graphics::Rect::new(0.0, 0.0, window.width as f32, window.height as f32);
+    crate::interaction::register(blocker_id, blocker);
+    let shade = graphics::Mesh::new_rectangle(
+        ctx,
+        graphics::DrawMode::fill(),
+        blocker,
+        Color::new(0.0, 0.0, 0.0, 0.7),
+    )?;
+    canvas.draw(&shade, DrawParam::default());
+
+    let scale = viewport.height / 1080.0;
+    let dialog_w = 760.0 * scale;
+    let dialog_h = 280.0 * scale;
+    let dialog_rect = graphics::Rect::new(
+        viewport.offset_x + (viewport.width - dialog_w) / 2.0,
+        viewport.offset_y + (viewport.height - dialog_h) / 2.0,
+        dialog_w,
+        dialog_h,
+    );
+    draw_panel(
+        ctx,
+        canvas,
+        dialog_rect,
+        20.0 * scale,
+        &PanelStyle::glossy(
+            Color::new(0.16, 0.09, 0.18, 0.99),
+            Color::new(0.95, 0.55, 0.65, 1.0),
+        ),
+    )?;
+    draw_centralized_text_with_stroke(
+        ctx,
+        canvas,
+        title,
+        StrokedText::new("HostGroteskBold", 42.0 * scale, Color::WHITE, Color::BLACK),
+        [
+            dialog_rect.x + dialog_rect.w / 2.0,
+            dialog_rect.y + 36.0 * scale,
+        ],
+    )?;
+    draw_centralized_text_with_stroke(
+        ctx,
+        canvas,
+        detail,
+        StrokedText::new(
+            "HostGroteskBoldLight",
+            28.0 * scale,
+            Color::new(0.9, 0.85, 0.9, 1.0),
+            Color::BLACK,
+        ),
+        [
+            dialog_rect.x + dialog_rect.w / 2.0,
+            dialog_rect.y + 98.0 * scale,
+        ],
+    )?;
+
+    let button_w = 250.0 * scale;
+    let gap = 40.0 * scale;
+    let count = buttons.len().max(1) as f32;
+    let row_w = button_w * count + gap * (count - 1.0);
+    let mut x = dialog_rect.x + (dialog_rect.w - row_w) / 2.0;
+    for button in buttons {
+        let rect = graphics::Rect::new(x, dialog_rect.y + 178.0 * scale, button_w, 64.0 * scale);
+        crate::interaction::register(button.id, rect);
+        let hovered = crate::interaction::is_hovered(button.id);
+        let (base, hover, border) = if button.danger {
+            (
+                Color::new(0.62, 0.08, 0.12, 1.0),
+                Color::new(0.75, 0.16, 0.2, 1.0),
+                Color::new(1.0, 0.5, 0.55, 1.0),
+            )
+        } else {
+            (
+                Color::new(0.25, 0.18, 0.3, 1.0),
+                Color::new(0.35, 0.28, 0.4, 1.0),
+                Color::new(0.75, 0.65, 0.85, 1.0),
+            )
+        };
+        draw_panel(
+            ctx,
+            canvas,
+            rect,
+            14.0 * scale,
+            &PanelStyle::glossy(if hovered { hover } else { base }, border),
+        )?;
+        draw_centralized_text_with_stroke(
+            ctx,
+            canvas,
+            button.label,
+            StrokedText::new("HostGroteskBold", 32.0 * scale, Color::WHITE, Color::BLACK),
+            [rect.x + rect.w / 2.0, rect.y + 9.0 * scale],
+        )?;
+        x += button_w + gap;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod movie_layout_tests {
     use super::calculate_movie_scale_and_position;

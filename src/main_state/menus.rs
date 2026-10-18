@@ -13,12 +13,24 @@ pub(crate) enum SettingsMenuItem {
     Menu,
     ToggleSkipStopsAtChoices,
     ToggleSkipStopsAtMovies,
+    ToggleSkipStopsAtUnseen,
+    CycleLanguage,
     ToggleFullscreen,
     ToggleAutoAdvance,
     Close,
 }
 
 pub(crate) const INVENTORY_ITEMS_PER_PAGE: usize = 6;
+
+pub(crate) fn text_scale_to_norm(scale: f32) -> f32 {
+    ((scale - settings::TEXT_SCALE_MIN) / (settings::TEXT_SCALE_MAX - settings::TEXT_SCALE_MIN))
+        .clamp(0.0, 1.0)
+}
+
+pub(crate) fn norm_to_text_scale(norm: f32) -> f32 {
+    settings::TEXT_SCALE_MIN
+        + norm.clamp(0.0, 1.0) * (settings::TEXT_SCALE_MAX - settings::TEXT_SCALE_MIN)
+}
 
 pub(crate) fn display_item_name(id: &str) -> String {
     id.split(['_', '-'])
@@ -468,7 +480,12 @@ impl MainState {
         let panel_w = viewport_width * 0.38;
         let row_h = viewport_height * 0.044;
         let pad = row_h * 0.5;
-        let rows = 16.1; // preferences plus audio buses and save/load/menu actions
+        // Preferences, audio buses and save/load/menu actions; the developer-only skip toggle
+        // adds a row.
+        let developer = self.player.dev_mode || self.player.dialogue_dev_mode;
+        let rows = 18.4
+            + if developer { 1.15 } else { 0.0 }
+            + if self.languages.is_empty() { 0.0 } else { 1.15 };
         let panel_h = pad * 2.0 + row_h * (rows + 0.5);
         let panel_x = offset_x + (viewport_width - panel_w) * 0.5;
         let panel_y = offset_y + (viewport_height - panel_h) * 0.5;
@@ -653,34 +670,103 @@ impl MainState {
         interaction::register("settings:text_speed", slider_rect);
         y += row_h * 1.15;
 
-        // Toggle rows.
-        let toggles = [
-            (
-                &crate::ui_text::get("settings_skip_choices"),
+        // Dialogue text size slider row.
+        draw_text_with_stroke(
+            canvas,
+            &crate::ui_text::format(
+                "settings_text_size_value",
+                &[(
+                    "percent",
+                    &format!(
+                        "{:.0}",
+                        norm_to_text_scale(self.text_scale_slider.value()) * 100.0
+                    ),
+                )],
+            ),
+            StrokedText {
+                font: "HostGroteskBoldRegular",
+                size: text_size,
+                stroke: 1.0,
+                fill: Color::new(1.0, 1.0, 1.0, 1.0),
+                outline: Color::new(0.0, 0.0, 0.0, 1.0),
+            },
+            [panel_x + pad, y],
+        )?;
+        let slider_rect =
+            graphics::Rect::new(track_x, y + (row_h - slider_h) * 0.4, track_w, slider_h);
+        self.text_scale_slider.set_rect(slider_rect);
+        self.text_scale_slider.draw(ctx, canvas)?;
+        interaction::register("settings:text_size", slider_rect);
+        y += row_h * 1.15;
+
+        // Language row (only when the game ships translations): a click picks the next one.
+        if !self.languages.is_empty() {
+            let row_rect = graphics::Rect::new(panel_x + pad, y, panel_w - 2.0 * pad, row_h);
+            let hovered = interaction::is_hovered("settings:language");
+            let name = crate::i18n::current_language()
+                .map(|language| crate::i18n::language_name(&language))
+                .unwrap_or_else(|| crate::ui_text::get("language_original"));
+            draw_text_with_stroke(
+                canvas,
+                &crate::ui_text::format("settings_language", &[("name", &name)]),
+                StrokedText {
+                    font: "HostGroteskBoldRegular",
+                    size: text_size,
+                    stroke: 1.0,
+                    fill: if hovered {
+                        Color::new(1.0, 0.94, 0.68, 1.0)
+                    } else {
+                        Color::WHITE
+                    },
+                    outline: Color::BLACK,
+                },
+                [panel_x + pad, y],
+            )?;
+            self.settings_menu_items
+                .push((row_rect, SettingsMenuItem::CycleLanguage));
+            interaction::register("settings:language", row_rect);
+            y += row_h * 1.15;
+        }
+
+        // Toggle rows. Skip never picks a story choice for a player, so "stops at choices" is
+        // only offered to developers.
+        let mut toggles = Vec::new();
+        if developer {
+            toggles.push((
+                crate::ui_text::get("settings_skip_choices"),
                 s.skip_stops_at_choices,
                 SettingsMenuItem::ToggleSkipStopsAtChoices,
                 "settings:skip_choices",
+            ));
+        }
+        toggles.extend([
+            (
+                crate::ui_text::get("settings_skip_unseen"),
+                s.skip_stops_at_unseen,
+                SettingsMenuItem::ToggleSkipStopsAtUnseen,
+                "settings:skip_unseen",
             ),
             (
-                &crate::ui_text::get("settings_skip_movies"),
+                crate::ui_text::get("settings_skip_movies"),
                 s.skip_stops_at_movies,
                 SettingsMenuItem::ToggleSkipStopsAtMovies,
                 "settings:skip_movies",
             ),
             (
-                &crate::ui_text::get("settings_auto_advance"),
+                crate::ui_text::get("settings_auto_advance"),
                 s.auto_advance,
                 SettingsMenuItem::ToggleAutoAdvance,
                 "settings:auto_advance",
             ),
             (
-                &crate::ui_text::get("settings_fullscreen"),
+                crate::ui_text::get("settings_fullscreen"),
                 s.fullscreen,
                 SettingsMenuItem::ToggleFullscreen,
                 "settings:fullscreen",
             ),
-        ];
+        ]);
         for (label, on, item, owner_id) in toggles {
+            let label = &label;
             let row_rect = graphics::Rect::new(panel_x + pad, y, panel_w - 2.0 * pad, row_h);
             draw_text_with_stroke(
                 canvas,
@@ -899,7 +985,10 @@ impl MainState {
             self.apply_audio_slider_values();
             return Ok(());
         }
-        if self.auto_delay_slider.mouse_down(x, y) || self.text_speed_slider.mouse_down(x, y) {
+        if self.auto_delay_slider.mouse_down(x, y)
+            || self.text_speed_slider.mouse_down(x, y)
+            || self.text_scale_slider.mouse_down(x, y)
+        {
             self.dirty = true;
             return Ok(());
         }
@@ -931,22 +1020,34 @@ impl MainState {
             }
             Some((_, SettingsMenuItem::QuickLoad)) => {
                 self.settings_menu_open = false;
-                if let Some(path) = player::latest_save_path() {
-                    self.transition_state(ctx, GameStateType::LoadSave(path))?;
-                } else {
-                    log::warn!("no save to load");
-                }
+                self.ask_quick_load(ctx)?;
             }
             Some((_, SettingsMenuItem::Menu)) => {
                 self.settings_menu_open = false;
-                self.player.in_dialogue = false;
-                self.transition_state(ctx, GameStateType::HomePageState)?;
+                self.ask_return_to_title();
             }
             Some((_, SettingsMenuItem::ToggleSkipStopsAtChoices)) => {
                 settings::update_settings(|s| s.skip_stops_at_choices = !s.skip_stops_at_choices);
             }
             Some((_, SettingsMenuItem::ToggleSkipStopsAtMovies)) => {
                 settings::update_settings(|s| s.skip_stops_at_movies = !s.skip_stops_at_movies);
+            }
+            Some((_, SettingsMenuItem::ToggleSkipStopsAtUnseen)) => {
+                settings::update_settings(|s| s.skip_stops_at_unseen = !s.skip_stops_at_unseen);
+            }
+            Some((_, SettingsMenuItem::CycleLanguage)) => {
+                // Original, then each shipped language in turn. UI text switches now; scripts
+                // switch from the next scene on.
+                let current = crate::i18n::current_language();
+                let next = match current
+                    .as_ref()
+                    .and_then(|language| self.languages.iter().position(|known| known == language))
+                {
+                    None => self.languages.first().cloned(),
+                    Some(index) => self.languages.get(index + 1).cloned(),
+                };
+                settings::update_settings(|s| s.language = next);
+                crate::ui_text::reload();
             }
             Some((_, SettingsMenuItem::ToggleAutoAdvance)) => {
                 settings::update_settings(|s| s.auto_advance = !s.auto_advance);

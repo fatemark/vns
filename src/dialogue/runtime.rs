@@ -105,6 +105,41 @@ impl DialogueState {
         .flatten()
     }
 
+    /// The player picked option `option` of the menu on screen (mouse, keyboard or gamepad).
+    /// Locked options are ignored. The option's line comes in like any forward step: its
+    /// consequences apply on arrival, and Back returns to the menu and undoes them.
+    pub(crate) fn pick_choice(&mut self, option: usize, player: &mut Player) {
+        let Some(choice) = self
+            .current_dialogue_sequence
+            .as_ref()
+            .and_then(|sequence| sequence.dialogues.get(self.current_dialogue_index))
+            .and_then(|dialogue| dialogue.choice_menu.as_ref())
+            .and_then(|menu| menu.choices.get(option))
+            .cloned()
+        else {
+            return;
+        };
+        if option_locked(&choice, player) {
+            return;
+        }
+        crate::seen_history::mark_choice_picked(crate::seen_history::choice_id(
+            &self.dialogue_file_path,
+            &choice.text,
+        ));
+        let menu_index = self.current_dialogue_index;
+        self.transition_from_dialogue_index = Some(menu_index);
+        match self.choose_option(option, player) {
+            Some(next) => {
+                self.current_dialogue_index = next;
+                self.reset_reveal();
+                self.present_forward_transition(menu_index, player);
+            }
+            None => self.finish_sequence(player),
+        }
+        self.selected_choice_index = None;
+        self.dirty = true;
+    }
+
     /// The script has ended: settle the quest step, the final time and place, and hand the
     /// collected outcome to the reveal.
     pub(crate) fn finish_sequence(&mut self, player: &mut Player) {
@@ -268,7 +303,7 @@ impl DialogueState {
         // A resumed save continues where it was; its effects so far are already in the player.
         let mut resolved = match &saved_dialogue {
             Some(saved) => {
-                let resolved = resolve_saved_dialogue(&initial_dialogue.dialogues, saved);
+                let resolved = resolve_saved_dialogue(&initial_dialogue, saved);
                 if let Some(note) = &resolved.recovery_note {
                     log::warn!("{}: {}", dialogue_path, note);
                 }
@@ -299,7 +334,10 @@ impl DialogueState {
             .iter()
             .filter_map(|configured| {
                 ButtonAction::from_config_id(&configured.id).map(|action| Button {
-                    text: configured.label.clone(),
+                    text: crate::ui_text::get_or(
+                        &format!("toolbar_{}", configured.id),
+                        &configured.label,
+                    ),
                     rect: graphics::Rect::new(0.0, 0.0, 100.0, 40.0), // Position will be set in draw
                     action,
                     hovered: false,
@@ -395,6 +433,8 @@ impl DialogueState {
             history: Vec::new(),
             choice_hover_rects: Vec::new(),
             auto_advance_timer: 0.0,
+            voice_playing: false,
+            wheel_accumulator: 0.0,
             backlog: Vec::new(),
             backlog_open: false,
             backlog_scroll: 0,
@@ -1148,18 +1188,6 @@ impl DialogueState {
 
     // True when leaving the current line would end the script. Evaluated on copies, so nothing
     // the line does is applied.
-    fn next_step_ends_script(&mut self, player: &Player) -> bool {
-        let mut probe_player = player.clone();
-        let saved_outcome = self.outcome.clone();
-        let saved_flow = self.flow.clone();
-        let saved_stack = self.call_stack.clone();
-        let ends = self.walk_forward(&mut probe_player).is_none();
-        self.outcome = saved_outcome;
-        self.flow = saved_flow;
-        self.call_stack = saved_stack;
-        ends
-    }
-
     pub fn skip_to_last_dialogue(&mut self, player: &mut Player) {
         let skip_settings = crate::settings::settings();
         self.reset_reveal();
@@ -1216,8 +1244,13 @@ impl DialogueState {
             }
 
             if let Some(menu) = &current_dialogue.choice_menu {
-                // Random pick, but only among options whose $if gate currently passes and
-                // whose $if_locked gate doesn't lock them.
+                // Skip never makes story choices for a player. Developers (--dev, --dialogue)
+                // who turn "skip stops at choices" off get a random pick among the options a
+                // player could select, to sweep branches quickly.
+                let developer = self.dev_mode || player.dev_mode || player.dialogue_dev_mode;
+                if !developer {
+                    break;
+                }
                 let selectable = selectable_option_indices(menu, player);
                 if selectable.is_empty() {
                     break;
@@ -1231,10 +1264,6 @@ impl DialogueState {
                 continue;
             }
 
-            // Stop on the final line rather than ending the dialogue mid-skip.
-            if self.next_step_ends_script(player) {
-                break;
-            }
             steps += 1;
             append_backlog(&mut self.backlog, &current_dialogue, player);
             if let Some(names) = &current_dialogue.name_reveal {
@@ -1260,7 +1289,19 @@ impl DialogueState {
                         player.time = line.time;
                     }
                 }
-                None => break,
+                None => {
+                    // That step ended the script. Skip stops on the final line instead of ending
+                    // the dialogue mid-skip, so undo the step from the snapshot it just took
+                    // (cheaper than probing every line on a cloned player first).
+                    if let Some(entry) = self.history.pop() {
+                        *player = entry.player;
+                        self.call_stack = entry.call_stack;
+                        self.outcome = entry.outcome;
+                        self.flow = entry.flow;
+                    }
+                    self.backlog.pop();
+                    break;
+                }
             }
         }
 

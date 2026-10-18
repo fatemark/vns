@@ -134,7 +134,6 @@ impl MainState {
 
         self.movie_playing_state.current_movie = Some(movie);
         self.movie_playing_state.playing_movie = true;
-        self.movie_playing_state.movie_playback_speed = 1.0;
         self.movie_playing_state.update_movie_after_reverse_flag = false;
 
         if let Some((path, looped)) = embedded_audio {
@@ -142,6 +141,71 @@ impl MainState {
         }
 
         Ok(())
+    }
+
+    /// Replaces the screen that just failed with an error screen. Retry reopens that screen
+    /// (a running dialogue resumes at the same line); Home returns to the title.
+    pub(crate) fn show_runtime_error(&mut self, ctx: &mut Context, origin: &str, message: &str) {
+        log::error!("{} failed: {}", origin, message);
+        if self.last_runtime_error.as_deref() != Some(message) {
+            crate::append_crash_log(&format!("error in {}: {}", origin, message));
+            self.last_runtime_error = Some(message.to_string());
+        }
+        if let Some(snapshot) = self.current_state.dialogue_snapshot() {
+            self.dialogue_resume = Some(snapshot);
+        }
+        let retry = self.current_state.resume_state().unwrap_or(
+            if self.current_state.traits().title_screen {
+                GameStateType::HomePageState
+            } else {
+                GameStateType::World
+            },
+        );
+        if let Err(error) = self.audio_manager.stop_video_audio(ctx) {
+            log::warn!("could not stop movie audio: {}", error);
+        }
+        if let Err(error) = self.audio_manager.stop_dialogue_audio(ctx) {
+            log::warn!("could not stop dialogue audio: {}", error);
+        }
+        self.audio_manager.end_movie_music_mix();
+        self.pending_movie_audio = None;
+        self.movie_playing_state.current_movie = None;
+        self.movie_playing_state.playing_movie = false;
+        self.splash = None;
+        self.outcome_reveal = None;
+        self.pending_capture = None;
+        self.pending_readback = None;
+        self.settings_menu_open = false;
+        self.inventory_menu_open = false;
+        self.in_dialogue = false;
+        self.current_state = Box::new(ErrorDisplayState::runtime_error(origin, message, retry));
+        self.dirty = true;
+    }
+
+    /// Swaps in another playthrough's player, keeping this run's command-line switches.
+    pub(crate) fn replace_player(&mut self, player: Player) {
+        let (dev_mode, phone_dev_mode, dialogue_dev_mode) = (
+            self.player.dev_mode,
+            self.player.phone_dev_mode,
+            self.player.dialogue_dev_mode,
+        );
+        self.player = player;
+        self.player.dev_mode = dev_mode;
+        self.player.phone_dev_mode = phone_dev_mode;
+        self.player.dialogue_dev_mode = dialogue_dev_mode;
+    }
+
+    /// Makes a loaded save current and returns the screen it continues on.
+    fn adopt_save(&mut self, save: player::GameSave) -> GameStateType {
+        self.replace_player(save.player);
+        self.dialogue_resume = save.cached_dialogue_state;
+        self.dialogue_handoff = false;
+        self.player.in_dialogue = self.dialogue_resume.is_some();
+        if self.player.in_dialogue {
+            GameStateType::Dialogue
+        } else {
+            GameStateType::World
+        }
     }
 
     pub(crate) fn transition_state(
@@ -162,29 +226,44 @@ impl MainState {
                 );
             }
         }
-        // A specific save file was chosen (load menu): swap the player in and let the save's
-        // contents decide whether we land in a dialogue or the world.
+        // Resolve where the title screen and the load menu lead before anything else looks at
+        // the target: a save file's contents decide whether we land in a dialogue or the world.
+        let mut save_resolved = false;
         if let GameStateType::LoadSave(path) = &state_type {
-            match player::read_save_file(path) {
-                Some(save) => {
-                    let dev_mode = self.player.dev_mode;
-                    self.player = save.player;
-                    self.player.dev_mode = dev_mode;
-                    self.time = self.player.time;
-                    self.dialogue_resume = save.cached_dialogue_state;
-                    state_type = if self.dialogue_resume.is_some() {
-                        self.player.in_dialogue = true;
-                        GameStateType::Dialogue
-                    } else {
-                        self.player.in_dialogue = false;
-                        GameStateType::World
-                    };
-                }
+            save_resolved = true;
+            state_type = match player::read_save_file(path) {
+                Some(save) => self.adopt_save(save),
                 None => {
                     log::warn!("could not read save file {:?}", path);
-                    state_type = GameStateType::HomePageState;
+                    self.save_menu_notice = Some(crate::ui_text::get("save_unreadable"));
+                    GameStateType::SaveLoadMenu { save_mode: false }
                 }
-            }
+            };
+        }
+        if matches!(state_type, GameStateType::NewGame) {
+            save_resolved = true;
+            self.replace_player(player::new_game_player());
+            self.dialogue_resume = None;
+            self.dialogue_handoff = false;
+            state_type = GameStateType::World;
+        }
+        // Leaving a title screen for anything but the save browser continues the newest save.
+        if !save_resolved
+            && self.current_state.traits().title_screen
+            && !matches!(state_type, GameStateType::SaveLoadMenu { .. })
+        {
+            state_type = match player::continue_target() {
+                player::ContinueTarget::NewGame => {
+                    self.replace_player(player::new_game_player());
+                    self.dialogue_resume = None;
+                    state_type
+                }
+                player::ContinueTarget::Save(save) => self.adopt_save(*save),
+                player::ContinueTarget::NewestUnreadable => {
+                    self.save_menu_notice = Some(crate::ui_text::get("save_newest_unreadable"));
+                    GameStateType::SaveLoadMenu { save_mode: false }
+                }
+            };
         }
 
         // Remember which gameplay screen opened the browser so Back can restore it. This must be
@@ -233,26 +312,6 @@ impl MainState {
             self.dialogue_handoff = false;
         }
 
-        // Get updated player state
-        let was_in_homepage = self.current_state.traits().title_screen && !opening_save_menu;
-        let mut cached_dialogue_state = None;
-        if was_in_homepage {
-            let dev_mode = self.player.dev_mode;
-            log::debug!("Transitioning from homepage to other state.");
-            let save = read_player(None);
-            self.player = save.player;
-            self.player.dev_mode = dev_mode;
-            self.time = self.player.time;
-            cached_dialogue_state = save.cached_dialogue_state;
-            if cached_dialogue_state.is_some() {
-                log::debug!("Cached dialogue state found during homepage transition.");
-                state_type = GameStateType::Dialogue;
-            } else {
-                log::debug!("No cached dialogue state found during homepage transition.");
-            }
-        }
-        log::debug!("Transitioning to state:");
-
         if let Err(error) = self.audio_manager.stop_video_audio(ctx) {
             log::warn!(
                 "could not stop movie audio during state transition: {}",
@@ -264,18 +323,18 @@ impl MainState {
         self.movie_playing_state.current_movie = None;
         self.movie_playing_state.playing_movie = false;
         self.movie_playing_state.movies.clear();
-        self.movie_playing_state.movie_playback_speed = 1.0;
         self.movie_playing_state.cached_movies.clear();
 
-        if self.current_state.staging().is_some() && !opening_save_menu && !opening_handoff {
-            self.time = self.player.time;
-            if self.current_state.advances_clock_on_exit() {
-                self.time += 1;
-                // Past the last period of the day is the first period of the next day.
-                if self.time >= game_config::get().tuning.time_period_count {
-                    self.time = 0;
-                    self.player.advance_day();
-                }
+        if self.current_state.staging().is_some()
+            && !opening_save_menu
+            && !opening_handoff
+            && self.current_state.advances_clock_on_exit()
+        {
+            self.player.time += 1;
+            // Past the last period of the day is the first period of the next day.
+            if self.player.time >= game_config::get().tuning.time_period_count {
+                self.player.time = 0;
+                self.player.advance_day();
             }
         }
 
@@ -307,12 +366,6 @@ impl MainState {
                 &self.player.character_stats,
                 ctx,
             );
-        }
-
-        self.player.phone_state = self.player.phone_state.clone();
-
-        if !opening_save_menu {
-            self.player.time = self.time;
         }
 
         let mut new_background_width = self.background_width;
@@ -422,9 +475,9 @@ impl MainState {
         // Create new state
         self.current_state = match state_type {
             GameStateType::Dialogue | GameStateType::DialogueLaunch(_) => {
-                // Resume snapshots come from the homepage continue path, a loaded save file, or
-                // backing out of the save/load menu into the dialogue it was opened from.
-                let resume = cached_dialogue_state.or_else(|| self.dialogue_resume.take());
+                // Resume snapshots come from a continued or loaded save, backing out of the
+                // save/load menu into the dialogue it was opened from, or a finished handoff.
+                let resume = self.dialogue_resume.take();
                 let dialogue_state = DialogueState::new_with_launch(
                     &mut self.player,
                     resume,
@@ -481,14 +534,14 @@ impl MainState {
                 Box::new(HomePageState::new(ctx)?)
             }
             GameStateType::SaveLoadMenu { save_mode } => Box::new(save_menu::SaveMenuState::new(
-                ctx,
                 save_mode,
                 self.dialogue_resume.clone(),
                 self.captured_thumbnail.take(),
                 self.save_menu_return_state.clone(),
-            )?),
-            GameStateType::LoadSave(_) => {
-                unreachable!("LoadSave is resolved at the top of transition_state")
+                self.save_menu_notice.take(),
+            )),
+            GameStateType::LoadSave(_) | GameStateType::NewGame => {
+                unreachable!("LoadSave and NewGame are resolved at the top of transition_state")
             }
             GameStateType::Overworld => {
                 crate::overworld::create(ctx, &mut self.image_cache, &self.player)?

@@ -59,7 +59,7 @@ use crate::phone::{
 use crate::phone_apps::messages::{
     choose_response, refresh_response_options, Message, PhoneMessagesState, RectDetect,
 };
-use crate::player::{read_player, Player};
+use crate::player::Player;
 use crate::progress::AllCharacterStats;
 use crate::quests::check_active_quest;
 use crate::world::Character;
@@ -71,7 +71,10 @@ use crate::{GameState, GameStateType};
 
 // The submodules are one struct's implementation split across files; re-export the types they
 // define so `MainState`'s own fields and its sibling modules can name them.
-pub(crate) use menus::{auto_delay_to_norm, norm_to_auto_delay, SettingsMenuItem};
+pub(crate) use menus::{
+    auto_delay_to_norm, norm_to_auto_delay, norm_to_text_scale, text_scale_to_norm,
+    SettingsMenuItem,
+};
 pub(crate) use phone_ui::{check_phone_book_images, PhoneBookImage};
 pub(crate) use splash::SplashPlayback;
 
@@ -83,7 +86,6 @@ pub(crate) fn embedded_movie_audio_for_video_boundary(
 }
 
 pub struct MoviePlayingState {
-    pub movie_playback_speed: f32,
     pub playing_movie: bool,
     pub current_movie: Option<MoviePlaying>,
     pub movies: HashMap<String, DecodedVideo>,
@@ -143,7 +145,6 @@ pub(crate) struct MainState {
     phone_messages_state: PhoneMessagesState,
     phone_state_config: PhoneStateConfig,
     top_right_ui_hover: Option<usize>,
-    time: u8,
     time_click_cooldown: f32,
     image_cache: ImageCache,
     simulating_new_location: bool,
@@ -172,6 +173,8 @@ pub(crate) struct MainState {
     // Auto-advance delay (0.5..=6.0 s) and typewriter text speed (0..=120 cps, 0 = instant).
     auto_delay_slider: ui::Slider,
     text_speed_slider: ui::Slider,
+    // Dialogue text size multiplier (settings::TEXT_SCALE_MIN..=MAX).
+    text_scale_slider: ui::Slider,
     // A save that wants a screenshot: the next drawn frame is rendered offscreen, shrunk into a
     // PNG thumbnail, and then the request completes (write the file / open the save menu).
     pending_capture: Option<CaptureRequest>,
@@ -189,6 +192,23 @@ pub(crate) struct MainState {
     save_menu_return_state: GameStateType,
     // State-independent modal reward UI. The current state continues to render underneath it.
     outcome_reveal: Option<reward::OutcomeReveal>,
+    // The last error shown by `show_runtime_error`, so a screen failing every frame is logged once.
+    last_runtime_error: Option<String>,
+    // A line the next save/load browser opens with (why it opened instead of loading).
+    save_menu_notice: Option<String>,
+    // A yes/no question over everything else (leaving for the title, loading over progress).
+    confirm: Option<PendingConfirm>,
+    // Translations the game ships (folder names), offered in the settings menu.
+    languages: Vec<String>,
+}
+
+/// A question the shell asks before an action that throws away unsaved progress.
+pub(crate) struct PendingConfirm {
+    pub title: String,
+    pub detail: String,
+    pub confirm_label: String,
+    // None for a notice with only an OK button.
+    pub action: Option<GameStateType>,
 }
 
 pub(crate) enum CaptureRequest {
@@ -272,8 +292,41 @@ impl MainState {
     ) -> GameResult<MainState> {
         let home_page_videos_count = game_config::get().presentation.homepage.videos_count;
 
-        for (name, path) in &game_config::get().presentation.fonts {
+        let presentation = &game_config::get().presentation;
+        for (name, path) in &presentation.fonts {
             ctx.gfx.add_font(name, FontData::from_path(ctx, path)?);
+        }
+        // Engine screens and the dialogue layouts name fonts the game may not ship; those names
+        // become aliases of the fallback font instead of failing the first draw that uses them.
+        let developer = settings::developer_config();
+        let layout_fonts: Vec<String> = [
+            &developer.drawn_dialogue.layout,
+            &developer.custom_dialogue.layout,
+        ]
+        .into_iter()
+        .chain(developer.theme_layouts.values())
+        .flat_map(|layout| {
+            [
+                layout.name_font.clone(),
+                layout.text_font.clone(),
+                layout.thought_font.clone(),
+            ]
+        })
+        .collect();
+        for (name, path) in presentation.font_aliases(
+            game_config::ENGINE_FONTS
+                .iter()
+                .copied()
+                .chain(layout_fonts.iter().map(String::as_str)),
+        ) {
+            if !game_config::ENGINE_FONTS.contains(&name.as_str()) {
+                log::warn!(
+                    "developer_config.json names font '{}', which presentation.json does not declare; using '{}'",
+                    name,
+                    presentation.fallback_font()
+                );
+            }
+            ctx.gfx.add_font(&name, FontData::from_path(ctx, &path)?);
         }
 
         let mut image_cache = ImageCache::new();
@@ -414,8 +467,6 @@ impl MainState {
         if splash.is_none() {
             audio_manager.begin_movie_music_mix(music_config.movie.homepage_volume);
         }
-
-        let time = player.time;
 
         //  let gateway_hover_images = get_gateway_hover_images(&mut image_cache, ctx, &player.building, &location, if player.day_background_overrides.contains(&player.building.to_string()) { &0 } else { &time })?;
 
@@ -603,7 +654,6 @@ impl MainState {
             },
             phone_state_config,
             top_right_ui_hover: None,
-            time,
             time_click_cooldown: 0.0,
             image_cache,
             simulating_new_location: true,
@@ -616,7 +666,6 @@ impl MainState {
             progress_hover: None,
             progress_hit_map: Vec::new(),
             movie_playing_state: MoviePlayingState {
-                movie_playback_speed: 1.0,
                 playing_movie,
                 current_movie,
                 movies,
@@ -655,6 +704,10 @@ impl MainState {
                 ui::SliderOrientation::Horizontal,
                 settings::settings().text_speed / game_config::get().tuning.text_speed_max,
             ),
+            text_scale_slider: ui::Slider::new(
+                ui::SliderOrientation::Horizontal,
+                text_scale_to_norm(settings::settings().text_scale),
+            ),
             pending_capture: None,
             pending_readback: None,
             captured_thumbnail: None,
@@ -662,6 +715,10 @@ impl MainState {
             dialogue_handoff: false,
             save_menu_return_state: GameStateType::HomePageState,
             outcome_reveal: None,
+            last_runtime_error: None,
+            save_menu_notice: None,
+            confirm: None,
+            languages: crate::i18n::available_languages(),
             dragging_state: DraggingState {
                 is_dragging: false,
                 y_offset: 0.0,

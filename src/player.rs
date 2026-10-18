@@ -8,7 +8,7 @@ use crate::message_script::ContactMessageFlowState;
 use crate::phone_apps::messages::{Message, Messages};
 use crate::progress::{make_default_progress, AllCharacterStats};
 use crate::quests::{get_first_quest, AllProgress, Item};
-use crate::script_ir::ConditionExpr;
+use crate::script_ir::{ConditionExpr, ScriptRng};
 use crate::tilemapstate::PlayerOwnedTile;
 
 // The player's numeric resources (money, energy, keys collected...), keyed by the ids declared
@@ -33,6 +33,7 @@ pub struct GameSave {
 
 const SAVE_MAGIC: &[u8; 4] = crate::save_legacy::SAVE_MAGIC;
 const SAVE_VERSION: u32 = 11;
+const FIRST_JSON_SAVE_VERSION: u32 = crate::save_legacy::LAST_BINCODE_VERSION + 1;
 
 pub struct SaveSummary {
     pub path: std::path::PathBuf,
@@ -44,6 +45,28 @@ pub struct SaveSummary {
     pub building: String,
     #[allow(dead_code)] // Save-browser metadata retained for alternate front ends.
     pub in_dialogue: bool,
+    // False when the file could not be read: the save menu shows it (it can still be deleted)
+    // instead of hiding it, and Continue does not quietly fall back to an older save.
+    pub readable: bool,
+}
+
+// The few fields a save list shows, read without building the whole player.
+#[derive(Deserialize)]
+struct SaveHeader {
+    save_name: String,
+    #[serde(default)]
+    timestamp: u64,
+    #[serde(default)]
+    cached_dialogue_state: Option<serde::de::IgnoredAny>,
+    player: SaveHeaderPlayer,
+}
+
+#[derive(Deserialize)]
+struct SaveHeaderPlayer {
+    #[serde(default)]
+    location: String,
+    #[serde(default)]
+    building: String,
 }
 
 pub const QUICKSAVE_STEM: &str = "quicksave";
@@ -62,14 +85,25 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-// Turn a player-typed save name into a safe file stem; collisions overwrite, which is exactly
-// the "save under the same name replaces it" behavior the save menu promises.
+// File stems a typed save name must never claim: the quick save slot, and names Windows
+// reserves for devices (with any extension).
+#[rustfmt::skip]
+const RESERVED_SAVE_STEMS: &[&str] = &[
+    QUICKSAVE_STEM, "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6",
+    "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+// Turn a player-typed save name into a safe file stem. The same name (ignoring case) always
+// gives the same stem, which is the "save under the same name replaces it" behavior the save
+// menu promises; different names must not. Letters and digits of every script are kept, so
+// "день 1" and "ночь 1" stay distinct; a name with none at all (punctuation, emoji) gets a hash
+// of the original so it cannot collide with another such name.
 pub fn sanitize_save_stem(name: &str) -> String {
-    let stem: String = name
-        .trim()
+    let name = name.trim().to_lowercase();
+    let mut stem: String = name
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
                 c
             } else {
                 '_'
@@ -77,11 +111,16 @@ pub fn sanitize_save_stem(name: &str) -> String {
         })
         .take(40)
         .collect();
-    if stem.is_empty() {
-        "unnamed".to_string()
-    } else {
-        stem.to_lowercase()
+    if name.is_empty() {
+        return "unnamed".to_string();
     }
+    if !stem.chars().any(char::is_alphanumeric) {
+        stem = format!("save_{:08x}", crate::seen_history::fnv1a(&[&name]) as u32);
+    }
+    if RESERVED_SAVE_STEMS.contains(&stem.as_str()) {
+        stem.push('_');
+    }
+    stem
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -141,6 +180,8 @@ pub struct Player {
     // Completed bubbles remain in phone_state.messages. Only resumable script anchors and
     // same-contact queues are stored here.
     pub message_script_flows: HashMap<String, ContactMessageFlowState>,
+    // Reward rolls and `chance` conditions draw from here (see `ScriptRng`).
+    pub script_rng: ScriptRng,
 }
 
 impl Default for Player {
@@ -537,9 +578,11 @@ pub fn save_game(
 }
 
 fn decode_game_save(bytes: &[u8]) -> Option<GameSave> {
+    // Every format from 11 on is the JSON layout (new fields only need `#[serde(default)]`), so
+    // a version bump must not send current saves to the bincode decoder.
     let mut save = if bytes.len() >= 12
         && &bytes[0..4] == SAVE_MAGIC
-        && u32::from_le_bytes(bytes[4..8].try_into().ok()?) == SAVE_VERSION
+        && u32::from_le_bytes(bytes[4..8].try_into().ok()?) >= FIRST_JSON_SAVE_VERSION
     {
         let json_len = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
         let json = bytes.get(12..12 + json_len)?;
@@ -573,11 +616,6 @@ fn decode_game_save(bytes: &[u8]) -> Option<GameSave> {
 pub fn read_save_file(path: &std::path::Path) -> Option<GameSave> {
     let bytes = std::fs::read(path).ok()?;
     decode_game_save(&bytes)
-}
-
-#[allow(dead_code)] // Convenience API retained for alternate quick-load front ends.
-pub fn read_quicksave() -> Option<GameSave> {
-    read_save_file(&crate::paths::saves_dir().join(format!("{}.save", QUICKSAVE_STEM)))
 }
 
 fn save_file_paths() -> Vec<std::path::PathBuf> {
@@ -620,27 +658,71 @@ fn save_sort_key(
     }
 }
 
-// Every readable save, newest first. Timestamps of migrated legacy saves are 0, so those sort
-// by file mtime instead. File mtime and stem make equal-second ordering stable and deterministic.
+/// (save name, timestamp, location, building, in dialogue, thumbnail) of a save file's bytes.
+/// Current-format saves are read from the JSON header only; older formats decode in full.
+type SaveListing = (String, u64, String, String, bool, Option<Vec<u8>>);
+
+fn summarize_save(bytes: &[u8]) -> Option<SaveListing> {
+    if bytes.len() >= 12
+        && &bytes[0..4] == SAVE_MAGIC
+        && u32::from_le_bytes(bytes[4..8].try_into().ok()?) >= FIRST_JSON_SAVE_VERSION
+    {
+        let json_len = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
+        let json = bytes.get(12..12 + json_len)?;
+        let header: SaveHeader = serde_json::from_slice(json).ok()?;
+        let thumbnail = &bytes[12 + json_len..];
+        return Some((
+            header.save_name,
+            header.timestamp,
+            header.player.location,
+            header.player.building,
+            header.cached_dialogue_state.is_some(),
+            (!thumbnail.is_empty()).then(|| thumbnail.to_vec()),
+        ));
+    }
+    let save = decode_game_save(bytes)?;
+    Some((
+        save.save_name,
+        save.timestamp,
+        save.player.location,
+        save.player.building,
+        save.cached_dialogue_state.is_some(),
+        save.thumbnail_png,
+    ))
+}
+
+// Every save file, newest first, including ones that cannot be read (`readable: false`).
+// Timestamps of migrated legacy saves are 0, so those sort by file mtime instead. File mtime
+// and stem make equal-second ordering stable and deterministic.
 pub fn list_saves() -> Vec<SaveSummary> {
     let mut summaries: Vec<(SaveSortKey, SaveSummary)> = save_file_paths()
         .into_iter()
         .filter_map(|path| {
-            let save = read_save_file(&path)?;
             let file_stem = path.file_stem()?.to_str()?.to_string();
             let modified = std::fs::metadata(&path)
                 .and_then(|metadata| metadata.modified())
                 .ok();
-            let sort_key = save_sort_key(save.timestamp, modified, &file_stem);
+            let listing = std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| summarize_save(&bytes));
+            let readable = listing.is_some();
+            let (save_name, timestamp, location, building, in_dialogue, thumbnail_png) = listing
+                .unwrap_or_else(|| {
+                    log::warn!("save {} could not be read", path.display());
+                    let unknown = (String::new(), String::new());
+                    (file_stem.clone(), 0, unknown.0, unknown.1, false, None)
+                });
+            let sort_key = save_sort_key(timestamp, modified, &file_stem);
             let summary = SaveSummary {
                 path: path.clone(),
                 file_stem,
-                save_name: save.save_name,
+                save_name,
                 timestamp: sort_key.logical_seconds,
-                thumbnail_png: save.thumbnail_png,
-                location: save.player.location.clone(),
-                building: save.player.building.clone(),
-                in_dialogue: save.cached_dialogue_state.is_some(),
+                thumbnail_png,
+                location,
+                building,
+                in_dialogue,
+                readable,
             };
             Some((sort_key, summary))
         })
@@ -649,8 +731,44 @@ pub fn list_saves() -> Vec<SaveSummary> {
     summaries.into_iter().map(|(_, s)| s).collect()
 }
 
-pub fn latest_save_path() -> Option<std::path::PathBuf> {
-    list_saves().into_iter().next().map(|summary| summary.path)
+/// The quick save slot, when there is one.
+pub fn quicksave_path() -> Option<std::path::PathBuf> {
+    let path = crate::paths::saves_dir().join(format!("{}.save", QUICKSAVE_STEM));
+    path.is_file().then_some(path)
+}
+
+/// What the title screen's Continue leads to.
+pub enum ContinueTarget {
+    // No save files at all: start a new game.
+    NewGame,
+    Save(Box<GameSave>),
+    // The newest save file cannot be read. Loading an older one (or a new game) instead would
+    // silently lose progress, so the player chooses in the load menu.
+    NewestUnreadable,
+}
+
+pub fn continue_target() -> ContinueTarget {
+    let Some(newest) = list_saves().into_iter().next() else {
+        return ContinueTarget::NewGame;
+    };
+    match newest
+        .readable
+        .then(|| read_save_file(&newest.path))
+        .flatten()
+    {
+        Some(mut save) => {
+            sync_tile_purchase_variables(&mut save.player);
+            ContinueTarget::Save(Box::new(save))
+        }
+        None => ContinueTarget::NewestUnreadable,
+    }
+}
+
+/// The player of a fresh playthrough.
+pub fn new_game_player() -> Player {
+    let mut player = default_player();
+    sync_tile_purchase_variables(&mut player);
+    player
 }
 
 // Delete a save selected from list_saves(). Keeping this next to the other save-file operations
@@ -665,10 +783,10 @@ pub fn read_player(save: Option<&u64>) -> GameSave {
         let path = crate::paths::saves_dir().join(format!("{}.save", save));
         read_save_file(&path).unwrap_or_else(default_game_save)
     } else {
-        list_saves()
-            .first()
-            .and_then(|summary| read_save_file(&summary.path))
-            .unwrap_or_else(default_game_save)
+        match continue_target() {
+            ContinueTarget::Save(save) => return *save,
+            ContinueTarget::NewGame | ContinueTarget::NewestUnreadable => default_game_save(),
+        }
     };
     sync_tile_purchase_variables(&mut game_save.player);
     game_save
@@ -835,6 +953,7 @@ pub(crate) fn default_player() -> Player {
         script_variables: seed.script_variables.clone(),
         bank_history: Vec::new(),
         message_script_flows: HashMap::new(),
+        script_rng: ScriptRng::default(),
     }
 }
 
@@ -844,6 +963,47 @@ mod bank_ledger_tests {
     use crate::message_script::{ActiveMessageFlow, ContactMessageFlowState};
     use crate::phone_apps::messages::MessagesBySender;
     use crate::script_ir::parse_condition_expr;
+
+    #[test]
+    fn distinct_save_names_get_distinct_stems() {
+        assert_ne!(sanitize_save_stem("день 1"), sanitize_save_stem("ночь 1"));
+        assert_ne!(sanitize_save_stem("!!!"), sanitize_save_stem("???"));
+        assert_eq!(sanitize_save_stem("My Save"), sanitize_save_stem("my save"));
+        assert_eq!(sanitize_save_stem("Chapter 2"), "chapter_2");
+        assert_eq!(sanitize_save_stem("  "), "unnamed");
+        assert_eq!(sanitize_save_stem("Quicksave"), "quicksave_");
+        assert_eq!(sanitize_save_stem("CON"), "con_");
+    }
+
+    #[test]
+    fn save_listing_reads_the_header_without_the_whole_save() {
+        let mut save = default_game_save();
+        save.save_name = "Chapter 3".to_string();
+        save.timestamp = 1234;
+        save.player.building = "cottage".to_string();
+        save.thumbnail_png = Some(vec![1, 2, 3]);
+        let bytes = encode_game_save(&save).unwrap();
+        let (name, timestamp, _, building, in_dialogue, thumbnail) =
+            summarize_save(&bytes).unwrap();
+        assert_eq!(
+            (name.as_str(), timestamp, building.as_str(), in_dialogue),
+            ("Chapter 3", 1234, "cottage", false)
+        );
+        assert_eq!(thumbnail, Some(vec![1, 2, 3]));
+
+        let mut corrupt = bytes.clone();
+        corrupt[14] = b'#';
+        assert!(summarize_save(&corrupt).is_none());
+    }
+
+    #[test]
+    fn json_saves_from_a_newer_format_version_still_load() {
+        let mut save = default_game_save();
+        save.save_name = "future".to_string();
+        let mut bytes = encode_game_save(&save).unwrap();
+        bytes[4..8].copy_from_slice(&(SAVE_VERSION + 1).to_le_bytes());
+        assert_eq!(decode_game_save(&bytes).unwrap().save_name, "future");
+    }
 
     #[test]
     fn word_rules_rewrite_related_words() {

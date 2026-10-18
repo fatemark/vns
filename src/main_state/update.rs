@@ -140,6 +140,8 @@ impl MainState {
         self.image_cache.update(ctx);
         self.audio_manager
             .update(ctx, ctx.time.delta().as_secs_f32());
+        self.current_state
+            .observe_voice_playing(self.audio_manager.voice_playing());
         let staging = self.current_state.staging();
         if let Err(error) = self
             .audio_manager
@@ -279,6 +281,14 @@ impl MainState {
                 "c" => Some(KeyCode::C),
                 "o" => Some(KeyCode::O),
                 "n" => Some(KeyCode::N),
+                "l" => Some(KeyCode::L),
+                "up" => Some(KeyCode::Up),
+                "down" => Some(KeyCode::Down),
+                "left" => Some(KeyCode::Left),
+                "right" => Some(KeyCode::Right),
+                "1" => Some(KeyCode::Key1),
+                "2" => Some(KeyCode::Key2),
+                "3" => Some(KeyCode::Key3),
                 other => {
                     log::warn!("dev api: unknown key '{}'", other);
                     None
@@ -326,6 +336,8 @@ impl MainState {
                     self.dialogue_resume = Some(saved);
                     self.transition_state(ctx, GameStateType::SaveLoadMenu { save_mode: false })?;
                 }
+                dialogue::DialogueMenuRequest::QuickLoad => self.ask_quick_load(ctx)?,
+                dialogue::DialogueMenuRequest::ReturnToTitle => self.ask_return_to_title(),
             }
             self.dirty = true;
         }
@@ -401,7 +413,7 @@ impl MainState {
 
             if let Some(sleep_time) = ui_change.sleep_time {
                 if sleep_time {
-                    self.time = 0;
+                    self.player.time = 0;
                     self.player.advance_day();
                     self.transition_state(ctx, GameStateType::World)?;
                 }
@@ -484,7 +496,6 @@ impl MainState {
                     requested.restart();
                     self.movie_playing_state.current_movie = Some(requested);
                     self.movie_playing_state.playing_movie = true;
-                    self.movie_playing_state.movie_playback_speed = 1.0;
                     let mut embedded_movie_audio_start = None;
                     let mut external_movie_audio_start = None;
 
@@ -557,11 +568,6 @@ impl MainState {
                     character.position = pos.clone();
                 });
             }
-
-            // if let Some(updated_time) = ui_change.updated_time {
-            //     self.player.time = updated_time;
-            //     self.time = updated_time;
-            // }
         }
 
         if let Some((_, fade_duration, _, time_before_fade)) = &mut self.phone_state_config.message

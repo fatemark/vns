@@ -184,7 +184,10 @@ pub(crate) struct EffectContext<'a> {
 
 impl ScriptEffect {
     pub(crate) fn apply(&self, player: &mut Player, cx: &mut EffectContext) {
-        let mut rng = rand::thread_rng();
+        // Rolls come from the player's script RNG (so Back replays them) via a copy, because the
+        // arms below also change the player; the advanced copy is written back at the end.
+        let rng_state = player.script_rng.clone();
+        let mut rng = &rng_state;
         match self {
             ScriptEffect::Resources(rewards) => {
                 for reward in rewards {
@@ -343,6 +346,7 @@ impl ScriptEffect {
                 cx.flow.final_location = Some((building.clone(), location.clone()));
             }
         }
+        player.script_rng = rng_state;
     }
 
     /// The most this effect can take away from each resource (negative amounts), for the

@@ -80,6 +80,9 @@ fn parse_requirement(text: &str) -> Result<ConditionExpr, String> {
     if end != parts.len() {
         return Err(format!("unexpected '{}' after the condition", parts[end]));
     }
+    if condition.contains_chance() {
+        return Err("a pin requirement cannot use chance: it is checked every frame".to_string());
+    }
     Ok(condition)
 }
 

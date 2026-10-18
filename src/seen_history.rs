@@ -32,10 +32,22 @@ struct Store {
 }
 
 static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
-    let history = std::fs::read_to_string(seen_history_path())
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
+    let path = seen_history_path();
+    let history = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
+            // Keep the unreadable file for recovery instead of overwriting it on the next save.
+            let backup = path.with_extension("json.corrupt");
+            log::warn!(
+                "{} could not be read ({}); kept as {}",
+                path.display(),
+                error,
+                backup.display()
+            );
+            let _ = std::fs::copy(&path, &backup);
+            SeenHistory::default()
+        }),
+        Err(_) => SeenHistory::default(),
+    };
     Mutex::new(Store {
         history,
         unsaved: 0,
@@ -44,7 +56,7 @@ static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
 
 // FNV-1a with a separator fold between parts, so ids stay stable across compiler and std
 // releases (DefaultHasher makes no such promise) and ("ab","c") never collides with ("a","bc").
-fn fnv1a(parts: &[&str]) -> u64 {
+pub(crate) fn fnv1a(parts: &[&str]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for part in parts {
         for byte in part.bytes() {
@@ -119,8 +131,14 @@ fn save(store: &mut Store) {
     #[allow(unreachable_code)]
     match serde_json::to_string(&store.history) {
         Ok(json) => {
-            if let Err(error) = std::fs::write(seen_history_path(), json) {
-                log::warn!("failed to write {}: {}", seen_history_path().display(), error);
+            // Temp file + rename: a crash mid-write must never leave a truncated file, which
+            // the next start would read as an empty history.
+            let path = seen_history_path();
+            let tmp_path = path.with_extension("json.tmp");
+            if let Err(error) =
+                std::fs::write(&tmp_path, json).and_then(|_| std::fs::rename(&tmp_path, &path))
+            {
+                log::warn!("failed to write {}: {}", path.display(), error);
             } else {
                 store.unsaved = 0;
             }

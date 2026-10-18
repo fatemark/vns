@@ -35,6 +35,7 @@ mod game_config;
 mod game_state;
 mod helper;
 mod homepage;
+mod i18n;
 mod image_cache;
 mod interaction;
 mod interaction_menu;
@@ -125,13 +126,44 @@ fn locate_installed_game() {
     }
 }
 
+// crash.log stops growing past this size: the next entry starts a fresh file.
+const CRASH_LOG_LIMIT: u64 = 1024 * 1024;
+
+/// Appends a timestamped entry to crash.log in the user directory, the one place a player can
+/// find (and send) what went wrong in a game launched without a terminal.
+pub(crate) fn append_crash_log(entry: &str) {
+    use std::io::Write;
+    let path = paths::user_path("crash.log");
+    let too_big = std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > CRASH_LOG_LIMIT);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!too_big)
+        .truncate(too_big)
+        .open(&path);
+    if let Ok(mut file) = file {
+        let _ = writeln!(
+            file,
+            "==== {} (engine {})\n{}\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            env!("CARGO_PKG_VERSION"),
+            entry
+        );
+    }
+}
+
 // Panics still abort the game, but leave a crash.log in the user directory for bug reports.
-// Installed before anything else runs so configuration panics are captured too.
+// Installed before anything else runs so configuration panics are captured too. The backtrace
+// is forced: `Backtrace::capture` records nothing unless RUST_BACKTRACE is set, which a shipped
+// game never has.
 fn install_crash_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let msg = format!("{}\n{:?}\n", info, std::backtrace::Backtrace::capture());
-        let _ = std::fs::write(paths::user_path("crash.log"), &msg);
+        append_crash_log(&format!(
+            "panic: {}\n{}",
+            info,
+            std::backtrace::Backtrace::force_capture()
+        ));
         default_hook(info);
     }));
 }
@@ -211,7 +243,9 @@ fn run_command_line(args: Vec<String>) -> GameResult {
     // Compile changed developer-authored JSON before any player defaults or UI state are built.
     // Invalid content is a startup error; a stale cache is never used as a fallback.
     game_config::initialize().map_err(|error| {
-        ggez::GameError::CustomError(format!("game configuration failed:\n{}", error))
+        let message = format!("game configuration failed:\n{}", error);
+        append_crash_log(&message);
+        ggez::GameError::CustomError(message)
     })?;
     paths::migrate_legacy_user_data();
 
@@ -230,6 +264,22 @@ fn run_command_line(args: Vec<String>) -> GameResult {
     player.dev_mode = dev_mode;
 
     player.phone_dev_mode = phone_dev_mode;
+
+    // The offline tools check and export the game as written, whatever language is chosen.
+    let offline_tool = [
+        "--check-dialogue",
+        "--lint",
+        "--check",
+        "lint",
+        "--playthrough",
+        "playthrough",
+        "--export-assets",
+    ]
+    .iter()
+    .any(|flag| args.iter().any(|argument| argument == flag));
+    if offline_tool {
+        i18n::use_original_scripts();
+    }
 
     if args.contains(&"--check-dialogue".to_string()) {
         let assets =
@@ -300,6 +350,9 @@ fn run_command_line(args: Vec<String>) -> GameResult {
     // Headless playthrough: walk every branch of every script the way the runtime would.
     if args.contains(&"--playthrough".to_string()) || args.iter().any(|a| a == "playthrough") {
         let report = dialogue::headless_playthrough(paths::game_path("dialogues"), &player);
+        for note in &report.notes {
+            println!("note: {}", note);
+        }
         for error in &report.errors {
             println!("error: {}", error);
         }
@@ -326,6 +379,24 @@ fn run_command_line(args: Vec<String>) -> GameResult {
             .cloned();
         return asset_export::run(output.as_deref(), &player)
             .map_err(ggez::GameError::CustomError);
+    }
+
+    // Every script must parse and every jump must resolve before play starts; otherwise a
+    // typo only surfaces when a player reaches that scene. In --dev/--dialogue mode the problems
+    // are reported but the game still starts: hot reload picks up the fix.
+    let script_errors = dialogue::check_dialogue_structure(paths::game_path("dialogues"), &player);
+    if !script_errors.is_empty() {
+        let message = format!(
+            "dialogue scripts failed to load ({} errors):\n{}",
+            script_errors.len(),
+            script_errors.join("\n")
+        );
+        if player.dev_mode || player.dialogue_dev_mode {
+            log::error!("{}", message);
+        } else {
+            append_crash_log(&message);
+            return Err(ggez::GameError::CustomError(message));
+        }
     }
 
     play(player, skip_gateways)

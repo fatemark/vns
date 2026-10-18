@@ -35,6 +35,8 @@ pub enum GameStateType {
     },
     // Load this save file, then continue into Dialogue or World as its contents dictate.
     LoadSave(std::path::PathBuf),
+    // Start a fresh playthrough from new_game.json (the title screen's "new_game" action).
+    NewGame,
     MiniGame {
         game: MiniGameId,
         options: MiniGameOptions,
@@ -147,6 +149,10 @@ pub trait GameState {
         None
     }
 
+    /// Told every frame whether a voice line is playing. Engine-internal.
+    #[doc(hidden)]
+    fn observe_voice_playing(&mut self, _playing: bool) {}
+
     fn get_scaled_dimensions(&self, window_width: f32, window_height: f32) -> (f32, f32, f32, f32) {
         let target_aspect_ratio = 16.0 / 9.0;
         let current_aspect_ratio = window_width / window_height;
@@ -220,6 +226,17 @@ pub trait GameState {
         _y: f32,
         _dx: f32,
         _dy: f32,
+    ) -> GameResult {
+        Ok(())
+    }
+
+    /// The mouse wheel (or a gamepad shoulder button) moved: `y > 0` is away from the user.
+    fn mouse_wheel_event(
+        &mut self,
+        _ctx: &mut Context,
+        _x: f32,
+        _y: f32,
+        _player: &mut Player,
     ) -> GameResult {
         Ok(())
     }

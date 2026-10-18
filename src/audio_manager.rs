@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -11,6 +11,68 @@ use crate::settings::GameSettings;
 const DEFAULT_MUSIC_FADE_SECONDS: f32 = 0.6;
 const VOICE_DUCK_LEVEL: f32 = 0.38;
 const DUCK_RESPONSE_PER_SECOND: f32 = 8.0;
+
+// Encoded audio kept in memory beyond what is playing. Music tracks are exempt (see SoundCache).
+const SOUND_CACHE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
+
+// Every sound file the manager has loaded. Music tracks stay: they are a small, fixed set played
+// again and again. Everything else (voice lines, effects, ambience) is evicted least recently
+// used once the cache passes its byte budget, so a long voiced session does not keep every line
+// it ever played. Eviction never cuts a sound off: a playing Source holds its own reference.
+struct SoundCache {
+    entries: HashMap<String, (SoundData, u64)>,
+    pinned: HashSet<String>,
+    bytes: usize,
+    clock: u64,
+    budget: usize,
+}
+
+impl SoundCache {
+    fn new(budget: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            pinned: HashSet::new(),
+            bytes: 0,
+            clock: 0,
+            budget,
+        }
+    }
+
+    fn get(&mut self, path: &str) -> Option<SoundData> {
+        self.clock += 1;
+        let clock = self.clock;
+        self.entries.get_mut(path).map(|(data, used)| {
+            *used = clock;
+            data.clone()
+        })
+    }
+
+    fn insert(&mut self, path: &str, data: SoundData, pinned: bool) {
+        self.clock += 1;
+        if pinned {
+            self.pinned.insert(path.to_string());
+        }
+        let size = data.as_ref().len();
+        if let Some((old, _)) = self.entries.insert(path.to_string(), (data, self.clock)) {
+            self.bytes -= old.as_ref().len();
+        }
+        self.bytes += size;
+        while self.bytes > self.budget {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .filter(|(path, _)| !self.pinned.contains(*path))
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(path, _)| path.clone())
+            else {
+                break;
+            };
+            if let Some((evicted, _)) = self.entries.remove(&oldest) {
+                self.bytes -= evicted.as_ref().len();
+            }
+        }
+    }
+}
 
 // A music cue: an id from presentation.json `music.tracks`, or `none` for silence. Scripts pick
 // cues with `$music <id>`.
@@ -131,7 +193,7 @@ fn resolved_ambience_runtime_path(
 /// Music is cross-faded, voice playback ducks music, and SFX are allowed to overlap. Dialogue
 /// and other game states issue logical commands instead of constructing ggez sources themselves.
 pub struct AudioManager {
-    cache: HashMap<String, SoundData>,
+    cache: SoundCache,
     music_paths: HashMap<MusicType, String>,
     music: Option<Source>,
     outgoing_music: Option<Source>,
@@ -186,7 +248,7 @@ impl AudioManager {
         automatic_music_enabled: bool,
     ) -> GameResult<Self> {
         let mut manager = Self {
-            cache: HashMap::new(),
+            cache: SoundCache::new(SOUND_CACHE_BUDGET_BYTES),
             music_paths,
             music: None,
             outgoing_music: None,
@@ -360,7 +422,7 @@ impl AudioManager {
             return Ok(());
         }
 
-        if let Some(data) = self.cache.get(&runtime_path).cloned() {
+        if let Some(data) = self.cache.get(&runtime_path) {
             if let Err(error) = self.start_ambience(ctx, runtime_path, data) {
                 self.fail_ambience(ctx);
                 return Err(error);
@@ -424,7 +486,7 @@ impl AudioManager {
                     return;
                 }
                 self.cache
-                    .insert(pending.runtime_path.clone(), data.clone());
+                    .insert(&pending.runtime_path, data.clone(), false);
                 if let Err(error) = self.start_ambience(ctx, pending.runtime_path, data) {
                     log::warn!("could not start location ambience: {}", error);
                     self.fail_ambience(ctx);
@@ -804,6 +866,13 @@ impl AudioManager {
         Ok(())
     }
 
+    /// Whether a dialogue voice line is still playing.
+    pub fn voice_playing(&self) -> bool {
+        self.voice
+            .as_ref()
+            .is_some_and(|voice| voice.source.playing())
+    }
+
     pub fn preload<'a>(&mut self, ctx: &mut Context, paths: impl IntoIterator<Item = &'a str>) {
         for path in paths {
             if let Err(error) = self.load_data(ctx, path) {
@@ -853,7 +922,7 @@ impl AudioManager {
 
     fn load_data(&mut self, ctx: &mut Context, path: &str) -> GameResult<SoundData> {
         if let Some(data) = self.cache.get(path) {
-            return Ok(data.clone());
+            return Ok(data);
         }
         let data = SoundData::new(ctx, path)?;
         if !data.can_play() {
@@ -862,7 +931,8 @@ impl AudioManager {
                 path
             )));
         }
-        self.cache.insert(path.to_string(), data.clone());
+        let music = self.music_paths.values().any(|track| track == path);
+        self.cache.insert(path, data.clone(), music);
         Ok(data)
     }
 
@@ -996,7 +1066,32 @@ fn clamp_volume(volume: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_volume, music_policy_targets, resolved_ambience_runtime_path, MusicType};
+    use super::{
+        clamp_volume, music_policy_targets, resolved_ambience_runtime_path, MusicType, SoundCache,
+        SoundData,
+    };
+
+    #[test]
+    fn sound_cache_evicts_least_recently_used_but_keeps_pinned_tracks() {
+        let sound = |bytes: usize| SoundData::from_bytes(&vec![0u8; bytes]);
+        let mut cache = SoundCache::new(340);
+        cache.insert("music", sound(200), true);
+        cache.insert("voice_a", sound(60), false);
+        cache.insert("voice_b", sound(60), false);
+        assert!(cache.get("voice_a").is_some());
+        cache.insert("voice_c", sound(60), false);
+        assert!(
+            cache.get("voice_b").is_none(),
+            "least recently used goes first"
+        );
+        assert!(cache.get("voice_a").is_some() && cache.get("voice_c").is_some());
+        cache.insert("voice_d", sound(400), false);
+        assert!(
+            cache.get("music").is_some(),
+            "music tracks are never evicted"
+        );
+        assert!(cache.bytes <= 340);
+    }
 
     #[test]
     fn volumes_are_safely_clamped() {

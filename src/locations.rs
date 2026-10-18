@@ -134,7 +134,7 @@ impl Default for DisabledGateway {
             time: None,
             gateway: "".to_string(),
             any_time_disabled: true,
-            message: "Not allowed".to_string(),
+            message: crate::ui_text::get("gateway_not_allowed"),
             unlockable_by_item: None,
         }
     }

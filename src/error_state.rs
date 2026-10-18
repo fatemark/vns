@@ -55,12 +55,28 @@ impl ErrorDisplayState {
             format!("Load error: {}", error),
             String::new(),
             crate::ui_text::get("error_stayed_open"),
-            "Fix or add the asset, then Retry — or leave via Home.".to_string(),
+            crate::ui_text::get("error_fix_asset"),
         ];
         Self::new(
             crate::ui_text::get("error_missing_background"),
             details,
             GameStateType::World,
+            GameStateType::HomePageState,
+        )
+    }
+
+    /// Any other error a screen returned while the game was running (a script that no longer
+    /// parses, an asset that failed to load, ...). `retry_state` reopens the screen that failed.
+    pub fn runtime_error(origin: &str, error: &str, retry_state: GameStateType) -> Self {
+        let mut details: Vec<String> = error.lines().map(str::to_string).collect();
+        details.push(String::new());
+        details.push(format!("({})", origin));
+        details.push(crate::ui_text::get("error_stayed_open"));
+        details.push(crate::ui_text::get("error_saved_to_log"));
+        Self::new(
+            crate::ui_text::get("error_runtime_title"),
+            details,
+            retry_state,
             GameStateType::HomePageState,
         )
     }
@@ -153,7 +169,7 @@ impl GameState for ErrorDisplayState {
         }
 
         let footer = Text::new(
-            TextFragment::new("Enter / Space / click — Retry    |    Esc — Home")
+            TextFragment::new(crate::ui_text::get("error_footer"))
                 .scale(viewport_height * 0.03)
                 .color(Color::new(0.65, 0.85, 1.0, 1.0)),
         );

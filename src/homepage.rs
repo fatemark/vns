@@ -186,7 +186,10 @@ impl GameState for HomePageState {
                 }
             }
 
-            let label = &presentation.buttons[i].label;
+            let label = &crate::ui_text::get_or(
+                &format!("home_button_{}", presentation.buttons[i].id),
+                &presentation.buttons[i].label,
+            );
             if !label.is_empty() {
                 let text = graphics::Text::new(
                     graphics::TextFragment::new(label.clone())
@@ -298,6 +301,9 @@ impl GameState for HomePageState {
                 match action {
                     "continue" => {
                         self.transition_to_state = Some(GameStateType::World);
+                    }
+                    "new_game" => {
+                        self.transition_to_state = Some(GameStateType::NewGame);
                     }
                     "load" => {
                         self.transition_to_state =

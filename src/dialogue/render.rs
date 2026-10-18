@@ -1482,7 +1482,12 @@ impl DialogueState {
                 let spacing = viewport_height * 0.02;
                 let total_height = visible.len() as f32 * (choice_height + spacing);
                 let start_y = offset_y + (viewport_height - total_height) / 2.0;
-                let font_size = viewport_height * 0.04;
+                let font_size = viewport_height
+                    * 0.04
+                    * crate::settings::settings().text_scale.clamp(
+                        crate::settings::TEXT_SCALE_MIN,
+                        crate::settings::TEXT_SCALE_MAX,
+                    );
 
                 for (row, (i, choice)) in visible
                     .iter()
@@ -1741,9 +1746,15 @@ impl DialogueState {
                     }
                 }
 
-                // Calculate font sizes based on viewport height
-                let name_font_size = viewport_height * dialogue_config.name_font_size_ratio;
-                let text_font_size = viewport_height * dialogue_config.text_font_size_ratio;
+                // Calculate font sizes based on viewport height and the player's text size.
+                let text_scale = crate::settings::settings().text_scale.clamp(
+                    crate::settings::TEXT_SCALE_MIN,
+                    crate::settings::TEXT_SCALE_MAX,
+                );
+                let name_font_size =
+                    viewport_height * dialogue_config.name_font_size_ratio * text_scale;
+                let text_font_size =
+                    viewport_height * dialogue_config.text_font_size_ratio * text_scale;
 
                 // Format name
                 // During a fade the dialogue being drawn can be the previous line. Base name-entry

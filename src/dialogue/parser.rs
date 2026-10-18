@@ -48,8 +48,12 @@ pub(crate) fn load_script_lines(
             file_path
         ));
     }
+    // The current language's translation is read in place of the script (includes resolve
+    // against the original tree and are translated in turn); lines record the file actually
+    // read, so errors, hot reload and save hashes follow it.
+    let read_path = crate::i18n::localized_script_path(file_path);
     let contents =
-        std::fs::read_to_string(file_path).map_err(|e| format!("{}: {}", file_path, e))?;
+        std::fs::read_to_string(&read_path).map_err(|e| format!("{}: {}", read_path, e))?;
     stack.push(file_path.to_string());
     for (index, raw) in contents.lines().enumerate() {
         let trimmed = raw.trim();
@@ -76,13 +80,57 @@ pub(crate) fn load_script_lines(
             }
         }
         out.push(SourceLine {
-            file: file_path.to_string(),
+            file: read_path.clone(),
             number: index + 1,
             text: raw.to_string(),
         });
     }
     stack.pop();
     Ok(())
+}
+
+/// Audio formats the engine plays (WAV, MP3, Ogg Vorbis, FLAC). A script token naming one is a
+/// voice or sound path.
+pub(crate) fn is_audio_file(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    [".wav", ".mp3", ".ogg", ".flac"]
+        .iter()
+        .any(|extension| lower.ends_with(extension))
+}
+
+/// A token that reads as a sprite parameter: a plain decimal such as `2`, `-0.5` or `.75`.
+/// Words Rust's float parser also accepts (`NaN`, `inf`, `1e3`) stay prose.
+pub(crate) fn is_plain_number(token: &str) -> bool {
+    let digits = token.strip_prefix(['-', '+']).unwrap_or(token);
+    let mut seen_digit = false;
+    let mut seen_dot = false;
+    for character in digits.chars() {
+        match character {
+            '0'..='9' => seen_digit = true,
+            '.' if !seen_dot => seen_dot = true,
+            _ => return false,
+        }
+    }
+    seen_digit
+}
+
+// Unquoted line text ends at the first number or audio path; when more words follow that token,
+// the writer almost certainly meant them as text ("I have 3 apples" shows "I have").
+fn unquoted_text_cut(parts: &[&str]) -> Option<String> {
+    if parts.get(2).is_none_or(|first| first.starts_with('"')) {
+        return None;
+    }
+    let boundary =
+        (2..parts.len()).find(|&i| is_audio_file(parts[i]) || is_plain_number(parts[i]))?;
+    let prose_follows = parts[boundary + 1..]
+        .iter()
+        .any(|part| !is_audio_file(part) && !is_plain_number(part));
+    (boundary > 2 && prose_follows).then(|| {
+        format!(
+            "unquoted text stops at '{}', so the words after it are not shown; quote the line",
+            parts[boundary]
+        )
+    })
 }
 
 // Next meaningful line (skipping blanks and comments) inside a $choices block.
@@ -113,8 +161,9 @@ impl DialogueSequence {
         load_script_lines(file_path, &mut include_stack, &mut source_lines)
             .map_err(ggez::GameError::ResourceLoadError)?;
 
-        let mut seen_source_files = std::collections::HashSet::from([file_path.to_string()]);
-        let mut source_files = vec![file_path.to_string()];
+        let main_source = crate::i18n::localized_script_path(file_path);
+        let mut seen_source_files = std::collections::HashSet::from([main_source.clone()]);
+        let mut source_files = vec![main_source];
         source_files.extend(
             source_lines
                 .iter()
@@ -123,6 +172,7 @@ impl DialogueSequence {
         );
 
         let mut dialogues: Vec<Dialogue> = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
         let mut displayed_characters: Vec<DisplayedCharacter> = Vec::new();
 
         let mut new_location: Option<String> = Some(player.location.clone());
@@ -327,226 +377,17 @@ impl DialogueSequence {
                     continue;
                 }
                 ScriptInstruction::CharacterActivation => {
-                    let building = parts[1].to_ascii_lowercase();
-                    let location = parts[2].to_ascii_lowercase();
-                    let character = parts[4].to_ascii_lowercase();
-                    let initial_time = parts[3].parse::<u8>().unwrap_or(0);
-                    let mut activation = CharacterActivation {
-                        character: character.clone(),
-                        displayed_characters: vec![(character.clone(), "default".to_string())],
-                        time: initial_time,
-                        days: None,
-                        position: None,
-                    };
-                    let mut times = vec![initial_time];
-                    let mut dialogue_id = None;
-                    let mut priority = 0;
-                    let mut condition = None;
-                    let mut id =
-                        format!("{}:{}:{}:{}", building, location, character, initial_time);
-                    let mut i = 5;
-                    while i < parts.len() {
-                        match parts[i] {
-                            "$days" => {
-                                let mut days = Vec::new();
-                                i += 1;
-                                while i < parts.len() && !parts[i].starts_with('$') {
-                                    days.push(parse_weekday(parts[i], "activation")?);
-                                    i += 1;
-                                }
-                                activation.days = Some(days);
-                            }
-                            "$times" => {
-                                times.clear();
-                                i += 1;
-                                while i < parts.len() && !parts[i].starts_with('$') {
-                                    let value = parts[i].parse::<u8>().map_err(|_| {
-                                        ggez::GameError::CustomError(format!(
-                                            "invalid activation time '{}'",
-                                            parts[i]
-                                        ))
-                                    })?;
-                                    if !crate::game_config::is_valid_time(value) {
-                                        return Err(ggez::GameError::CustomError(format!(
-                                            "invalid activation time '{}' (outside tuning.json time_period_count)",
-                                            value
-                                        )));
-                                    }
-                                    times.push(value);
-                                    i += 1;
-                                }
-                            }
-                            "$outfit" if i + 1 < parts.len() => {
-                                activation.displayed_characters =
-                                    vec![(character.clone(), parts[i + 1].to_string())];
-                                i += 2;
-                            }
-                            "$characters" => {
-                                activation.displayed_characters = displayed_characters
-                                    .iter()
-                                    .map(|shown| {
-                                        (
-                                            shown.name.to_ascii_lowercase(),
-                                            alt_outfits
-                                                .get(&shown.name.to_ascii_lowercase())
-                                                .cloned()
-                                                .unwrap_or_else(|| "default".to_string()),
-                                        )
-                                    })
-                                    .collect();
-                                i += 1;
-                            }
-                            "$dialogue" if i + 1 < parts.len() => {
-                                dialogue_id = Some(parts[i + 1].to_string());
-                                i += 2;
-                            }
-                            "$priority" if i + 1 < parts.len() => {
-                                priority = parts[i + 1].parse::<i32>().map_err(|_| {
-                                    ggez::GameError::CustomError(format!(
-                                        "invalid presence priority '{}'",
-                                        parts[i + 1]
-                                    ))
-                                })?;
-                                i += 2;
-                            }
-                            "$id" if i + 1 < parts.len() => {
-                                id = parts[i + 1].to_ascii_lowercase();
-                                i += 2;
-                            }
-                            "$at" if i + 1 < parts.len() => {
-                                let name = parts[i + 1].to_ascii_lowercase();
-                                if !crate::stage_positions::contains(&name) {
-                                    return Err(ggez::GameError::CustomError(format!(
-                                        "unknown stage position '{}' (see {})",
-                                        name,
-                                        crate::stage_positions::config_path().display()
-                                    )));
-                                }
-                                activation.position = Some(name);
-                                i += 2;
-                            }
-                            "$requires" => {
-                                let (parsed, end) = parse_condition_expr(&parts, i + 1)
-                                    .map_err(ggez::GameError::CustomError)?;
-                                if parsed.contains_chance() {
-                                    return Err(ggez::GameError::CustomError(
-                                        "presence $requires cannot use chance".to_string(),
-                                    ));
-                                }
-                                condition = Some(parsed);
-                                i = end;
-                            }
-                            flag => {
-                                return Err(ggez::GameError::CustomError(format!(
-                                    "unknown character activation flag '{}'",
-                                    flag
-                                )));
-                            }
-                        }
-                    }
-                    if times.is_empty() {
-                        return Err(ggez::GameError::CustomError(
-                            "$times requires at least one time".to_string(),
-                        ));
-                    }
-                    effect!(ScriptEffect::Presence(CharacterPresence {
-                        id,
-                        character,
-                        displayed_characters: activation.displayed_characters,
-                        building,
-                        location,
-                        times,
-                        days: activation.days,
-                        dialogue_id,
-                        priority,
-                        condition,
-                        position: activation.position,
-                    }));
+                    effect!(ScriptEffect::Presence(parse_character_activation(
+                        &parts,
+                        &displayed_characters,
+                        &alt_outfits,
+                    )?));
                     continue;
                 }
                 ScriptInstruction::SetNextInteraction => {
-                    let character = parts[1].to_ascii_lowercase();
-                    let dialogue_id = parts[2].to_string();
-                    let mut building = None;
-                    let mut location = None;
-                    let mut label = "Talk".to_string();
-                    let mut priority = 50;
-                    let mut repeat = InteractionRepeat::Once;
-                    let mut id = None;
-                    let mut condition = None;
-                    let mut i = 3;
-                    while i < parts.len() {
-                        match parts[i] {
-                            "$building" if i + 1 < parts.len() => {
-                                building = Some(parts[i + 1].to_ascii_lowercase());
-                                i += 2;
-                            }
-                            "$location" if i + 1 < parts.len() => {
-                                location = Some(parts[i + 1].to_ascii_lowercase());
-                                i += 2;
-                            }
-                            "$label" if i + 1 < parts.len() => {
-                                label = parts[i + 1].to_string();
-                                i += 2;
-                            }
-                            "$priority" if i + 1 < parts.len() => {
-                                priority = parts[i + 1].parse::<i32>().map_err(|_| {
-                                    ggez::GameError::CustomError(format!(
-                                        "invalid interaction priority '{}'",
-                                        parts[i + 1]
-                                    ))
-                                })?;
-                                i += 2;
-                            }
-                            "$id" if i + 1 < parts.len() => {
-                                id = Some(parts[i + 1].to_ascii_lowercase());
-                                i += 2;
-                            }
-                            "$once" => {
-                                repeat = InteractionRepeat::Once;
-                                i += 1;
-                            }
-                            "$persistent" => {
-                                repeat = InteractionRepeat::Persistent;
-                                i += 1;
-                            }
-                            "$requires" => {
-                                let (parsed, end) = parse_condition_expr(&parts, i + 1)
-                                    .map_err(ggez::GameError::CustomError)?;
-                                if parsed.contains_chance() {
-                                    return Err(ggez::GameError::CustomError(
-                                        "interaction $requires cannot use chance".to_string(),
-                                    ));
-                                }
-                                condition = Some(parsed);
-                                i = end;
-                            }
-                            flag => {
-                                return Err(ggez::GameError::CustomError(format!(
-                                    "unknown $set_next_interaction flag '{}'",
-                                    flag
-                                )));
-                            }
-                        }
-                    }
-                    let building = building.expect("compile requires $building");
-                    let location = location.expect("compile requires $location");
-                    crate::interactions::dialogue_id_path(&dialogue_id)
-                        .map_err(ggez::GameError::CustomError)?;
-                    effect!(ScriptEffect::Interaction(InteractionOverride {
-                        id: id
-                            .unwrap_or_else(|| format!("{}:{}:{}", building, location, character)),
-                        character,
-                        dialogue_id,
-                        label,
-                        building,
-                        location,
-                        priority,
-                        repeat,
-                        times: None,
-                        days: None,
-                        condition,
-                    }));
+                    effect!(ScriptEffect::Interaction(parse_set_next_interaction(
+                        &parts
+                    )?));
                     continue;
                 }
                 ScriptInstruction::ClearNextInteraction => {
@@ -569,113 +410,7 @@ impl DialogueSequence {
                     continue;
                 }
                 ScriptInstruction::InteractionOffer => {
-                    let id = parts[1].to_ascii_lowercase();
-                    let character = parts[2].to_ascii_lowercase();
-                    let dialogue_id = parts[3].to_string();
-                    let mut label = None;
-                    let mut building = None;
-                    let mut location = None;
-                    let mut times = None;
-                    let mut days = None;
-                    let mut priority = 25;
-                    let mut repeat = InteractionRepeat::Persistent;
-                    let mut condition = None;
-                    let mut i = 4;
-                    while i < parts.len() {
-                        match parts[i] {
-                            "$label" if i + 1 < parts.len() => {
-                                label = Some(parts[i + 1].to_string());
-                                i += 2;
-                            }
-                            "$building" if i + 1 < parts.len() => {
-                                building = Some(parts[i + 1].to_ascii_lowercase());
-                                i += 2;
-                            }
-                            "$location" if i + 1 < parts.len() => {
-                                location = Some(parts[i + 1].to_ascii_lowercase());
-                                i += 2;
-                            }
-                            "$times" => {
-                                let mut values = Vec::new();
-                                i += 1;
-                                while i < parts.len() && !parts[i].starts_with('$') {
-                                    let value = parts[i].parse::<u8>().map_err(|_| {
-                                        ggez::GameError::CustomError(format!(
-                                            "invalid interaction time '{}'",
-                                            parts[i]
-                                        ))
-                                    })?;
-                                    if !crate::game_config::is_valid_time(value) {
-                                        return Err(ggez::GameError::CustomError(format!(
-                                            "invalid interaction time '{}' (outside tuning.json time_period_count)",
-                                            value
-                                        )));
-                                    }
-                                    values.push(value);
-                                    i += 1;
-                                }
-                                times = Some(values);
-                            }
-                            "$days" => {
-                                let mut values = Vec::new();
-                                i += 1;
-                                while i < parts.len() && !parts[i].starts_with('$') {
-                                    values.push(parse_weekday(parts[i], "interaction")?);
-                                    i += 1;
-                                }
-                                days = Some(values);
-                            }
-                            "$priority" if i + 1 < parts.len() => {
-                                priority = parts[i + 1].parse::<i32>().map_err(|_| {
-                                    ggez::GameError::CustomError(format!(
-                                        "invalid interaction priority '{}'",
-                                        parts[i + 1]
-                                    ))
-                                })?;
-                                i += 2;
-                            }
-                            "$once" => {
-                                repeat = InteractionRepeat::Once;
-                                i += 1;
-                            }
-                            "$persistent" => {
-                                repeat = InteractionRepeat::Persistent;
-                                i += 1;
-                            }
-                            "$requires" => {
-                                let (parsed, end) = parse_condition_expr(&parts, i + 1)
-                                    .map_err(ggez::GameError::CustomError)?;
-                                if parsed.contains_chance() {
-                                    return Err(ggez::GameError::CustomError(
-                                        "interaction $requires cannot use chance".to_string(),
-                                    ));
-                                }
-                                condition = Some(parsed);
-                                i = end;
-                            }
-                            flag => {
-                                return Err(ggez::GameError::CustomError(format!(
-                                    "unknown $interaction_offer flag '{}'",
-                                    flag
-                                )));
-                            }
-                        }
-                    }
-                    crate::interactions::dialogue_id_path(&dialogue_id)
-                        .map_err(ggez::GameError::CustomError)?;
-                    effect!(ScriptEffect::Interaction(InteractionOverride {
-                        id,
-                        character,
-                        dialogue_id,
-                        label: label.expect("compile requires $label"),
-                        building: building.expect("compile requires $building"),
-                        location: location.expect("compile requires $location"),
-                        priority,
-                        repeat,
-                        times,
-                        days,
-                        condition,
-                    }));
+                    effect!(ScriptEffect::Interaction(parse_interaction_offer(&parts)?));
                     continue;
                 }
                 ScriptInstruction::DisappearCharacter(character) => {
@@ -944,6 +679,12 @@ impl DialogueSequence {
                 // Lines that produce a dialogue entry (or quest item) fall through to the
                 // music-attach tail below.
                 ScriptInstruction::Say => {
+                    if let Some(warning) = unquoted_text_cut(&parts) {
+                        warnings.push(format!(
+                            "{}:{}: {}",
+                            source_line.file, source_line.number, warning
+                        ));
+                    }
                     let dialogue = parse_dialogue(
                         &parts,
                         line_ctx!(),
@@ -1000,6 +741,15 @@ impl DialogueSequence {
                                         "unexpected token '{}' (a gate takes no jump; put $jump on the consequence line)",
                                         gate_parts[end]
                                     )
+                                ));
+                            }
+                            // Gates are re-checked every frame the menu is drawn; a roll would
+                            // make the option flicker in and out.
+                            if expr.contains_chance() {
+                                return Err(choice_error!(
+                                    choice_source,
+                                    "invalid choice condition: ",
+                                    "a choice gate cannot use chance; roll with `$if chance ... jump` before the menu and gate on a variable"
                                 ));
                             }
                             if gate == "$if" {
@@ -1238,8 +988,346 @@ impl DialogueSequence {
         Ok(DialogueSequence {
             dialogues,
             source_files,
+            warnings,
         })
     }
+}
+
+// `$character_activation <building> <location> <time> <character> [flags]`: a presence record.
+// `$characters` copies the stage roster at this point of the script.
+fn parse_character_activation(
+    parts: &[&str],
+    displayed_characters: &[DisplayedCharacter],
+    alt_outfits: &HashMap<String, String>,
+) -> GameResult<CharacterPresence> {
+    let building = parts[1].to_ascii_lowercase();
+    let location = parts[2].to_ascii_lowercase();
+    let character = parts[4].to_ascii_lowercase();
+    let initial_time = parts[3].parse::<u8>().unwrap_or(0);
+    let mut activation = CharacterActivation {
+        character: character.clone(),
+        displayed_characters: vec![(character.clone(), "default".to_string())],
+        time: initial_time,
+        days: None,
+        position: None,
+    };
+    let mut times = vec![initial_time];
+    let mut dialogue_id = None;
+    let mut priority = 0;
+    let mut condition = None;
+    let mut id = format!("{}:{}:{}:{}", building, location, character, initial_time);
+    let mut i = 5;
+    while i < parts.len() {
+        match parts[i] {
+            "$days" => {
+                let mut days = Vec::new();
+                i += 1;
+                while i < parts.len() && !parts[i].starts_with('$') {
+                    days.push(parse_weekday(parts[i], "activation")?);
+                    i += 1;
+                }
+                activation.days = Some(days);
+            }
+            "$times" => {
+                times.clear();
+                i += 1;
+                while i < parts.len() && !parts[i].starts_with('$') {
+                    let value = parts[i].parse::<u8>().map_err(|_| {
+                        ggez::GameError::CustomError(format!(
+                            "invalid activation time '{}'",
+                            parts[i]
+                        ))
+                    })?;
+                    if !crate::game_config::is_valid_time(value) {
+                        return Err(ggez::GameError::CustomError(format!(
+                            "invalid activation time '{}' (outside tuning.json time_period_count)",
+                            value
+                        )));
+                    }
+                    times.push(value);
+                    i += 1;
+                }
+            }
+            "$outfit" if i + 1 < parts.len() => {
+                activation.displayed_characters =
+                    vec![(character.clone(), parts[i + 1].to_string())];
+                i += 2;
+            }
+            "$characters" => {
+                activation.displayed_characters = displayed_characters
+                    .iter()
+                    .map(|shown| {
+                        (
+                            shown.name.to_ascii_lowercase(),
+                            alt_outfits
+                                .get(&shown.name.to_ascii_lowercase())
+                                .cloned()
+                                .unwrap_or_else(|| "default".to_string()),
+                        )
+                    })
+                    .collect();
+                i += 1;
+            }
+            "$dialogue" if i + 1 < parts.len() => {
+                dialogue_id = Some(parts[i + 1].to_string());
+                i += 2;
+            }
+            "$priority" if i + 1 < parts.len() => {
+                priority = parts[i + 1].parse::<i32>().map_err(|_| {
+                    ggez::GameError::CustomError(format!(
+                        "invalid presence priority '{}'",
+                        parts[i + 1]
+                    ))
+                })?;
+                i += 2;
+            }
+            "$id" if i + 1 < parts.len() => {
+                id = parts[i + 1].to_ascii_lowercase();
+                i += 2;
+            }
+            "$at" if i + 1 < parts.len() => {
+                let name = parts[i + 1].to_ascii_lowercase();
+                if !crate::stage_positions::contains(&name) {
+                    return Err(ggez::GameError::CustomError(format!(
+                        "unknown stage position '{}' (see {})",
+                        name,
+                        crate::stage_positions::config_path().display()
+                    )));
+                }
+                activation.position = Some(name);
+                i += 2;
+            }
+            "$requires" => {
+                let (parsed, end) =
+                    parse_condition_expr(parts, i + 1).map_err(ggez::GameError::CustomError)?;
+                if parsed.contains_chance() {
+                    return Err(ggez::GameError::CustomError(
+                        "presence $requires cannot use chance".to_string(),
+                    ));
+                }
+                condition = Some(parsed);
+                i = end;
+            }
+            flag => {
+                return Err(ggez::GameError::CustomError(format!(
+                    "unknown character activation flag '{}'",
+                    flag
+                )));
+            }
+        }
+    }
+    if times.is_empty() {
+        return Err(ggez::GameError::CustomError(
+            "$times requires at least one time".to_string(),
+        ));
+    }
+    Ok(CharacterPresence {
+        id,
+        character,
+        displayed_characters: activation.displayed_characters,
+        building,
+        location,
+        times,
+        days: activation.days,
+        dialogue_id,
+        priority,
+        condition,
+        position: activation.position,
+    })
+}
+
+// `$set_next_interaction <character> <dialogue id> $building .. $location .. [flags]`.
+fn parse_set_next_interaction(parts: &[&str]) -> GameResult<InteractionOverride> {
+    let character = parts[1].to_ascii_lowercase();
+    let dialogue_id = parts[2].to_string();
+    let mut building = None;
+    let mut location = None;
+    let mut label = crate::ui_text::get("talk");
+    let mut priority = 50;
+    let mut repeat = InteractionRepeat::Once;
+    let mut id = None;
+    let mut condition = None;
+    let mut i = 3;
+    while i < parts.len() {
+        match parts[i] {
+            "$building" if i + 1 < parts.len() => {
+                building = Some(parts[i + 1].to_ascii_lowercase());
+                i += 2;
+            }
+            "$location" if i + 1 < parts.len() => {
+                location = Some(parts[i + 1].to_ascii_lowercase());
+                i += 2;
+            }
+            "$label" if i + 1 < parts.len() => {
+                label = parts[i + 1].to_string();
+                i += 2;
+            }
+            "$priority" if i + 1 < parts.len() => {
+                priority = parts[i + 1].parse::<i32>().map_err(|_| {
+                    ggez::GameError::CustomError(format!(
+                        "invalid interaction priority '{}'",
+                        parts[i + 1]
+                    ))
+                })?;
+                i += 2;
+            }
+            "$id" if i + 1 < parts.len() => {
+                id = Some(parts[i + 1].to_ascii_lowercase());
+                i += 2;
+            }
+            "$once" => {
+                repeat = InteractionRepeat::Once;
+                i += 1;
+            }
+            "$persistent" => {
+                repeat = InteractionRepeat::Persistent;
+                i += 1;
+            }
+            "$requires" => {
+                let (parsed, end) =
+                    parse_condition_expr(parts, i + 1).map_err(ggez::GameError::CustomError)?;
+                if parsed.contains_chance() {
+                    return Err(ggez::GameError::CustomError(
+                        "interaction $requires cannot use chance".to_string(),
+                    ));
+                }
+                condition = Some(parsed);
+                i = end;
+            }
+            flag => {
+                return Err(ggez::GameError::CustomError(format!(
+                    "unknown $set_next_interaction flag '{}'",
+                    flag
+                )));
+            }
+        }
+    }
+    let building = building.expect("compile requires $building");
+    let location = location.expect("compile requires $location");
+    crate::interactions::dialogue_id_path(&dialogue_id).map_err(ggez::GameError::CustomError)?;
+    Ok(InteractionOverride {
+        id: id.unwrap_or_else(|| format!("{}:{}:{}", building, location, character)),
+        character,
+        dialogue_id,
+        label,
+        building,
+        location,
+        priority,
+        repeat,
+        times: None,
+        days: None,
+        condition,
+    })
+}
+
+// `$interaction_offer <id> <character> <dialogue id> $label .. $building .. $location .. [flags]`.
+fn parse_interaction_offer(parts: &[&str]) -> GameResult<InteractionOverride> {
+    let id = parts[1].to_ascii_lowercase();
+    let character = parts[2].to_ascii_lowercase();
+    let dialogue_id = parts[3].to_string();
+    let mut label = None;
+    let mut building = None;
+    let mut location = None;
+    let mut times = None;
+    let mut days = None;
+    let mut priority = 25;
+    let mut repeat = InteractionRepeat::Persistent;
+    let mut condition = None;
+    let mut i = 4;
+    while i < parts.len() {
+        match parts[i] {
+            "$label" if i + 1 < parts.len() => {
+                label = Some(parts[i + 1].to_string());
+                i += 2;
+            }
+            "$building" if i + 1 < parts.len() => {
+                building = Some(parts[i + 1].to_ascii_lowercase());
+                i += 2;
+            }
+            "$location" if i + 1 < parts.len() => {
+                location = Some(parts[i + 1].to_ascii_lowercase());
+                i += 2;
+            }
+            "$times" => {
+                let mut values = Vec::new();
+                i += 1;
+                while i < parts.len() && !parts[i].starts_with('$') {
+                    let value = parts[i].parse::<u8>().map_err(|_| {
+                        ggez::GameError::CustomError(format!(
+                            "invalid interaction time '{}'",
+                            parts[i]
+                        ))
+                    })?;
+                    if !crate::game_config::is_valid_time(value) {
+                        return Err(ggez::GameError::CustomError(format!(
+                            "invalid interaction time '{}' (outside tuning.json time_period_count)",
+                            value
+                        )));
+                    }
+                    values.push(value);
+                    i += 1;
+                }
+                times = Some(values);
+            }
+            "$days" => {
+                let mut values = Vec::new();
+                i += 1;
+                while i < parts.len() && !parts[i].starts_with('$') {
+                    values.push(parse_weekday(parts[i], "interaction")?);
+                    i += 1;
+                }
+                days = Some(values);
+            }
+            "$priority" if i + 1 < parts.len() => {
+                priority = parts[i + 1].parse::<i32>().map_err(|_| {
+                    ggez::GameError::CustomError(format!(
+                        "invalid interaction priority '{}'",
+                        parts[i + 1]
+                    ))
+                })?;
+                i += 2;
+            }
+            "$once" => {
+                repeat = InteractionRepeat::Once;
+                i += 1;
+            }
+            "$persistent" => {
+                repeat = InteractionRepeat::Persistent;
+                i += 1;
+            }
+            "$requires" => {
+                let (parsed, end) =
+                    parse_condition_expr(parts, i + 1).map_err(ggez::GameError::CustomError)?;
+                if parsed.contains_chance() {
+                    return Err(ggez::GameError::CustomError(
+                        "interaction $requires cannot use chance".to_string(),
+                    ));
+                }
+                condition = Some(parsed);
+                i = end;
+            }
+            flag => {
+                return Err(ggez::GameError::CustomError(format!(
+                    "unknown $interaction_offer flag '{}'",
+                    flag
+                )));
+            }
+        }
+    }
+    crate::interactions::dialogue_id_path(&dialogue_id).map_err(ggez::GameError::CustomError)?;
+    Ok(InteractionOverride {
+        id,
+        character,
+        dialogue_id,
+        label: label.expect("compile requires $label"),
+        building: building.expect("compile requires $building"),
+        location: location.expect("compile requires $location"),
+        priority,
+        repeat,
+        times,
+        days,
+        condition,
+    })
 }
 
 // A `$days` value: a weekday index below tuning.json `days_per_week`.
@@ -1353,10 +1441,7 @@ pub(crate) fn parse_dialogue(
                 text_parts.push(unquote(part));
                 i += 1;
                 break;
-            } else if part.ends_with(".wav")
-                || part.ends_with(".mp3")
-                || part.parse::<f32>().is_ok()
-            {
+            } else if is_audio_file(part) || is_plain_number(part) {
                 // Parameters begin
                 break;
             } else {
@@ -1381,7 +1466,7 @@ pub(crate) fn parse_dialogue(
         // Get numerical parts (excluding the audio file)
         let num_parts: Vec<&str> = remaining_parts
             .iter()
-            .filter(|&&s| !s.ends_with(".wav") && !s.ends_with(".mp3"))
+            .filter(|&&s| !is_audio_file(s))
             .copied()
             .collect();
 
@@ -1503,16 +1588,13 @@ pub(crate) fn parse_scene_dialogue(parts: &[&str], ctx: ParseContext) -> Dialogu
     // The optional payload begins with a speaker name. An audio file directly after the scene
     // path is instead a command-only scene (`$scene <image> <audio>`), so it must not become an
     // unknown speaker with synthesized `...` dialogue.
-    if parts
-        .get(2)
-        .is_some_and(|part| !part.ends_with(".wav") && !part.ends_with(".mp3"))
-    {
+    if parts.get(2).is_some_and(|part| !is_audio_file(part)) {
         let name = parts[2];
 
         // Get text parts starting from index 3 (after $scene, scene_name, and character_name)
         let text_parts: Vec<&str> = parts[3..]
             .iter()
-            .take_while(|s| !s.ends_with(".wav") && !s.ends_with(".mp3"))
+            .take_while(|s| !is_audio_file(s))
             .copied()
             .collect();
 
@@ -1638,7 +1720,7 @@ pub(crate) fn parse_scene_text_change(
         // Get text parts starting from index 3 (after $scene, scene_name, and character_name)
         let text_parts: Vec<&str> = parts[3..]
             .iter()
-            .take_while(|s| !s.ends_with(".wav") && !s.ends_with(".mp3"))
+            .take_while(|s| !is_audio_file(s))
             .copied()
             .collect();
 
@@ -1801,7 +1883,7 @@ pub(crate) fn parse_movie_dialogue(
         // Get text parts starting from index 3 (after $scene, scene_name, and character_name)
         let text_parts: Vec<&str> = content_parts[1..]
             .iter()
-            .take_while(|s| !s.ends_with(".wav") && !s.ends_with(".mp3"))
+            .take_while(|s| !is_audio_file(s))
             .copied()
             .collect();
 
@@ -2432,7 +2514,7 @@ pub(crate) fn line_audio_commands(
 pub(crate) fn parse_audio_path(remaining_parts: &[&str], dialogue_path: &str) -> Option<String> {
     let audio = remaining_parts
         .iter()
-        .find(|&&s| s.ends_with(".wav") || s.ends_with(".mp3"))
+        .find(|&&s| is_audio_file(s))
         .map(|&s| s.to_string());
 
     let audio_path = if let Some(audio) = audio {

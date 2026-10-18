@@ -130,6 +130,15 @@ fn collect_game_data(collector: &mut Collector) -> Result<(), String> {
     }
 
     collector.add_disk(&crate::stage_positions::config_path());
+    // Dialogue layout tuning from the in-game editor.
+    collector.add_disk(&crate::settings::developer_config_path());
+    if let Some(legacy) = crate::settings::legacy_developer_config_path() {
+        eprintln!(
+            "note: dialogue layout tuning is in {} (outside the game), so it does not ship; move it to {}",
+            legacy.display(),
+            crate::settings::developer_config_path().display()
+        );
+    }
     Ok(())
 }
 
@@ -499,6 +508,8 @@ pub fn run(output: Option<&str>, player: &Player) -> Result<(), String> {
                 .components()
                 .any(|component| component.as_os_str() == "_fixtures")
     });
+    // Translations: mirrored script trees and UI text per language.
+    collector.add_tree("translations", |path| extension_is(path, &["txt", "json"]));
     // Message attachments are keyed by script-authored names; the id space is not enumerable
     // statically, and the directory holds nothing but shippable attachments.
     collector.add_tree("messages_images", |_| true);
