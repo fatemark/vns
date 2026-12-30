@@ -183,6 +183,13 @@ impl MainState {
                         }
                         return Ok(());
                     }
+                    "ui:phone" if game_config::phone_enabled() => {
+                        self.phone_state_config.in_phone = true;
+                        self.phone_message_notifications_alerts.clear();
+                        self.phone_message_notifications_first_draw.clear();
+                        self.dirty = true;
+                        return Ok(());
+                    }
                     "ui:settings" => {
                         if self.time_click_cooldown <= 0.0 {
                             self.settings_menu_open = true;

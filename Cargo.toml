@@ -38,3 +38,14 @@ wgpu = "0.16"
 
 [build-dependencies]
 ffmpeg-next = "7.0.0"
+
+# Compile pure-Rust image decoders with optimizations even in `cargo run` (dev profile) so
+# WebP/PNG background and thumbnail decoding is ~20x faster without slowing incremental builds.
+[profile.dev.package.image]
+opt-level = 2
+[profile.dev.package.png]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
+opt-level = 2

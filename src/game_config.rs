@@ -429,6 +429,8 @@ pub struct PresentationConfig {
     pub development_actions: Vec<DevelopmentActionPresentation>,
     pub editor_defaults: EditorDefaults,
     pub world_menu: WorldMenuPresentation,
+    #[serde(default)]
+    pub ui_theme: UiThemePresentation,
     // Overrides for the engine's own UI text, by key (see ui_text.rs for every key and its
     // English default). This is also how a game is translated.
     #[serde(default)]
@@ -482,6 +484,20 @@ pub struct HomepagePresentation {
     pub button_text_size: f32,
     #[serde(default = "default_home_button_text_color")]
     pub button_text_color: [f32; 4],
+    #[serde(default)]
+    pub button_tint_top: Option<[f32; 4]>,
+    #[serde(default)]
+    pub button_tint_bottom: Option<[f32; 4]>,
+    #[serde(default)]
+    pub button_hover_tint_top: Option<[f32; 4]>,
+    #[serde(default)]
+    pub button_hover_tint_bottom: Option<[f32; 4]>,
+    #[serde(default)]
+    pub button_border_color: Option<[f32; 4]>,
+    #[serde(default)]
+    pub button_hover_border_color: Option<[f32; 4]>,
+    #[serde(default)]
+    pub button_blur: Option<f32>,
 }
 
 // A drawn title line, positioned in the same logical space as `button_layout`
@@ -862,6 +878,276 @@ pub struct WorldMenuPresentation {
     pub menu_height: f32,
     pub exit_button_width: f32,
     pub exit_button_height: f32,
+    #[serde(default)]
+    pub gateway_labels: GatewayLabelPresentation,
+    #[serde(default)]
+    pub navigation: WorldNavigationPresentation,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudPresentationStyle {
+    #[default]
+    Bars,
+    CompactChips,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MinimizedPhoneStyle {
+    #[default]
+    Peek,
+    Button,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiThemePresentation {
+    pub hud_style: HudPresentationStyle,
+    pub minimized_phone_style: MinimizedPhoneStyle,
+    pub minimized_phone_label: Option<String>,
+    pub panel_color: [f32; 4],
+    pub panel_border_color: [f32; 4],
+    pub card_color: [f32; 4],
+    pub card_hover_color: [f32; 4],
+    pub card_border_color: [f32; 4],
+    pub card_hover_border_color: [f32; 4],
+    pub accent_color: [f32; 4],
+    pub danger_color: [f32; 4],
+    pub danger_border_color: [f32; 4],
+    pub text_primary: [f32; 4],
+    pub text_secondary: [f32; 4],
+}
+
+impl Default for UiThemePresentation {
+    fn default() -> Self {
+        Self {
+            hud_style: HudPresentationStyle::Bars,
+            minimized_phone_style: MinimizedPhoneStyle::Peek,
+            minimized_phone_label: None,
+            panel_color: [0.06, 0.08, 0.13, 0.96],
+            panel_border_color: [0.88, 0.74, 0.44, 0.68],
+            card_color: [0.10, 0.13, 0.21, 0.94],
+            card_hover_color: [0.17, 0.22, 0.33, 0.98],
+            card_border_color: [0.84, 0.74, 0.50, 0.34],
+            card_hover_border_color: [0.98, 0.84, 0.46, 0.92],
+            accent_color: [0.96, 0.82, 0.46, 1.0],
+            danger_color: [0.58, 0.15, 0.17, 0.96],
+            danger_border_color: [0.95, 0.48, 0.48, 0.82],
+            text_primary: [0.98, 0.96, 0.91, 1.0],
+            text_secondary: [0.76, 0.74, 0.70, 1.0],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldNavigationMode {
+    #[default]
+    Gateways,
+    Bar,
+    Drawer,
+    PreviewDrawer,
+    PreviewCards,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldNavigationDockStyle {
+    #[default]
+    Tray,
+    FloatingPills,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldNavigationTitlePosition {
+    #[default]
+    TopCenter,
+    TopLeft,
+    InDock,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldNavigationDrawerAnchor {
+    #[default]
+    BottomRight,
+    BottomCenter,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorldNavigationPresentation {
+    pub mode: WorldNavigationMode,
+    pub dock_style: WorldNavigationDockStyle,
+    pub title_position: WorldNavigationTitlePosition,
+    pub drawer_anchor: WorldNavigationDrawerAnchor,
+    pub collapsible: bool,
+    pub show_location_title: bool,
+    pub show_time_badge: bool,
+    pub show_icons: bool,
+    pub show_character_initials: bool,
+    pub avoid_phone: bool,
+    pub location_names: HashMap<String, String>,
+    pub drawer_label: String,
+    pub drawer_header_title: String,
+    pub card_width_ratio: f32,
+    pub card_columns: usize,
+    pub card_corner_radius: f32,
+    pub overworld_exit_label: Option<String>,
+    pub back_prefix: String,
+    pub deduplicate_exit_gateway: bool,
+    pub show_quest_badges: bool,
+    pub show_character_badges: bool,
+    pub propagate_badges: bool,
+    pub font: Option<String>,
+    pub font_size_ratio: f32,
+    pub title_font_size_ratio: f32,
+    pub max_width_ratio: f32,
+    pub bottom_margin_ratio: f32,
+    pub dock_padding_x: f32,
+    pub dock_padding_y: f32,
+    pub pill_padding_x: f32,
+    pub pill_padding_y: f32,
+    pub pill_gap_x: f32,
+    pub pill_gap_y: f32,
+    pub dock_corner_radius: f32,
+    pub pill_corner_radius: f32,
+    pub dock_color: [f32; 4],
+    pub dock_border_color: [f32; 4],
+    pub dock_border_width: f32,
+    pub pill_color: [f32; 4],
+    pub pill_hover_color: [f32; 4],
+    pub pill_border_color: [f32; 4],
+    pub pill_hover_border_color: [f32; 4],
+    pub pill_border_width: f32,
+    pub exit_pill_color: [f32; 4],
+    pub exit_pill_hover_color: [f32; 4],
+    pub exit_border_color: [f32; 4],
+    pub sleep_pill_color: [f32; 4],
+    pub sleep_pill_hover_color: [f32; 4],
+    pub sleep_border_color: [f32; 4],
+    pub text_color: [f32; 4],
+    pub title_color: [f32; 4],
+    pub quest_badge_color: [f32; 4],
+    pub gloss: f32,
+    pub glass_blur: f32,
+    pub pill_glass_blur: f32,
+    pub glass_refraction: f32,
+    pub glass_saturation: f32,
+}
+
+impl Default for WorldNavigationPresentation {
+    fn default() -> Self {
+        Self {
+            mode: WorldNavigationMode::Gateways,
+            dock_style: WorldNavigationDockStyle::Tray,
+            title_position: WorldNavigationTitlePosition::TopCenter,
+            drawer_anchor: WorldNavigationDrawerAnchor::BottomRight,
+            collapsible: true,
+            show_location_title: true,
+            show_time_badge: true,
+            show_icons: true,
+            show_character_initials: true,
+            avoid_phone: true,
+            location_names: HashMap::new(),
+            drawer_label: "Locations".to_string(),
+            drawer_header_title: "Choose Destination".to_string(),
+            card_width_ratio: 0.132,
+            card_columns: 4,
+            card_corner_radius: 14.0,
+            overworld_exit_label: None,
+            back_prefix: "Back: ".to_string(),
+            deduplicate_exit_gateway: true,
+            show_quest_badges: true,
+            show_character_badges: true,
+            propagate_badges: true,
+            font: None,
+            font_size_ratio: 0.0185,
+            title_font_size_ratio: 0.0180,
+            max_width_ratio: 0.84,
+            bottom_margin_ratio: 0.022,
+            dock_padding_x: 10.0,
+            dock_padding_y: 8.0,
+            pill_padding_x: 15.0,
+            pill_padding_y: 8.5,
+            pill_gap_x: 8.0,
+            pill_gap_y: 7.0,
+            dock_corner_radius: 26.0,
+            pill_corner_radius: 999.0,
+            dock_color: [0.04, 0.07, 0.14, 0.62],
+            dock_border_color: [0.96, 0.86, 0.64, 0.34],
+            dock_border_width: 1.2,
+            pill_color: [0.07, 0.11, 0.21, 0.72],
+            pill_hover_color: [0.26, 0.20, 0.11, 0.84],
+            pill_border_color: [0.86, 0.90, 1.00, 0.24],
+            pill_hover_border_color: [1.00, 0.86, 0.48, 0.92],
+            pill_border_width: 1.1,
+            exit_pill_color: [0.06, 0.21, 0.34, 0.76],
+            exit_pill_hover_color: [0.11, 0.34, 0.52, 0.88],
+            exit_border_color: [0.54, 0.84, 1.00, 0.56],
+            sleep_pill_color: [0.17, 0.11, 0.31, 0.78],
+            sleep_pill_hover_color: [0.28, 0.18, 0.48, 0.88],
+            sleep_border_color: [0.84, 0.70, 1.00, 0.56],
+            text_color: [0.99, 0.97, 0.93, 1.0],
+            title_color: [0.97, 0.84, 0.54, 1.0],
+            quest_badge_color: [1.00, 0.78, 0.20, 1.0],
+            gloss: 0.045,
+            glass_blur: 16.0,
+            pill_glass_blur: 7.5,
+            glass_refraction: 9.0,
+            glass_saturation: 1.22,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayLabelAnchor {
+    #[default]
+    AboveGateway,
+    BottomRight,
+    BottomCenter,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GatewayLabelPresentation {
+    pub enabled: bool,
+    pub overworld_only: bool,
+    pub humanize_fallback: bool,
+    pub anchor: GatewayLabelAnchor,
+    pub font: Option<String>,
+    pub font_size_ratio: f32,
+    pub text_color: [f32; 4],
+    pub background_color: [f32; 4],
+    pub border_color: [f32; 4],
+    pub border_width: f32,
+    pub corner_radius: f32,
+    pub padding_x: f32,
+    pub padding_y: f32,
+}
+
+impl Default for GatewayLabelPresentation {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            overworld_only: false,
+            humanize_fallback: true,
+            anchor: GatewayLabelAnchor::AboveGateway,
+            font: None,
+            font_size_ratio: 0.030,
+            text_color: [0.98, 0.96, 0.90, 1.0],
+            background_color: [0.05, 0.07, 0.12, 0.88],
+            border_color: [0.92, 0.78, 0.48, 0.65],
+            border_width: 2.0,
+            corner_radius: 10.0,
+            padding_x: 16.0,
+            padding_y: 8.0,
+        }
+    }
 }
 
 
@@ -2158,6 +2444,76 @@ fn validate_fonts_and_themes(config: &GameConfig, errors: &mut Vec<String>) {
                 fallback
             ));
         }
+    }
+    let gw_labels = &config.presentation.world_menu.gateway_labels;
+    if let Some(font) = &gw_labels.font {
+        if !config.presentation.fonts.contains_key(font) {
+            errors.push(format!(
+                "presentation.json: world_menu.gateway_labels.font '{}' is not one of the declared fonts",
+                font
+            ));
+        }
+    }
+    if !(gw_labels.font_size_ratio > 0.0 && gw_labels.font_size_ratio <= 0.25) {
+        errors.push(
+            "presentation.json: world_menu.gateway_labels.font_size_ratio must be in (0, 0.25]"
+                .into(),
+        );
+    }
+    let nav = &config.presentation.world_menu.navigation;
+    if let Some(font) = &nav.font {
+        if !config.presentation.fonts.contains_key(font) {
+            errors.push(format!(
+                "presentation.json: world_menu.navigation.font '{}' is not one of the declared fonts",
+                font
+            ));
+        }
+    }
+    if !(nav.font_size_ratio > 0.0 && nav.font_size_ratio <= 0.25) {
+        errors.push(
+            "presentation.json: world_menu.navigation.font_size_ratio must be in (0, 0.25]"
+                .into(),
+        );
+    }
+    if !(nav.title_font_size_ratio > 0.0 && nav.title_font_size_ratio <= 0.25) {
+        errors.push(
+            "presentation.json: world_menu.navigation.title_font_size_ratio must be in (0, 0.25]"
+                .into(),
+        );
+    }
+    if !(0.2..=1.0).contains(&nav.max_width_ratio) {
+        errors.push(
+            "presentation.json: world_menu.navigation.max_width_ratio must be in [0.2, 1.0]"
+                .into(),
+        );
+    }
+    if !nav.glass_blur.is_finite() || !(0.0..=64.0).contains(&nav.glass_blur) {
+        errors.push(
+            "presentation.json: world_menu.navigation.glass_blur must be in [0.0, 64.0]".into(),
+        );
+    }
+    if !nav.pill_glass_blur.is_finite() || !(0.0..=64.0).contains(&nav.pill_glass_blur) {
+        errors.push(
+            "presentation.json: world_menu.navigation.pill_glass_blur must be in [0.0, 64.0]"
+                .into(),
+        );
+    }
+    if !nav.glass_saturation.is_finite() || !(0.0..=3.0).contains(&nav.glass_saturation) {
+        errors.push(
+            "presentation.json: world_menu.navigation.glass_saturation must be in [0.0, 3.0]"
+                .into(),
+        );
+    }
+    if !(0.05..=0.45).contains(&nav.card_width_ratio) {
+        errors.push(
+            "presentation.json: world_menu.navigation.card_width_ratio must be in [0.05, 0.45]"
+                .into(),
+        );
+    }
+    if nav.card_columns == 0 || nav.card_columns > 8 {
+        errors.push(
+            "presentation.json: world_menu.navigation.card_columns must be in 1..=8".into(),
+        );
     }
     for path in config.presentation.dialogue_boxes.values() {
         validate_asset(path, "presentation.json", errors);

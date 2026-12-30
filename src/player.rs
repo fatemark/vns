@@ -367,8 +367,12 @@ pub struct CharacterPresence {
 
 impl CharacterPresence {
     pub fn is_active(&self, player: &Player) -> bool {
-        self.building.eq_ignore_ascii_case(&player.building)
-            && self.location.eq_ignore_ascii_case(&player.location)
+        self.is_active_at(player, &player.building, &player.location)
+    }
+
+    pub fn is_active_at(&self, player: &Player, building: &str, location: &str) -> bool {
+        self.building.eq_ignore_ascii_case(building)
+            && self.location.eq_ignore_ascii_case(location)
             && self.times.contains(&player.time)
             && self
                 .days

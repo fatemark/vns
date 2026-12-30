@@ -122,32 +122,49 @@ impl GameState for InteractionMenuState {
             );
         }
 
-        let display_name = crate::game_config::get()
+        let config = crate::game_config::get();
+        let theme = &config.presentation.ui_theme;
+        let ui_font = config.presentation.stats_font.as_str();
+        let display_name = config
             .characters
             .characters
             .iter()
             .find(|definition| definition.id.eq_ignore_ascii_case(&self.character))
             .map(|definition| definition.display_name.as_str())
             .unwrap_or(&self.character);
-        let title = Text::new(
-            TextFragment::new(crate::ui_text::format("talk_to", &[("name", display_name)]))
-                .scale(h * 0.043)
-                .font("acme-regular")
-                .color(Color::WHITE),
-        );
-        canvas.draw(
-            &title,
-            DrawParam::default().dest([ox + w * 0.44, oy + h * 0.14]),
-        );
 
         self.option_rects.clear();
-        let option_w = w * 0.51;
-        let option_h = h * 0.08;
-        let spacing = h * 0.02;
+        let option_w = w * 0.48;
+        let option_h = h * 0.072;
+        let spacing = h * 0.016;
         let visible_count = self.offers.len().saturating_sub(self.visible_start).min(5);
         let total_height =
             visible_count as f32 * option_h + visible_count.saturating_sub(1) as f32 * spacing;
-        let start_y = oy + (h - total_height) * 0.5;
+        let start_y = oy + (h - total_height) * 0.52;
+
+        // Clean header with gold accent rule directly above the choice stack
+        let title_y = (start_y - h * 0.095).max(oy + h * 0.10);
+        let title = Text::new(
+            TextFragment::new(crate::ui_text::format("talk_to", &[("name", display_name)]))
+                .scale(h * 0.038)
+                .font(ui_font)
+                .color(Color::from(theme.accent_color)),
+        );
+        canvas.draw(
+            &title,
+            DrawParam::default()
+                .dest([ox + w * 0.45 + 1.5, title_y + 2.0])
+                .color(Color::new(0.0, 0.0, 0.0, 0.72)),
+        );
+        canvas.draw(&title, DrawParam::default().dest([ox + w * 0.45, title_y]));
+        let rule = graphics::Mesh::new_rectangle(
+            ctx,
+            graphics::DrawMode::fill(),
+            graphics::Rect::new(ox + w * 0.45, title_y + h * 0.052, option_w * 0.45, 2.0),
+            Color::new(theme.accent_color[0], theme.accent_color[1], theme.accent_color[2], 0.55),
+        )?;
+        canvas.draw(&rule, DrawParam::default());
+
         for (row, (index, offer)) in self
             .offers
             .iter()
@@ -156,54 +173,92 @@ impl GameState for InteractionMenuState {
             .take(5)
             .enumerate()
         {
+            let is_selected = index == self.selected;
             let rect = graphics::Rect::new(
-                ox + w * 0.44,
+                ox + w * 0.45,
                 start_y + row as f32 * (option_h + spacing),
                 option_w,
                 option_h,
             );
             self.option_rects.push((index, rect));
             crate::interaction::register(format!("interaction:topic_{}", index), rect);
-            let fill = if index == self.selected {
-                Color::from_rgba(0, 0, 0, 240)
+
+            let rad = (option_h * 0.24).min(14.0);
+            crate::ui_draw::draw_soft_shadow(
+                ctx,
+                canvas,
+                rect,
+                rad,
+                4.0,
+                8.0,
+                if is_selected { 0.48 } else { 0.30 },
+            )?;
+            let fill = if is_selected {
+                Color::from(theme.card_hover_color)
             } else {
-                Color::from_rgba(0, 0, 0, 200)
+                Color::from(theme.card_color)
             };
             let panel = graphics::Mesh::new_rounded_rectangle(
                 ctx,
                 graphics::DrawMode::fill(),
                 rect,
-                10.0,
+                rad,
                 fill,
             )?;
             canvas.draw(&panel, DrawParam::default());
 
             let stroke = graphics::Mesh::new_rounded_rectangle(
                 ctx,
-                graphics::DrawMode::stroke(2.0),
+                graphics::DrawMode::stroke(if is_selected { 2.0 } else { 1.3 }),
                 rect,
-                10.0,
-                Color::WHITE,
+                rad,
+                if is_selected {
+                    Color::from(theme.card_hover_border_color)
+                } else {
+                    Color::from(theme.card_border_color)
+                },
             )?;
             canvas.draw(&stroke, DrawParam::default());
 
-            let max_text_width = rect.w - w * 0.05;
-            let mut display_label = offer.label.clone();
+            if is_selected {
+                let bar = graphics::Mesh::new_rounded_rectangle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    graphics::Rect::new(
+                        rect.x + 7.0,
+                        rect.y + rect.h * 0.22,
+                        4.0,
+                        rect.h * 0.56,
+                    ),
+                    2.0,
+                    Color::from(theme.accent_color),
+                )?;
+                canvas.draw(&bar, DrawParam::default());
+            }
+
+            let max_text_width = rect.w - w * 0.055;
+            let mut display_label = offer.label.trim().trim_matches('"').to_string();
+            let text_col = if is_selected {
+                Color::from(theme.accent_color)
+            } else {
+                Color::from(theme.text_primary)
+            };
+            let font_px = h * 0.029;
             let mut text = Text::new(
                 TextFragment::new(&display_label)
-                    .scale(h * 0.04)
-                    .font("acme-regular")
-                    .color(Color::WHITE),
+                    .scale(font_px)
+                    .font(ui_font)
+                    .color(text_col),
             );
             if text.dimensions(ctx).map_or(0.0, |dimensions| dimensions.w) > max_text_width {
                 while !display_label.is_empty() {
                     display_label.pop();
-                    let candidate = format!("{}...", display_label);
+                    let candidate = format!("{}…", display_label);
                     text = Text::new(
                         TextFragment::new(candidate)
-                            .scale(h * 0.04)
-                            .font("acme-regular")
-                            .color(Color::WHITE),
+                            .scale(font_px)
+                            .font(ui_font)
+                            .color(text_col),
                     );
                     if text.dimensions(ctx).map_or(0.0, |dimensions| dimensions.w) <= max_text_width
                     {
@@ -212,24 +267,29 @@ impl GameState for InteractionMenuState {
                 }
             }
             let text_h = text.dimensions(ctx).map_or(0.0, |dimensions| dimensions.h);
+            let tx = rect.x + w * 0.022;
+            let ty = rect.y + (rect.h - text_h) / 2.0 - 0.8;
             canvas.draw(
                 &text,
-                DrawParam::default().dest([rect.x + w * 0.025, rect.y + (rect.h - text_h) / 2.0]),
+                DrawParam::default()
+                    .dest([tx + 1.0, ty + 1.4])
+                    .color(Color::new(0.0, 0.0, 0.0, 0.65)),
             );
+            canvas.draw(&text, DrawParam::default().dest([tx, ty]));
         }
         let hint = Text::new(
             TextFragment::new(if self.offers.len() > 5 {
-                "Up/Down: more topics    Enter: select    Esc: leave"
+                "Click or Up/Down: more topics   •   Enter: select   •   Esc: leave"
             } else {
-                "Up/Down: choose    Enter: select    Esc: leave"
+                "Click or Enter: select   •   Esc: leave"
             })
-            .scale(h * 0.024)
-            .font("acme-regular")
-            .color(Color::from_rgba(220, 220, 220, 230)),
+            .scale(h * 0.020)
+            .font(ui_font)
+            .color(Color::from(theme.text_secondary)),
         );
         canvas.draw(
             &hint,
-            DrawParam::default().dest([ox + w * 0.44, oy + h * 0.88]),
+            DrawParam::default().dest([ox + w * 0.45, start_y + total_height + h * 0.032]),
         );
         Ok(())
     }

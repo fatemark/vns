@@ -297,11 +297,12 @@ impl GameState for SaveMenuState {
         )?;
 
         // Back button (top left).
+        let theme = &crate::game_config::get().presentation.ui_theme;
         let back_rect = graphics::Rect::new(
             offset_x + 40.0 * scale,
             offset_y + 40.0 * scale,
             180.0 * scale,
-            64.0 * scale,
+            60.0 * scale,
         );
         interaction::register("saves:back", back_rect);
         let back_hovered = self.hovered.as_deref() == Some("saves:back");
@@ -309,14 +310,18 @@ impl GameState for SaveMenuState {
             ctx,
             canvas,
             back_rect,
-            16.0 * scale,
+            14.0 * scale,
             &PanelStyle::glossy(
                 if back_hovered {
-                    Color::new(0.45, 0.25, 0.5, 0.95)
+                    Color::from(theme.card_hover_color)
                 } else {
-                    Color::new(0.25, 0.15, 0.3, 0.9)
+                    Color::from(theme.card_color)
                 },
-                Color::new(0.8, 0.6, 0.9, 1.0),
+                Color::from(if back_hovered {
+                    theme.card_hover_border_color
+                } else {
+                    theme.card_border_color
+                }),
             ),
         )?;
         draw_centralized_text_with_stroke(
@@ -365,11 +370,15 @@ impl GameState for SaveMenuState {
                 14.0 * scale,
                 &PanelStyle::glossy(
                     if hovered {
-                        Color::new(0.4, 0.25, 0.45, 0.95)
+                        Color::from(theme.card_hover_color)
                     } else {
-                        Color::new(0.18, 0.12, 0.22, 0.92)
+                        Color::from(theme.card_color)
                     },
-                    Color::new(0.7, 0.5, 0.8, 1.0),
+                    Color::from(if hovered {
+                        theme.card_hover_border_color
+                    } else {
+                        theme.card_border_color
+                    }),
                 ),
             )?;
 
@@ -556,11 +565,15 @@ impl GameState for SaveMenuState {
                     10.0 * scale,
                     &PanelStyle::glossy(
                         if hovered {
-                            Color::new(0.45, 0.25, 0.5, 0.95)
+                            Color::from(theme.card_hover_color)
                         } else {
-                            Color::new(0.25, 0.15, 0.3, 0.9)
+                            Color::from(theme.card_color)
                         },
-                        Color::new(0.8, 0.6, 0.9, 1.0),
+                        Color::from(if hovered {
+                            theme.card_hover_border_color
+                        } else {
+                            theme.card_border_color
+                        }),
                     ),
                 )?;
                 draw_centralized_text_with_stroke(
@@ -600,8 +613,8 @@ impl GameState for SaveMenuState {
                 input_rect,
                 18.0 * scale,
                 &PanelStyle::glossy(
-                    Color::new(0.12, 0.08, 0.16, 0.98),
-                    Color::new(0.9, 0.7, 1.0, 1.0),
+                    Color::from(theme.panel_color),
+                    Color::from(theme.panel_border_color),
                 ),
             )?;
             draw_centralized_text_with_stroke(

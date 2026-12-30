@@ -30,6 +30,7 @@ pub(crate) struct GlassUniforms {
     pub(crate) geometry: Std140Vec4,
     pub(crate) optics: Std140Vec4,
     pub(crate) bevel: Std140Vec4,
+    pub(crate) border_color: Std140Vec4,
 }
 
 /// The 16:9 area the game is drawn into: its size and where it sits in the window.
@@ -104,6 +105,9 @@ pub struct GlassStyle {
     // Final compositing opacity. Values below 1.0 make glass an optical overlay on an existing
     // colored control instead of replacing that control's complete background.
     pub opacity: f32,
+    // Analytic SDF hairline border rendered directly in the glass shader.
+    pub border_color: Color,
+    pub border_width: f32,
 }
 
 impl GlassStyle {
@@ -119,6 +123,8 @@ impl GlassStyle {
             bevel_dark: 0.08,
             sheen: 0.025,
             opacity: 1.0,
+            border_color: Color::new(1.0, 1.0, 1.0, 0.0),
+            border_width: 0.0,
         }
     }
 
@@ -129,11 +135,13 @@ impl GlassStyle {
             blur: 12.0,
             refraction: 16.0,
             saturation: 1.18,
-            grain: 0.02,
-            bevel_light: 0.55,
-            bevel_dark: 0.30,
-            sheen: 0.06,
+            grain: 0.012,
+            bevel_light: 0.36,
+            bevel_dark: 0.18,
+            sheen: 0.05,
             opacity: 1.0,
+            border_color: Color::new(1.0, 1.0, 1.0, 0.0),
+            border_width: 0.0,
         }
     }
 }
@@ -254,7 +262,8 @@ pub(crate) fn draw_resource_bar(
     Ok(())
 }
 
-// Draw a composed, glossy rounded panel. Replaces the flat fill+stroke pairs used across the UI.
+// Draw a composed, modern architectural rounded panel (diffused downward shadow, rich base fill,
+// subtle top edge sheen without a harsh mid-panel seam, and a single crisp outer border).
 pub fn draw_panel(
     ctx: &mut Context,
     canvas: &mut graphics::Canvas,
@@ -262,23 +271,19 @@ pub fn draw_panel(
     radius: f32,
     style: &PanelStyle,
 ) -> GameResult {
-    // 1. Soft drop shadow: a few offset copies, nearest darkest, drawn back-to-front.
+    let rad = radius.min(rect.h * 0.5).min(rect.w * 0.5).max(0.0);
+
+    // 1. Diffused downward ambient shadow.
     if style.shadow_alpha > 0.0 {
-        let layers = 4;
-        for i in (1..=layers).rev() {
-            let f = i as f32 / layers as f32;
-            let off = style.shadow_offset * f;
-            let alpha = style.shadow_alpha * (1.0 - (i as f32 - 1.0) / layers as f32);
-            let shadow_rect = graphics::Rect::new(rect.x + off, rect.y + off, rect.w, rect.h);
-            let mesh = graphics::Mesh::new_rounded_rectangle(
-                ctx,
-                graphics::DrawMode::fill(),
-                shadow_rect,
-                radius,
-                Color::new(0.0, 0.0, 0.0, alpha),
-            )?;
-            canvas.draw(&mesh, DrawParam::default());
-        }
+        draw_soft_shadow(
+            ctx,
+            canvas,
+            rect,
+            rad,
+            style.shadow_offset.max(3.0),
+            (style.shadow_offset * 1.4).max(5.0),
+            style.shadow_alpha,
+        )?;
     }
 
     // 2. Base fill.
@@ -286,55 +291,36 @@ pub fn draw_panel(
         ctx,
         graphics::DrawMode::fill(),
         rect,
-        radius,
+        rad,
         style.base_color,
     )?;
     canvas.draw(&base, DrawParam::default());
 
-    // 3. Gloss sheen over the top ~55%, fading the panel from bright top to darker bottom.
-    if style.gloss > 0.0 {
-        let gloss_rect = graphics::Rect::new(rect.x, rect.y, rect.w, rect.h * 0.55);
-        let gloss = graphics::Mesh::new_rounded_rectangle(
+    // 3. Subtle top specular lip inside the border (no mid-panel horizontal band).
+    if style.highlight && style.gloss > 0.0 && rect.w > 12.0 && rect.h > 12.0 {
+        let lip_alpha = (style.gloss * 0.35).clamp(0.0, 0.08);
+        let inset = style.border_width.min(2.2) + 0.5;
+        let lip_w = (rect.w - rad * 1.6).max(4.0);
+        let lip = graphics::Mesh::new_rectangle(
             ctx,
             graphics::DrawMode::fill(),
-            gloss_rect,
-            radius,
-            Color::new(1.0, 1.0, 1.0, style.gloss),
+            graphics::Rect::new(rect.x + (rect.w - lip_w) * 0.5, rect.y + inset, lip_w, 1.0),
+            Color::new(1.0, 0.96, 0.86, lip_alpha),
         )?;
-        canvas.draw(&gloss, DrawParam::default());
+        canvas.draw(&lip, DrawParam::default());
     }
 
-    // 4. Border.
+    // 4. Single crisp outer border (no double inner outline).
     if style.border_width > 0.0 {
+        let bw = style.border_width.min(2.2);
         let border = graphics::Mesh::new_rounded_rectangle(
             ctx,
-            graphics::DrawMode::Stroke(
-                graphics::StrokeOptions::default().with_line_width(style.border_width),
-            ),
+            graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(bw)),
             rect,
-            radius,
+            rad,
             style.border_color,
         )?;
         canvas.draw(&border, DrawParam::default());
-    }
-
-    // 5. Thin bright inner highlight line (the glossy lip).
-    if style.highlight {
-        let inset = style.border_width + 2.0;
-        let hl_rect = graphics::Rect::new(
-            rect.x + inset,
-            rect.y + inset,
-            (rect.w - 2.0 * inset).max(0.0),
-            (rect.h - 2.0 * inset).max(0.0),
-        );
-        let hl = graphics::Mesh::new_rounded_rectangle(
-            ctx,
-            graphics::DrawMode::Stroke(graphics::StrokeOptions::default().with_line_width(1.5)),
-            hl_rect,
-            (radius - inset).max(0.0),
-            Color::new(1.0, 1.0, 1.0, 0.22),
-        )?;
-        canvas.draw(&hl, DrawParam::default());
     }
 
     Ok(())
@@ -403,7 +389,13 @@ pub fn draw_glass_panel(
             x: style.bevel_light,
             y: style.bevel_dark,
             z: style.opacity,
-            w: 0.0,
+            w: style.border_width,
+        },
+        border_color: Std140Vec4 {
+            x: style.border_color.r,
+            y: style.border_color.g,
+            z: style.border_color.b,
+            w: style.border_color.a,
         },
     };
 
@@ -445,6 +437,42 @@ pub fn draw_glass_panel(
 
     canvas.draw(&panel_img, DrawParam::default().dest([rect.x, rect.y]));
 
+    Ok(())
+}
+
+/// Soft, radially diffused ambient shadow drawn beneath floating glass surfaces (centered X,
+/// gentle downward Y offset, expanding spread so there is no hard diagonal staircase).
+pub fn draw_soft_shadow(
+    ctx: &mut Context,
+    canvas: &mut graphics::Canvas,
+    rect: graphics::Rect,
+    radius: f32,
+    y_offset: f32,
+    spread: f32,
+    total_alpha: f32,
+) -> GameResult {
+    if total_alpha <= 0.0 || rect.w <= 0.0 || rect.h <= 0.0 {
+        return Ok(());
+    }
+    const STEPS: [(f32, f32); 4] = [(1.0, 0.16), (0.68, 0.22), (0.38, 0.28), (0.14, 0.34)];
+    for (t, weight) in STEPS {
+        let pad = spread * t;
+        let sr = graphics::Rect::new(
+            rect.x - pad,
+            rect.y + y_offset * (0.45 + 0.55 * t) - pad * 0.55,
+            rect.w + pad * 2.0,
+            rect.h + pad * 1.6,
+        );
+        let rad = (radius + pad).min(sr.h * 0.5).min(sr.w * 0.5).max(0.0);
+        let mesh = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::fill(),
+            sr,
+            rad,
+            Color::new(0.0, 0.0, 0.0, (total_alpha * weight).clamp(0.0, 1.0)),
+        )?;
+        canvas.draw(&mesh, DrawParam::default());
+    }
     Ok(())
 }
 
@@ -897,6 +925,7 @@ pub fn draw_confirm_dialog(
     )?;
     canvas.draw(&shade, DrawParam::default());
 
+    let theme = &game_config::get().presentation.ui_theme;
     let scale = viewport.height / 1080.0;
     let dialog_w = 760.0 * scale;
     let dialog_h = 280.0 * scale;
@@ -906,21 +935,22 @@ pub fn draw_confirm_dialog(
         dialog_w,
         dialog_h,
     );
-    draw_panel(
-        ctx,
-        canvas,
-        dialog_rect,
-        20.0 * scale,
-        &PanelStyle::glossy(
-            Color::new(0.16, 0.09, 0.18, 0.99),
-            Color::new(0.95, 0.55, 0.65, 1.0),
-        ),
-    )?;
+    let mut dlg_style = PanelStyle::glossy(
+        Color::from(theme.panel_color),
+        Color::from(theme.panel_border_color),
+    );
+    dlg_style.border_width = 1.6;
+    draw_panel(ctx, canvas, dialog_rect, 18.0 * scale, &dlg_style)?;
     draw_centralized_text_with_stroke(
         ctx,
         canvas,
         title,
-        StrokedText::new("HostGroteskBold", 42.0 * scale, Color::WHITE, Color::BLACK),
+        StrokedText::new(
+            "HostGroteskBold",
+            40.0 * scale,
+            Color::from(theme.accent_color),
+            Color::BLACK,
+        ),
         [
             dialog_rect.x + dialog_rect.w / 2.0,
             dialog_rect.y + 36.0 * scale,
@@ -932,8 +962,8 @@ pub fn draw_confirm_dialog(
         detail,
         StrokedText::new(
             "HostGroteskBoldLight",
-            28.0 * scale,
-            Color::new(0.9, 0.85, 0.9, 1.0),
+            27.0 * scale,
+            Color::from(theme.text_secondary),
             Color::BLACK,
         ),
         [
@@ -942,41 +972,47 @@ pub fn draw_confirm_dialog(
         ],
     )?;
 
-    let button_w = 250.0 * scale;
-    let gap = 40.0 * scale;
+    let button_w = 240.0 * scale;
+    let gap = 34.0 * scale;
     let count = buttons.len().max(1) as f32;
     let row_w = button_w * count + gap * (count - 1.0);
     let mut x = dialog_rect.x + (dialog_rect.w - row_w) / 2.0;
     for button in buttons {
-        let rect = graphics::Rect::new(x, dialog_rect.y + 178.0 * scale, button_w, 64.0 * scale);
+        let rect = graphics::Rect::new(x, dialog_rect.y + 180.0 * scale, button_w, 60.0 * scale);
         crate::interaction::register(button.id, rect);
         let hovered = crate::interaction::is_hovered(button.id);
         let (base, hover, border) = if button.danger {
+            let dc = theme.danger_color;
             (
-                Color::new(0.62, 0.08, 0.12, 1.0),
-                Color::new(0.75, 0.16, 0.2, 1.0),
-                Color::new(1.0, 0.5, 0.55, 1.0),
+                Color::from(dc),
+                Color::new((dc[0] * 1.25).min(1.0), (dc[1] * 1.25).min(1.0), (dc[2] * 1.25).min(1.0), 1.0),
+                Color::from(theme.danger_border_color),
             )
         } else {
             (
-                Color::new(0.25, 0.18, 0.3, 1.0),
-                Color::new(0.35, 0.28, 0.4, 1.0),
-                Color::new(0.75, 0.65, 0.85, 1.0),
+                Color::from(theme.card_color),
+                Color::from(theme.card_hover_color),
+                Color::from(if hovered {
+                    theme.card_hover_border_color
+                } else {
+                    theme.card_border_color
+                }),
             )
         };
-        draw_panel(
-            ctx,
-            canvas,
-            rect,
-            14.0 * scale,
-            &PanelStyle::glossy(if hovered { hover } else { base }, border),
-        )?;
+        let mut bstyle = PanelStyle::glossy(if hovered { hover } else { base }, border);
+        bstyle.border_width = 1.5;
+        draw_panel(ctx, canvas, rect, 12.0 * scale, &bstyle)?;
         draw_centralized_text_with_stroke(
             ctx,
             canvas,
             button.label,
-            StrokedText::new("HostGroteskBold", 32.0 * scale, Color::WHITE, Color::BLACK),
-            [rect.x + rect.w / 2.0, rect.y + 9.0 * scale],
+            StrokedText::new(
+                "HostGroteskBold",
+                30.0 * scale,
+                Color::from(theme.text_primary),
+                Color::BLACK,
+            ),
+            [rect.x + rect.w / 2.0, rect.y + 10.0 * scale],
         )?;
         x += button_w + gap;
     }

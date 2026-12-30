@@ -523,6 +523,9 @@ pub fn run(output: Option<&str>, player: &Player) -> Result<(), String> {
     collector.add_tree("locations", |path| {
         extension_is(path, &["webp", "json"])
     });
+    if crate::paths::game_path("thumbnails").is_dir() {
+        collector.add_tree("thumbnails", |path| extension_is(path, &["png", "webp"]));
+    }
 
     // Emoji glyphs for phone text: rendered per grapheme from this directory at runtime.
     collector.add_tree("fonts/twemoji/assets/72x72", |path| {

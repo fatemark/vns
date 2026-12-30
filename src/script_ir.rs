@@ -931,8 +931,11 @@ pub(crate) fn compile_instruction(parts: &[&str]) -> Result<ScriptInstruction, S
             let mut index = 1;
             while index < parts.len() {
                 let name = parts[index];
-                if !matches!(name.to_ascii_lowercase().as_str(), "money" | "elixer") {
-                    return Err(format!("unknown player stat '{}'", name));
+                if !crate::game_config::is_resource(name) {
+                    return Err(format!(
+                        "unknown resource '{}' (declare it in presentation.json resources)",
+                        name
+                    ));
                 }
                 let (_, _, next) = crate::reward::parse_reward_value(
                     parts,

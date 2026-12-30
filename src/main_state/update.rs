@@ -137,7 +137,9 @@ impl MainState {
         // These must run every frame — including while a movie is playing, which early-returns
         // below: the image worker drain/eviction, and dev-api clicks (the homepage plays looping
         // videos, so the API would otherwise be dead exactly where it's most useful).
-        self.image_cache.update(ctx);
+        if self.image_cache.update(ctx) {
+            self.dirty = true;
+        }
         self.audio_manager
             .update(ctx, ctx.time.delta().as_secs_f32());
         self.current_state
@@ -259,6 +261,11 @@ impl MainState {
             } else {
                 log::warn!("dev api: unknown button id '{}'", id);
             }
+        }
+        if let Some(path) = interaction::take_dev_screenshots().into_iter().last() {
+            log::info!("dev api: capturing screenshot to '{}'", path);
+            self.pending_capture = Some(CaptureRequest::DevScreenshot { path });
+            self.dirty = true;
         }
         for text in interaction::take_dev_text() {
             log::info!("dev api: typing '{}'", text);
@@ -700,33 +707,84 @@ impl MainState {
         {
             let mut simul_player = self.player.clone();
             let pre_location = get_location(&simul_player);
-            if pre_location.exit_location.is_some() {
-                simul_player.location = pre_location.exit_location.clone().unwrap();
-                if pre_location.exit_building.is_some() {
-                    simul_player.building = pre_location.exit_building.clone().unwrap();
-                }
-                let location = get_location(&simul_player);
-                queue_gateway_hover_images(
-                    &mut self.image_cache,
-                    &simul_player.building,
-                    &location,
-                    if simul_player
-                        .day_background_overrides
-                        .contains(&simul_player.building.to_string())
-                    {
-                        &0
-                    } else {
-                        &simul_player.time
-                    },
-                )?;
+
+            // Warm overworld map thumbnail if configured (e.g. "Set Sail" sea chart preview card).
+            if let Some(overworld_bg) = game_config::get()
+                .world_rules
+                .overworld_settings
+                .get("background")
+                .and_then(|v| v.as_str())
+            {
+                self.image_cache.request_thumbnail(overworld_bg);
             }
 
-            if pre_location.gateways.is_some() {
-                for gateway in &pre_location.gateways.unwrap() {
-                    simul_player.location = gateway.leading_to_location.clone();
-                    simul_player.building = gateway
+            if let Some(exit_loc) = pre_location.exit_location.clone() {
+                let exit_bldg = pre_location
+                    .exit_building
+                    .clone()
+                    .unwrap_or_else(|| self.player.building.clone());
+                if !game_config::is_overworld_screen(&exit_bldg) {
+                    let exit_bg = dialogue::location_background_path(
+                        &exit_loc,
+                        &exit_bldg,
+                        self.player.time,
+                        &self.player.day_background_overrides,
+                    );
+                    self.image_cache.request_thumbnail(&exit_bg);
+                    self.image_cache.request(&exit_bg);
+
+                    simul_player.location = exit_loc;
+                    simul_player.building = exit_bldg;
+                    let location = get_location(&simul_player);
+                    queue_gateway_hover_images(
+                        &mut self.image_cache,
+                        &simul_player.building,
+                        &location,
+                        if simul_player
+                            .day_background_overrides
+                            .contains(&simul_player.building.to_string())
+                        {
+                            &0
+                        } else {
+                            &simul_player.time
+                        },
+                    )?;
+                }
+            }
+
+            if let Some(gateways) = pre_location.gateways {
+                for gateway in &gateways {
+                    let is_sleep = gateway.leading_to_location == "sleep"
+                        && !gateway.leads_to_another_building(&self.player.building);
+                    if is_sleep {
+                        let night_path = format!(
+                            "/locations/{}/{}/night.webp",
+                            self.player.building, self.player.location
+                        );
+                        if crate::paths::game_path(&night_path).is_file() {
+                            self.image_cache.request_thumbnail(&night_path);
+                        }
+                        continue;
+                    }
+                    let dest_bldg = gateway
                         .destination_building(&self.player.building)
                         .to_string();
+                    if game_config::is_overworld_screen(&dest_bldg) {
+                        continue;
+                    }
+                    let neighbor_bg = dialogue::location_background_path(
+                        &gateway.leading_to_location,
+                        &dest_bldg,
+                        self.player.time,
+                        &self.player.day_background_overrides,
+                    );
+                    // High-priority thumbnail for the Locations drawer + async full-res background
+                    // so both opening the preview menu and walking into the neighbor room are instant.
+                    self.image_cache.request_thumbnail(&neighbor_bg);
+                    self.image_cache.request(&neighbor_bg);
+
+                    simul_player.location = gateway.leading_to_location.clone();
+                    simul_player.building = dest_bldg;
                     let location = get_location(&simul_player);
                     queue_gateway_hover_images(
                         &mut self.image_cache,

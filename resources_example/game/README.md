@@ -51,11 +51,51 @@ lock, quest, and interaction behavior as an artwork gateway:
 ```json
 {
   "id": "stairs_up",
+  "label": "Upstairs Bedroom",
   "leading_to_location": "second_floor",
   "position": {"x": 1720.0, "y": 760.0, "width": 180.0, "height": 180.0},
   "visual": {"type": "arrow", "rotation_degrees": 90.0}
 }
 ```
+
+An optional `label` gives the hovered gateway an explicit tooltip name; without one, the engine
+humanizes `leading_to_location` (for example `second_floor` → `Second Floor`). Tooltip visibility,
+anchoring (`above_gateway`, `bottom_right`, `bottom_center`), font, colors, corner radius, border
+and padding are configured in `presentation.json` under `world_menu.gateway_labels`.
+
+Instead of drawing spatial gateway arrows or hover cutouts over the scene, a game can render a
+translucent bottom pill bar (or collapsible `Move` drawer) by configuring
+`presentation.json` `world_menu.navigation`:
+
+- `mode`: `"gateways"` (default — spatial in-scene gateways + classic exit button),
+  `"preview_drawer"` (compact stacked-thumbnail trigger that unfolds into clickable `16:9` room
+  preview cards with live location artwork, quest ribbons, and character avatars),
+  `"preview_cards"` (starts unfolded), `"bar"` (frosted bottom capsule dock), or `"drawer"`
+  (compact text/compass trigger).
+- `dock_style` (`"tray"` | `"floating_pills"`), `collapsible` (adds a circular minimize toggle +
+  `Tab` shortcut in `"bar"` mode too), `drawer_anchor` (`"bottom_right"` | `"bottom_center"`),
+  and `avoid_phone` (keeps wide docks clear of the bottom-left phone).
+- `show_location_title`, `title_position` (`"top_center"` | `"top_left"` | `"in_dock"` |
+  `"hidden"`), `show_time_badge`, and `location_names` (`"<building>/<location>"` or
+  `"<building>"` → title): floating frosted-glass location & time breadcrumb plaque.
+- `show_icons`, `show_quest_badges`, `show_character_badges`, `show_character_initials`,
+  `propagate_badges`: leading directional/action medallions plus quest-star and character-initial
+  jewel orbs on room pills when an active quest or character waits in that room (or down that
+  branch).
+- `glass_blur`, `pill_glass_blur`, `glass_refraction`, `glass_saturation`, `overworld_exit_label`,
+  `back_prefix`, `deduplicate_exit_gateway`, `font`, size ratios, widths/margins, corner radii,
+  gloss, and dock/pill/exit/sleep/badge RGBA colors are all configurable in
+  `world_menu.navigation`.
+- For `preview_drawer` and `preview_cards`, the engine automatically generates, warms in the
+  background, and caches `448×252` (`16:9`) PNG thumbnails under `<game>/thumbnails/` (falling back
+  to the user data directory when the game directory is read-only), refreshing any thumbnail whose
+  source artwork timestamp changes.
+- `presentation.json` `ui_theme` optionally customizes global HUD, phone, and menu chrome:
+  `hud_style` (`"bars"` default | `"compact_chips"`), `minimized_phone_style` (`"peek"` default |
+  `"button"`), `minimized_phone_label`, and RGBA palette tokens (`panel_color`,
+  `panel_border_color`, `card_color`, `card_hover_color`, `card_border_color`,
+  `card_hover_border_color`, `accent_color`, `danger_color`, `danger_border_color`,
+  `text_primary`, `text_secondary`).
 
 In world dev mode, `G` adds an arrow at the mouse cursor, `Q`/`E` rotate the selected arrow by
 15 degrees, `Delete`/`Backspace` removes it, arrow keys move it, and `W`/`S`/`A`/`D` resize it

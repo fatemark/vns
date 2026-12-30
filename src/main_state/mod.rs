@@ -224,6 +224,36 @@ pub(crate) enum CaptureRequest {
     OpenSaveMenu {
         dialogue: Option<dialogue::SavedDialogue>,
     },
+    // Write a full-resolution PNG capture for --dev-api visual inspection.
+    DevScreenshot {
+        path: String,
+    },
+}
+
+pub(crate) fn save_full_screenshot_png(
+    mut pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    format: graphics::ImageFormat,
+    path: &str,
+) -> Result<(), String> {
+    use graphics::ImageFormat as F;
+    let swap_bgra = matches!(format, F::Bgra8Unorm | F::Bgra8UnormSrgb);
+    for px in pixels.chunks_exact_mut(4) {
+        if swap_bgra {
+            px.swap(0, 2);
+        }
+        px[3] = 255;
+    }
+    let full = image::RgbaImage::from_raw(width, height, pixels)
+        .ok_or_else(|| "invalid pixel buffer length for screenshot".to_string())?;
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    full.save_with_format(path, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())
 }
 
 // Shrink a captured frame (raw surface-format bytes) to a 480-wide PNG for save slots.
@@ -330,6 +360,7 @@ impl MainState {
         }
 
         let mut image_cache = ImageCache::new();
+        image_cache.warm_all_location_thumbnails();
 
         let homepage = &game_config::get().presentation.homepage;
         for asset in [&homepage.button_image, &homepage.background]

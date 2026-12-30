@@ -68,11 +68,12 @@ impl MainState {
             .current_state
             .get_scaled_dimensions(window_size.width as f32, window_size.height as f32);
 
+        let theme = &game_config::get().presentation.ui_theme;
         let dim = graphics::Mesh::new_rectangle(
             ctx,
             graphics::DrawMode::fill(),
             graphics::Rect::new(offset_x, offset_y, viewport_width, viewport_height),
-            Color::new(0.035, 0.018, 0.055, 0.64),
+            Color::new(0.02, 0.03, 0.06, 0.68),
         )?;
         canvas.draw(&dim, DrawParam::default());
 
@@ -82,32 +83,33 @@ impl MainState {
         let panel_y = offset_y + (viewport_height - panel_h) * 0.5;
         let panel_rect = graphics::Rect::new(panel_x, panel_y, panel_w, panel_h);
         let mut panel_style = PanelStyle::glossy(
-            Color::new(0.105, 0.065, 0.145, 0.98),
-            Color::new(0.91, 0.68, 0.84, 0.96),
+            Color::from(theme.panel_color),
+            Color::from(theme.panel_border_color),
         );
-        panel_style.gloss = 0.12;
-        panel_style.shadow_alpha = 0.58;
+        panel_style.border_width = 1.6;
+        panel_style.gloss = 0.08;
+        panel_style.shadow_alpha = 0.56;
         panel_style.shadow_offset = viewport_height * 0.012;
         draw_panel(
             ctx,
             canvas,
             panel_rect,
-            viewport_height * 0.025,
+            viewport_height * 0.020,
             &panel_style,
         )?;
         interaction::register("inventory:panel", panel_rect);
 
         let pad = panel_w * 0.035;
-        let title_size = viewport_height * 0.055;
+        let title_size = viewport_height * 0.050;
         draw_text_with_stroke(
             canvas,
             &crate::ui_text::get("inventory_title"),
             StrokedText {
                 font: "HostGroteskBoldExtra",
                 size: title_size,
-                stroke: title_size * 0.035,
-                fill: Color::new(1.0, 0.91, 0.68, 1.0),
-                outline: Color::new(0.12, 0.04, 0.14, 1.0),
+                stroke: title_size * 0.032,
+                fill: Color::from(theme.accent_color),
+                outline: Color::new(0.02, 0.03, 0.06, 1.0),
             },
             [panel_x + pad, panel_y + pad * 0.48],
         )?;
@@ -129,15 +131,15 @@ impl MainState {
             &format!("{} {} carried", inventory.len(), item_word),
             StrokedText {
                 font: "HostGroteskBoldRegular",
-                size: viewport_height * 0.025,
+                size: viewport_height * 0.024,
                 stroke: 1.0,
-                fill: Color::new(0.88, 0.80, 0.91, 1.0),
-                outline: Color::new(0.08, 0.03, 0.10, 1.0),
+                fill: Color::from(theme.text_secondary),
+                outline: Color::new(0.02, 0.03, 0.06, 1.0),
             },
-            [panel_x + pad, panel_y + pad * 0.48 + title_size * 1.08],
+            [panel_x + pad, panel_y + pad * 0.48 + title_size * 1.10],
         )?;
 
-        let close_size = viewport_height * 0.064;
+        let close_size = viewport_height * 0.056;
         let close_rect = graphics::Rect::new(
             panel_x + panel_w - pad - close_size,
             panel_y + pad * 0.58,
@@ -147,19 +149,19 @@ impl MainState {
         let close_hovered = interaction::is_hovered("inventory:close");
         let mut close_style = PanelStyle::glossy(
             if close_hovered {
-                Color::new(0.72, 0.18, 0.29, 1.0)
+                Color::from(theme.danger_color)
             } else {
-                Color::new(0.30, 0.17, 0.36, 0.98)
+                Color::from(theme.card_color)
             },
             if close_hovered {
-                Color::new(1.0, 0.70, 0.76, 1.0)
+                Color::from(theme.danger_border_color)
             } else {
-                Color::new(0.84, 0.67, 0.88, 0.95)
+                Color::from(theme.card_border_color)
             },
         );
-        close_style.border_width = if close_hovered { 3.0 } else { 2.0 };
-        close_style.shadow_offset = if close_hovered { 6.0 } else { 3.0 };
-        draw_panel(ctx, canvas, close_rect, close_size * 0.28, &close_style)?;
+        close_style.border_width = 1.5;
+        close_style.shadow_offset = if close_hovered { 5.0 } else { 3.0 };
+        draw_panel(ctx, canvas, close_rect, close_size * 0.5, &close_style)?;
         draw_centralized_text_with_stroke(
             ctx,
             canvas,
@@ -224,18 +226,18 @@ impl MainState {
                 let hovered = interaction::is_hovered(&owner_id);
                 let mut card_style = PanelStyle::glossy(
                     if hovered {
-                        Color::new(0.32, 0.19, 0.39, 1.0)
+                        Color::from(theme.card_hover_color)
                     } else {
-                        Color::new(0.21, 0.13, 0.27, 0.98)
+                        Color::from(theme.card_color)
                     },
                     if hovered {
-                        Color::new(1.0, 0.81, 0.91, 1.0)
+                        Color::from(theme.card_hover_border_color)
                     } else {
-                        Color::new(0.66, 0.50, 0.72, 0.92)
+                        Color::from(theme.card_border_color)
                     },
                 );
-                card_style.border_width = if hovered { 3.0 } else { 2.0 };
-                card_style.gloss = if hovered { 0.18 } else { 0.10 };
+                card_style.border_width = if hovered { 2.0 } else { 1.4 };
+                card_style.gloss = if hovered { 0.12 } else { 0.06 };
                 card_style.shadow_offset = if hovered { 7.0 } else { 4.0 };
                 draw_panel(ctx, canvas, rect, card_h * 0.075, &card_style)?;
                 interaction::register(owner_id, rect);
@@ -252,7 +254,7 @@ impl MainState {
                     .map(|entry| entry.description.clone())
                     .unwrap_or_else(|| crate::ui_text::get("inventory_item_default_description"));
 
-                let inner_pad = card_h * 0.065;
+                let inner_pad = card_h * 0.075;
                 let icon_size = card_h - inner_pad * 2.0;
                 let icon_rect = graphics::Rect::new(
                     rect.x + inner_pad,
@@ -261,19 +263,19 @@ impl MainState {
                     icon_size,
                 );
                 let mut icon_style = PanelStyle::glossy(
-                    Color::new(0.96, 0.82, 0.82, 1.0),
-                    Color::new(1.0, 0.91, 0.82, 0.95),
+                    Color::new(0.05, 0.07, 0.12, 0.96),
+                    Color::from(theme.card_border_color),
                 );
-                icon_style.border_width = 2.0;
-                icon_style.gloss = 0.08;
+                icon_style.border_width = 1.3;
+                icon_style.gloss = 0.04;
                 icon_style.shadow_alpha = 0.24;
                 icon_style.shadow_offset = 3.0;
-                draw_panel(ctx, canvas, icon_rect, icon_size * 0.11, &icon_style)?;
+                draw_panel(ctx, canvas, icon_rect, icon_size * 0.12, &icon_style)?;
 
                 if let Some(icon_path) = metadata.map(|entry| entry.icon.clone()) {
                     if let Some(image) = self.image_cache.try_get_or_load(ctx, &icon_path).cloned()
                     {
-                        let image_pad = icon_size * 0.035;
+                        let image_pad = icon_size * 0.08;
                         let image_area_w = icon_rect.w - image_pad * 2.0;
                         let image_area_h = icon_rect.h - image_pad * 2.0;
                         let image_scale = (image_area_w / image.width() as f32)
@@ -292,18 +294,18 @@ impl MainState {
                     }
                 }
 
-                let badge_size = card_h * 0.18;
+                let badge_size = card_h * 0.17;
                 let badge_rect = graphics::Rect::new(
-                    icon_rect.x + icon_rect.w - badge_size * 0.78,
-                    icon_rect.y - badge_size * 0.18,
+                    icon_rect.x + icon_rect.w - badge_size * 0.72,
+                    icon_rect.y - badge_size * 0.16,
                     badge_size,
                     badge_size,
                 );
                 let mut badge_style = PanelStyle::glossy(
-                    Color::new(0.76, 0.30, 0.50, 1.0),
-                    Color::new(1.0, 0.78, 0.84, 1.0),
+                    Color::new(0.24, 0.17, 0.07, 0.98),
+                    Color::from(theme.accent_color),
                 );
-                badge_style.border_width = 2.0;
+                badge_style.border_width = 1.5;
                 badge_style.shadow_offset = 3.0;
                 draw_panel(ctx, canvas, badge_rect, badge_size * 0.5, &badge_style)?;
                 draw_centralized_text_with_stroke(
@@ -312,9 +314,9 @@ impl MainState {
                     &format!("x{}", item.amount),
                     StrokedText::new(
                         "HostGroteskBoldExtra",
-                        badge_size * 0.43,
-                        Color::WHITE,
-                        Color::new(0.16, 0.04, 0.12, 1.0),
+                        badge_size * 0.42,
+                        Color::from(theme.accent_color),
+                        Color::new(0.06, 0.04, 0.02, 1.0),
                     ),
                     [
                         badge_rect.x + badge_rect.w * 0.5,
@@ -329,16 +331,16 @@ impl MainState {
                     &name,
                     StrokedText {
                         font: "HostGroteskBoldExtra",
-                        size: card_h * 0.14,
+                        size: card_h * 0.135,
                         stroke: 1.0,
                         fill: if hovered {
-                            Color::new(1.0, 0.91, 0.70, 1.0)
+                            Color::from(theme.accent_color)
                         } else {
-                            Color::WHITE
+                            Color::from(theme.text_primary)
                         },
-                        outline: Color::new(0.08, 0.02, 0.10, 1.0),
+                        outline: Color::new(0.03, 0.03, 0.06, 1.0),
                     },
-                    [text_x, rect.y + card_h * 0.23],
+                    [text_x, rect.y + card_h * 0.22],
                 )?;
                 let mut description_text = graphics::Text::new(
                     graphics::TextFragment::new(description)
@@ -346,13 +348,13 @@ impl MainState {
                         .font("HostGroteskBoldRegular"),
                 );
                 description_text
-                    .set_bounds([text_w.max(1.0), card_h * 0.45])
+                    .set_bounds([text_w.max(1.0), card_h * 0.46])
                     .set_layout(graphics::TextLayout::top_left());
                 canvas.draw(
                     &description_text,
                     DrawParam::default()
-                        .dest([text_x, rect.y + card_h * 0.43])
-                        .color(Color::new(0.88, 0.81, 0.91, 1.0)),
+                        .dest([text_x, rect.y + card_h * 0.42])
+                        .color(Color::from(theme.text_secondary)),
                 );
             }
         }
@@ -491,22 +493,24 @@ impl MainState {
         let panel_y = offset_y + (viewport_height - panel_h) * 0.5;
 
         // Dim the scene behind the panel.
+        let theme = &game_config::get().presentation.ui_theme;
         let dim = graphics::Mesh::new_rectangle(
             ctx,
             graphics::DrawMode::fill(),
             graphics::Rect::new(offset_x, offset_y, viewport_width, viewport_height),
-            Color::new(0.0, 0.0, 0.0, 0.45),
+            Color::new(0.02, 0.03, 0.06, 0.64),
         )?;
         canvas.draw(&dim, DrawParam::default());
 
         let panel_rect = graphics::Rect::new(panel_x, panel_y, panel_w, panel_h);
         let mut panel_style = PanelStyle::glossy(
-            Color::new(0.10, 0.07, 0.13, 0.94),
-            Color::new(0.78, 0.66, 0.88, 0.95),
+            Color::from(theme.panel_color),
+            Color::from(theme.panel_border_color),
         );
-        panel_style.gloss = 0.10;
-        panel_style.shadow_alpha = 0.48;
-        panel_style.shadow_offset = row_h * 0.12;
+        panel_style.border_width = 1.6;
+        panel_style.gloss = 0.08;
+        panel_style.shadow_alpha = 0.54;
+        panel_style.shadow_offset = row_h * 0.14;
         draw_panel(ctx, canvas, panel_rect, row_h * 0.35, &panel_style)?;
 
         self.settings_menu_items.clear();
@@ -519,15 +523,15 @@ impl MainState {
             canvas,
             &crate::ui_text::get("settings_title"),
             StrokedText {
-                font: "HostGroteskBoldRegular",
-                size: text_size * 1.25,
+                font: "HostGroteskBoldExtra",
+                size: text_size * 1.22,
                 stroke: 1.0,
-                fill: Color::new(1.0, 1.0, 1.0, 1.0),
+                fill: Color::from(theme.accent_color),
                 outline: Color::new(0.0, 0.0, 0.0, 1.0),
             },
             [panel_x + pad, y],
         )?;
-        let close_size = row_h * 0.7;
+        let close_size = row_h * 0.70;
         let close_rect = graphics::Rect::new(
             panel_x + panel_w - pad - close_size,
             y,
@@ -537,19 +541,19 @@ impl MainState {
         let close_hovered = interaction::is_hovered("settings:close");
         let mut close_style = PanelStyle::glossy(
             if close_hovered {
-                Color::new(0.68, 0.12, 0.18, 1.0)
+                Color::from(theme.danger_color)
             } else {
-                Color::new(0.25, 0.16, 0.30, 0.92)
+                Color::from(theme.card_color)
             },
             if close_hovered {
-                Color::new(1.0, 0.58, 0.62, 1.0)
+                Color::from(theme.danger_border_color)
             } else {
-                Color::new(0.72, 0.62, 0.82, 0.9)
+                Color::from(theme.card_border_color)
             },
         );
-        close_style.border_width = if close_hovered { 3.0 } else { 2.0 };
+        close_style.border_width = 1.5;
         close_style.shadow_offset = if close_hovered { 5.0 } else { 3.0 };
-        draw_panel(ctx, canvas, close_rect, close_size * 0.28, &close_style)?;
+        draw_panel(ctx, canvas, close_rect, close_size * 0.5, &close_style)?;
         draw_centralized_text_with_stroke(
             ctx,
             canvas,
@@ -797,23 +801,19 @@ impl MainState {
             );
             let mut check_style = PanelStyle::glossy(
                 if on {
-                    if hovered {
-                        Color::new(1.0, 0.80, 0.30, 1.0)
-                    } else {
-                        Color::new(0.9, 0.68, 0.24, 1.0)
-                    }
+                    Color::from(theme.accent_color)
                 } else if hovered {
-                    Color::new(0.32, 0.24, 0.38, 1.0)
+                    Color::from(theme.card_hover_color)
                 } else {
-                    Color::new(0.16, 0.11, 0.20, 0.92)
+                    Color::from(theme.card_color)
                 },
-                if hovered {
-                    Color::WHITE
+                if hovered || on {
+                    Color::from(theme.card_hover_border_color)
                 } else {
-                    Color::new(0.85, 0.78, 0.92, 0.9)
+                    Color::from(theme.card_border_color)
                 },
             );
-            check_style.border_width = if hovered { 3.0 } else { 2.0 };
+            check_style.border_width = 1.5;
             check_style.shadow_alpha = if hovered { 0.42 } else { 0.22 };
             check_style.shadow_offset = if hovered { 5.0 } else { 3.0 };
             draw_panel(ctx, canvas, box_rect, box_rect.w * 0.24, &check_style)?;
@@ -887,21 +887,21 @@ impl MainState {
                 );
                 let mut button_style = PanelStyle::glossy(
                     if hovered {
-                        Color::new(0.46, 0.28, 0.55, 1.0)
+                        Color::from(theme.card_hover_color)
                     } else {
-                        Color::new(0.27, 0.17, 0.32, 0.96)
+                        Color::from(theme.card_color)
                     },
                     if hovered {
-                        Color::new(0.98, 0.82, 1.0, 1.0)
+                        Color::from(theme.card_hover_border_color)
                     } else {
-                        Color::new(0.68, 0.53, 0.78, 0.9)
+                        Color::from(theme.card_border_color)
                     },
                 );
-                button_style.border_width = if hovered { 3.0 } else { 2.0 };
-                button_style.gloss = if hovered { 0.24 } else { 0.13 };
-                button_style.shadow_alpha = if hovered { 0.48 } else { 0.28 };
-                button_style.shadow_offset = if hovered { 6.0 } else { 4.0 };
-                draw_panel(ctx, canvas, rect, action_h * 0.25, &button_style)?;
+                button_style.border_width = if hovered { 1.8 } else { 1.4 };
+                button_style.gloss = 0.08;
+                button_style.shadow_alpha = if hovered { 0.42 } else { 0.24 };
+                button_style.shadow_offset = if hovered { 5.0 } else { 3.0 };
+                draw_panel(ctx, canvas, rect, action_h * 0.26, &button_style)?;
                 draw_centralized_text_with_stroke(
                     ctx,
                     canvas,
@@ -910,9 +910,9 @@ impl MainState {
                         "HostGroteskBoldRegular",
                         text_size * 0.88,
                         if hovered {
-                            Color::new(1.0, 0.94, 0.68, 1.0)
+                            Color::from(theme.accent_color)
                         } else {
-                            Color::WHITE
+                            Color::from(theme.text_primary)
                         },
                         Color::BLACK,
                     ),
@@ -926,23 +926,20 @@ impl MainState {
 
         let menu_rect = graphics::Rect::new(panel_x + pad, y, panel_w - pad * 2.0, action_h);
         let menu_hovered = interaction::is_hovered("settings:menu");
+        let dc = theme.danger_color;
         let mut menu_style = PanelStyle::glossy(
             if menu_hovered {
-                Color::new(0.64, 0.18, 0.24, 1.0)
+                Color::new((dc[0] * 1.2).min(1.0), (dc[1] * 1.2).min(1.0), (dc[2] * 1.2).min(1.0), 1.0)
             } else {
-                Color::new(0.38, 0.14, 0.18, 0.96)
+                Color::from(dc)
             },
-            if menu_hovered {
-                Color::new(1.0, 0.68, 0.72, 1.0)
-            } else {
-                Color::new(0.78, 0.42, 0.48, 0.95)
-            },
+            Color::from(theme.danger_border_color),
         );
-        menu_style.border_width = if menu_hovered { 3.0 } else { 2.0 };
-        menu_style.gloss = if menu_hovered { 0.22 } else { 0.12 };
-        menu_style.shadow_alpha = if menu_hovered { 0.5 } else { 0.3 };
-        menu_style.shadow_offset = if menu_hovered { 6.0 } else { 4.0 };
-        draw_panel(ctx, canvas, menu_rect, action_h * 0.25, &menu_style)?;
+        menu_style.border_width = 1.5;
+        menu_style.gloss = 0.08;
+        menu_style.shadow_alpha = if menu_hovered { 0.45 } else { 0.28 };
+        menu_style.shadow_offset = if menu_hovered { 5.0 } else { 3.0 };
+        draw_panel(ctx, canvas, menu_rect, action_h * 0.26, &menu_style)?;
         draw_centralized_text_with_stroke(
             ctx,
             canvas,

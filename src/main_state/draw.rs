@@ -32,9 +32,8 @@ pub(crate) fn draw_phone_message_notifications(
             &sender.to_lowercase(),
         );
         // A sender without an icon asset still gets a readable notification card.
-        let mut icon_scale = icon_width / 512.0;
         if let Ok(icon) = check_image_cache(image_cache, ctx, &small_icon_path) {
-            icon_scale = icon_width / icon.width() as f32;
+            let icon_scale = icon_width / icon.width() as f32;
 
             canvas.draw(
                 icon,
@@ -52,40 +51,44 @@ pub(crate) fn draw_phone_message_notifications(
         //     .scale([message_icon_scale, message_icon_scale])
         //     .color([1.0, 1.0, 1.0, opacity]));
 
-        let sender_as_string = &sender.to_string();
+        let sender_display = game_config::get()
+            .characters
+            .characters
+            .iter()
+            .find(|c| c.id.eq_ignore_ascii_case(sender))
+            .map(|c| c.display_name.clone())
+            .unwrap_or_else(|| crate::locations::humanize_slug(sender));
 
         canvas.set_premultiplied_text(false);
+
+        let label_size = (phone_width * 0.125).clamp(11.0, 34.0);
+        let name_size = (phone_width * 0.165).clamp(13.0, 46.0);
+        let text_top = phone_top_y + padding * 1.4 + icon_width;
 
         draw_centralized_text_with_stroke(
             ctx,
             canvas,
             &crate::ui_text::get("new_message"),
             StrokedText::new(
-                "HostGroteskBoldExtra",
-                75.0 * icon_scale,
-                graphics::Color::new(1.0, 1.0, 1.0, opacity),
+                "HostGroteskBold",
+                label_size,
+                graphics::Color::new(0.96, 0.86, 0.58, opacity),
                 graphics::Color::new(0.0, 0.0, 0.0, opacity),
             ),
-            [
-                phone_x + phone_width * 0.5,
-                phone_top_y + padding + icon_width,
-            ],
+            [phone_x + phone_width * 0.5, text_top],
         )?;
 
         draw_centralized_text_with_stroke(
             ctx,
             canvas,
-            sender_as_string,
+            &sender_display,
             StrokedText::new(
                 "HostGroteskBoldExtra",
-                100.0 * icon_scale,
+                name_size,
                 graphics::Color::new(1.0, 1.0, 1.0, opacity),
                 graphics::Color::new(0.0, 0.0, 0.0, opacity),
             ),
-            [
-                phone_x + phone_width * 0.5,
-                phone_top_y + padding * 3.8 + icon_width,
-            ],
+            [phone_x + phone_width * 0.5, text_top + label_size * 1.18],
         )?;
     }
 
@@ -213,14 +216,125 @@ impl MainState {
         let text_y_offset = rect_height * 0.16;
         let font = game_config::get().presentation.stats_font.clone();
 
-        // One bar per resource marked `hud` in presentation.json, in declaration order. A bar
-        // fills toward the resource's maximum; unbounded resources show an empty bar.
+        // One bar or compact chip per resource marked `hud` in presentation.json.
         let hud_resources: Vec<&game_config::ResourcePresentation> = game_config::get()
             .presentation
             .resources
             .iter()
             .filter(|resource| resource.hud)
             .collect();
+
+        if game_config::get().presentation.ui_theme.hud_style
+            == game_config::HudPresentationStyle::CompactChips
+        {
+            let theme = &game_config::get().presentation.ui_theme;
+            let chip_h = (viewport_height * 0.040).clamp(28.0, 46.0);
+            let chip_gap = (viewport_width * 0.0055).max(7.0);
+            let mut cur_x = offset_x + viewport_width * 0.012;
+            let chip_y = offset_y + viewport_height * 0.015;
+            let text_px = (chip_h * 0.46).max(12.0);
+            let icon_sz = chip_h * 0.60;
+
+            for resource in hud_resources {
+                let amount = self.player.resource(&resource.id);
+                let val_str = format!("{}{}", resource.symbol.trim_end(), if resource.symbol.is_empty() {
+                    format_number(amount)
+                } else {
+                    format!(" {}", format_number(amount))
+                });
+                let vt = graphics::Text::new(
+                    graphics::TextFragment::new(val_str.as_str())
+                        .font(font.clone())
+                        .scale(text_px),
+                );
+                let vd = vt.measure(ctx)?;
+                let pad_x = (chip_h * 0.28).max(9.0);
+                let chip_w = pad_x + icon_sz + 7.0 + vd.x + pad_x;
+                let rect = graphics::Rect::new(cur_x, chip_y, chip_w, chip_h);
+                let rad = chip_h * 0.5;
+
+                draw_soft_shadow(ctx, canvas, rect, rad, 3.5, 6.0, 0.34)?;
+                let bg = graphics::Mesh::new_rounded_rectangle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    rect,
+                    rad,
+                    graphics::Color::new(0.05, 0.08, 0.14, 0.80),
+                )?;
+                canvas.draw(&bg, DrawParam::default());
+
+                // Bounded vitality resources (like Stamina 0..100) get a subtle bottom gauge bar.
+                let (minimum, maximum) = game_config::resource_limits(&resource.id);
+                if maximum != i64::MAX && maximum > minimum && (maximum - minimum) <= 10_000 {
+                    let fill_pct =
+                        ((amount - minimum) as f64 / (maximum - minimum) as f64).clamp(0.0, 1.0)
+                            as f32;
+                    let track_w = (chip_w - rad * 1.1).max(12.0);
+                    let track_x = cur_x + (chip_w - track_w) * 0.5;
+                    let track_y = chip_y + chip_h - 4.5;
+                    let tr = graphics::Mesh::new_rounded_rectangle(
+                        ctx,
+                        graphics::DrawMode::fill(),
+                        graphics::Rect::new(track_x, track_y, track_w, 2.4),
+                        1.2,
+                        graphics::Color::new(1.0, 1.0, 1.0, 0.14),
+                    )?;
+                    canvas.draw(&tr, DrawParam::default());
+                    if fill_pct > 0.0 {
+                        let c = resource.primary_color;
+                        let fr = graphics::Mesh::new_rounded_rectangle(
+                            ctx,
+                            graphics::DrawMode::fill(),
+                            graphics::Rect::new(track_x, track_y, (track_w * fill_pct).max(2.4), 2.4),
+                            1.2,
+                            graphics::Color::new(c[0], c[1], c[2], 0.95),
+                        )?;
+                        canvas.draw(&fr, DrawParam::default());
+                    }
+                }
+
+                let rim = graphics::Mesh::new_rounded_rectangle(
+                    ctx,
+                    graphics::DrawMode::stroke(1.2),
+                    rect,
+                    rad,
+                    graphics::Color::from(theme.panel_border_color),
+                )?;
+                canvas.draw(&rim, DrawParam::default());
+
+                if let Ok(icon) = check_image_cache(&mut self.image_cache, ctx, &resource.icon) {
+                    let icon = icon.clone();
+                    let s = icon_sz / icon.height().max(icon.width()).max(1) as f32;
+                    let iw = icon.width() as f32 * s;
+                    let ih = icon.height() as f32 * s;
+                    canvas.draw(
+                        &icon,
+                        DrawParam::default().scale([s, s]).dest([
+                            cur_x + pad_x + (icon_sz - iw) * 0.5,
+                            chip_y + (chip_h - ih) * 0.5,
+                        ]),
+                    );
+                }
+
+                let tx = cur_x + pad_x + icon_sz + 7.0;
+                let ty = chip_y + (chip_h - vd.y) * 0.5 - 0.8;
+                canvas.draw(
+                    &vt,
+                    DrawParam::default()
+                        .dest([tx + 1.0, ty + 1.3])
+                        .color(graphics::Color::new(0.0, 0.0, 0.0, 0.72)),
+                );
+                canvas.draw(
+                    &vt,
+                    DrawParam::default()
+                        .dest([tx, ty])
+                        .color(graphics::Color::from(theme.text_primary)),
+                );
+
+                cur_x += chip_w + chip_gap;
+            }
+            return Ok(());
+        }
         for (row, resource) in hud_resources.into_iter().enumerate() {
             let bar = graphics::Rect::new(
                 rect_x,
@@ -365,6 +479,230 @@ impl MainState {
                 canvas,
                 (viewport_width, viewport_height, offset_x, offset_y),
             );
+            return Ok(());
+        }
+
+        // Compact phone button mode when minimized (eliminates the corner phone bezel).
+        if !self.phone_state_config.in_phone
+            && game_config::get().presentation.ui_theme.minimized_phone_style
+                == game_config::MinimizedPhoneStyle::Button
+        {
+            let theme = &game_config::get().presentation.ui_theme;
+            let font = game_config::get().presentation.stats_font.clone();
+            let btn_h = (viewport_height * 0.052).clamp(38.0, 58.0);
+            let label_opt = theme
+                .minimized_phone_label
+                .as_deref()
+                .filter(|s| !s.is_empty());
+            let label_measured = if let Some(lbl) = label_opt {
+                let lt = graphics::Text::new(
+                    graphics::TextFragment::new(lbl)
+                        .font(font.clone())
+                        .scale((btn_h * 0.34).max(12.0)),
+                );
+                let ld = lt.measure(ctx)?;
+                Some((lt, ld))
+            } else {
+                None
+            };
+            let btn_w = match &label_measured {
+                Some((_, ld)) => btn_h + ld.x + 16.0,
+                None => btn_h,
+            };
+            let btn_x = offset_x + viewport_width * 0.014;
+            let btn_y = offset_y + viewport_height - viewport_height * 0.022 - btn_h;
+            let btn_rect = graphics::Rect::new(btn_x, btn_y, btn_w, btn_h);
+            let btn_rad = btn_h * 0.5;
+
+            self.phone_state_config.phone.position = None;
+            self.phone_state_config.phone.small_phone_position = Some(PhoneLocation {
+                x: btn_x,
+                y: btn_y,
+                width: btn_w,
+                height: btn_h,
+            });
+            interaction::register("ui:phone", btn_rect);
+
+            let hovered =
+                self.phone_state_config.small_phone_hover || interaction::is_hovered("ui:phone");
+            let has_unread = !self.phone_message_notifications_alerts.is_empty()
+                || self
+                    .player
+                    .phone_state
+                    .messages
+                    .messages
+                    .values()
+                    .any(|m| !m.read);
+
+            draw_soft_shadow(
+                ctx,
+                canvas,
+                btn_rect,
+                btn_rad,
+                4.0,
+                8.0,
+                if hovered { 0.50 } else { 0.38 },
+            )?;
+            let bg = graphics::Mesh::new_rounded_rectangle(
+                ctx,
+                graphics::DrawMode::fill(),
+                btn_rect,
+                btn_rad,
+                if hovered {
+                    graphics::Color::new(0.18, 0.15, 0.09, 0.92)
+                } else {
+                    graphics::Color::new(0.05, 0.08, 0.14, 0.86)
+                },
+            )?;
+            let rim = graphics::Mesh::new_rounded_rectangle(
+                ctx,
+                graphics::DrawMode::stroke(if hovered { 1.8 } else { 1.3 }),
+                btn_rect,
+                btn_rad,
+                if hovered || has_unread {
+                    graphics::Color::from(theme.accent_color)
+                } else {
+                    graphics::Color::from(theme.panel_border_color)
+                },
+            )?;
+            canvas.draw(&bg, DrawParam::default());
+            canvas.draw(&rim, DrawParam::default());
+
+            // Draw primary phone app icon inside left medallion
+            let icon_app = game_config::get()
+                .presentation
+                .phone_apps
+                .first()
+                .map(String::as_str)
+                .unwrap_or("messages");
+            let app_icon_path = game_config::asset(
+                &game_config::get().presentation.assets.phone_app_icon_template,
+                icon_app,
+            );
+            let icx = btn_x + btn_h * 0.5;
+            let icy = btn_y + btn_h * 0.5;
+            if let Ok(icon_img) = check_image_cache(&mut self.image_cache, ctx, &app_icon_path) {
+                let icon_img = icon_img.clone();
+                let target_sz = btn_h * 0.56;
+                let s = target_sz / icon_img.width().max(icon_img.height()).max(1) as f32;
+                let iw = icon_img.width() as f32 * s;
+                let ih = icon_img.height() as f32 * s;
+                canvas.draw(
+                    &icon_img,
+                    DrawParam::default()
+                        .scale([s, s])
+                        .dest([icx - iw * 0.5, icy - ih * 0.5]),
+                );
+            }
+
+            if let Some((lt, ld)) = &label_measured {
+                let lx = btn_x + btn_h + 1.0;
+                let ly = icy - ld.y * 0.5 - 0.6;
+                canvas.draw(
+                    lt,
+                    DrawParam::default()
+                        .dest([lx + 1.0, ly + 1.3])
+                        .color(graphics::Color::new(0.0, 0.0, 0.0, 0.72)),
+                );
+                canvas.draw(
+                    lt,
+                    DrawParam::default().dest([lx, ly]).color(if hovered {
+                        graphics::Color::from(theme.accent_color)
+                    } else {
+                        graphics::Color::from(theme.text_primary)
+                    }),
+                );
+            }
+
+            if has_unread {
+                let dot_pos = [btn_x + btn_w - 6.0, btn_y + 6.0];
+                let halo = graphics::Mesh::new_circle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    dot_pos,
+                    8.0,
+                    0.35,
+                    graphics::Color::new(1.0, 0.78, 0.20, 0.35),
+                )?;
+                let dot = graphics::Mesh::new_circle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    dot_pos,
+                    5.0,
+                    0.35,
+                    graphics::Color::new(1.0, 0.78, 0.20, 1.0),
+                )?;
+                let drim = graphics::Mesh::new_circle(
+                    ctx,
+                    graphics::DrawMode::stroke(1.2),
+                    dot_pos,
+                    5.0,
+                    0.35,
+                    graphics::Color::WHITE,
+                )?;
+                canvas.draw(&halo, DrawParam::default());
+                canvas.draw(&dot, DrawParam::default());
+                canvas.draw(&drim, DrawParam::default());
+            }
+
+            // Sleek floating message toast right beside the minimized phone button
+            if let Some((sender, remaining_time)) = self.phone_message_notifications_alerts.front()
+            {
+                let opacity = if *remaining_time > 3000 {
+                    1.0
+                } else {
+                    (*remaining_time as f32 / 3000.0).clamp(0.0, 1.0)
+                };
+                let sender_display = game_config::get()
+                    .characters
+                    .characters
+                    .iter()
+                    .find(|c| c.id.eq_ignore_ascii_case(sender))
+                    .map(|c| c.display_name.clone())
+                    .unwrap_or_else(|| crate::locations::humanize_slug(sender));
+                let toast_msg =
+                    format!("{}: {}", crate::ui_text::get("new_message"), sender_display);
+                let tt = graphics::Text::new(
+                    graphics::TextFragment::new(toast_msg)
+                        .font(font)
+                        .scale((btn_h * 0.32).max(12.0)),
+                );
+                let td = tt.measure(ctx)?;
+                let th = (btn_h * 0.78).max(td.y + 10.0);
+                let tw = td.x + 24.0;
+                let trect =
+                    graphics::Rect::new(btn_x + btn_w + 10.0, icy - th * 0.5, tw, th);
+                let tbg = graphics::Mesh::new_rounded_rectangle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    trect,
+                    th * 0.5,
+                    graphics::Color::new(0.06, 0.09, 0.16, 0.88 * opacity),
+                )?;
+                let trim = graphics::Mesh::new_rounded_rectangle(
+                    ctx,
+                    graphics::DrawMode::stroke(1.2),
+                    trect,
+                    th * 0.5,
+                    graphics::Color::new(0.96, 0.82, 0.46, 0.65 * opacity),
+                )?;
+                canvas.draw(&tbg, DrawParam::default());
+                canvas.draw(&trim, DrawParam::default());
+                canvas.draw(
+                    &tt,
+                    DrawParam::default()
+                        .dest([trect.x + 12.0, icy - td.y * 0.5 - 0.6])
+                        .color(graphics::Color::new(1.0, 0.94, 0.74, opacity)),
+                );
+            }
+
+            self.draw_top_right_ui(
+                ctx,
+                canvas,
+                (viewport_width, viewport_height, offset_x, offset_y),
+            );
+            let _ =
+                canvas.set_scissor_rect(graphics::Rect::new(0.0, 0.0, window_width, window_height));
             return Ok(());
         }
 
@@ -779,6 +1117,47 @@ impl MainState {
         let scale_x = viewport_width / background_width();
         let scale_y = viewport_height / background_height();
         let top_right_ui = &game_config::get().presentation.top_right_ui;
+        if top_right_ui.is_empty() {
+            return;
+        }
+
+        let slot_w = viewport_width * 0.0265;
+        let strip_pad_x = viewport_width * 0.0055;
+        let strip_h = viewport_height * 0.045;
+        let strip_w = top_right_ui.len() as f32 * slot_w + strip_pad_x * 2.0;
+        let strip_x = offset_x + viewport_width - strip_w - viewport_width * 0.012;
+        let strip_y = offset_y + viewport_height * 0.015;
+        let strip_rect = graphics::Rect::new(strip_x, strip_y, strip_w, strip_h);
+        let strip_radius = strip_h * 0.5;
+
+        let _ = draw_soft_shadow(
+            ctx,
+            canvas,
+            strip_rect,
+            strip_radius,
+            viewport_height * 0.005,
+            viewport_height * 0.008,
+            0.34,
+        );
+        if let Ok(bg) = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::fill(),
+            strip_rect,
+            strip_radius,
+            graphics::Color::new(0.05, 0.08, 0.15, 0.72),
+        ) {
+            canvas.draw(&bg, DrawParam::default());
+        }
+        if let Ok(rim) = graphics::Mesh::new_rounded_rectangle(
+            ctx,
+            graphics::DrawMode::stroke(1.2),
+            strip_rect,
+            strip_radius,
+            graphics::Color::new(0.96, 0.86, 0.64, 0.30),
+        ) {
+            canvas.draw(&rim, DrawParam::default());
+        }
+
         for (i, ui_top_right) in top_right_ui.iter().enumerate() {
             let icon_id = if ui_top_right == "time" {
                 game_config::get()
@@ -798,42 +1177,50 @@ impl MainState {
                     .top_right_icon_template,
                 icon_id,
             );
-            let image = check_image_cache(&mut self.image_cache, ctx, &icon_path);
+            let slot_x = strip_x + strip_pad_x + i as f32 * slot_w;
+            let cx = slot_x + slot_w * 0.5;
+            let cy = strip_y + strip_h * 0.5;
+            let is_hovered = self.top_right_ui_hover == Some(i);
 
+            let medallion_col = if is_hovered {
+                graphics::Color::new(1.0, 0.86, 0.48, 0.26)
+            } else {
+                graphics::Color::new(1.0, 1.0, 1.0, 0.10)
+            };
+            if let Ok(halo) = graphics::Mesh::new_circle(
+                ctx,
+                graphics::DrawMode::fill(),
+                [cx, cy],
+                strip_h * 0.38,
+                0.35,
+                medallion_col,
+            ) {
+                canvas.draw(&halo, DrawParam::default());
+            }
+
+            let image = check_image_cache(&mut self.image_cache, ctx, &icon_path);
             if let Ok(image) = image {
+                let target_px = strip_h * 0.54;
+                let max_dim = (image.width().max(image.height())).max(1) as f32;
+                let s = (target_px / max_dim).min(scale_x.max(scale_y) * 0.68);
+                let iw = image.width() as f32 * s;
+                let ih = image.height() as f32 * s;
                 canvas.draw(
                     image,
                     DrawParam::default()
-                        .scale([scale_x * 0.7, scale_y * 0.7])
-                        .dest([
-                            offset_x + viewport_width
-                                - (top_right_ui.len() - i) as f32 * viewport_width * 0.05,
-                            offset_y + 0.005 * viewport_height,
-                        ])
-                        .color(
-                            if self.top_right_ui_hover.is_some()
-                                && self.top_right_ui_hover.unwrap() == i
-                            {
-                                [1.3, 1.3, 1.3, 1.0]
-                            } else {
-                                [1.0, 1.0, 1.0, 1.0]
-                            },
-                        ),
+                        .scale([s, s])
+                        .dest([cx - iw * 0.5, cy - ih * 0.5])
+                        .color(if is_hovered {
+                            [1.45, 1.38, 1.22, 1.0]
+                        } else {
+                            [1.25, 1.25, 1.28, 0.98]
+                        }),
                 );
             }
 
-            // Hit region (same bounds the old hover check used); the drawn image above is just
-            // this owner's visual.
-            let slot_x =
-                offset_x + viewport_width - (top_right_ui.len() - i) as f32 * viewport_width * 0.05;
             interaction::register(
                 format!("ui:{}", ui_top_right),
-                graphics::Rect::new(
-                    slot_x,
-                    0.0,
-                    viewport_width * 0.05,
-                    offset_y + 0.09 * viewport_height,
-                ),
+                graphics::Rect::new(slot_x, strip_y, slot_w, strip_h),
             );
         }
     }
@@ -955,44 +1342,65 @@ impl MainState {
         // Complete last frame's capture: its GPU commands were submitted when that frame
         // ended, so the pixels are readable now.
         if let Some((target, request)) = self.pending_readback.take() {
-            let thumbnail = match target.to_pixels(ctx) {
-                Ok(pixels) => {
-                    make_thumbnail_png(pixels, target.width(), target.height(), target.format())
+            if let CaptureRequest::DevScreenshot { path } = request {
+                match target.to_pixels(ctx) {
+                    Ok(pixels) => {
+                        if let Err(err) = save_full_screenshot_png(
+                            pixels,
+                            target.width(),
+                            target.height(),
+                            target.format(),
+                            &path,
+                        ) {
+                            log::warn!("dev screenshot save failed: {}", err);
+                        }
+                    }
+                    Err(err) => log::warn!("dev screenshot readback failed: {}", err),
                 }
-                Err(err) => {
-                    log::warn!("thumbnail capture failed: {}", err);
-                    None
-                }
-            };
-            match request {
-                CaptureRequest::QuickSave { dialogue } => {
-                    let result = player::save_game(
-                        &self.player,
-                        dialogue,
-                        player::QUICKSAVE_STEM,
-                        &crate::ui_text::get("menu_quick_save"),
-                        thumbnail,
-                    );
-                    self.report_save_result(result);
-                    self.saving_player_alpha = 1.0;
-                    self.dirty = true;
-                }
-                CaptureRequest::AutoSave { dialogue } => {
-                    let stem = self.player.save.to_string();
-                    let result = player::save_game(
-                        &self.player,
-                        dialogue,
-                        &stem,
-                        &crate::ui_text::get("autosave_name"),
-                        thumbnail,
-                    );
-                    self.report_save_result(result);
-                    self.dirty = true;
-                }
-                CaptureRequest::OpenSaveMenu { dialogue } => {
-                    self.captured_thumbnail = thumbnail;
-                    self.dialogue_resume = dialogue;
-                    self.transition_state(ctx, GameStateType::SaveLoadMenu { save_mode: true })?;
+            } else {
+                let thumbnail = match target.to_pixels(ctx) {
+                    Ok(pixels) => {
+                        make_thumbnail_png(pixels, target.width(), target.height(), target.format())
+                    }
+                    Err(err) => {
+                        log::warn!("thumbnail capture failed: {}", err);
+                        None
+                    }
+                };
+                match request {
+                    CaptureRequest::QuickSave { dialogue } => {
+                        let result = player::save_game(
+                            &self.player,
+                            dialogue,
+                            player::QUICKSAVE_STEM,
+                            &crate::ui_text::get("menu_quick_save"),
+                            thumbnail,
+                        );
+                        self.report_save_result(result);
+                        self.saving_player_alpha = 1.0;
+                        self.dirty = true;
+                    }
+                    CaptureRequest::AutoSave { dialogue } => {
+                        let stem = self.player.save.to_string();
+                        let result = player::save_game(
+                            &self.player,
+                            dialogue,
+                            &stem,
+                            &crate::ui_text::get("autosave_name"),
+                            thumbnail,
+                        );
+                        self.report_save_result(result);
+                        self.dirty = true;
+                    }
+                    CaptureRequest::OpenSaveMenu { dialogue } => {
+                        self.captured_thumbnail = thumbnail;
+                        self.dialogue_resume = dialogue;
+                        self.transition_state(
+                            ctx,
+                            GameStateType::SaveLoadMenu { save_mode: true },
+                        )?;
+                    }
+                    CaptureRequest::DevScreenshot { .. } => unreachable!(),
                 }
             }
         }
