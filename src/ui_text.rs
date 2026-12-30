@@ -6,7 +6,7 @@
 //! `resources_example/game/README.md`.
 
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, RwLock};
 
 pub(crate) const DEFAULTS: &[(&str, &str)] = &[
     // Dialogue screen
@@ -14,6 +14,9 @@ pub(crate) const DEFAULTS: &[(&str, &str)] = &[
     ("history_empty", "Nothing yet"),
     // World and map
     ("exit", "Exit"),
+    ("gateway_not_allowed", "Not allowed"),
+    ("new_message", "New Message"),
+    ("autosave_name", "Autosave"),
     ("not_working", "Not Working"),
     ("empty_land", "empty land"),
     ("talk", "Talk"),
@@ -31,6 +34,21 @@ pub(crate) const DEFAULTS: &[(&str, &str)] = &[
     ("save_menu_delete_confirm", "Delete this save?"),
     ("save_menu_cancel", "Cancel"),
     ("save_menu_deleted", "Deleted \"{name}\""),
+    ("save_unreadable", "That save could not be read."),
+    ("save_newest_unreadable", "Your most recent save could not be read. Pick a save to load."),
+    ("save_menu_unreadable", "Unreadable save"),
+    ("save_menu_new_save", "+ New Save"),
+    ("save_menu_overwrite_confirm", "Overwrite this save?"),
+    ("save_menu_overwrite", "Overwrite"),
+    ("save_menu_load_confirm", "Load this save?"),
+    ("save_menu_name_hint", "Save name (Enter to confirm, Esc to cancel)"),
+    ("save_menu_cannot_recover", "\"{name}\" cannot be recovered."),
+    ("save_menu_replaces", "\"{name}\" will be replaced."),
+    ("unsaved_progress_lost", "Progress since your last save will be lost."),
+    ("confirm_title_screen", "Return to the title screen?"),
+    ("confirm_quick_load", "Load your quick save?"),
+    ("no_quick_save", "There is no quick save yet."),
+    ("confirm_ok", "OK"),
     // Phone: contacts, quests, bank
     ("job", "Job"),
     ("story_progress", "Story progress"),
@@ -56,6 +74,10 @@ pub(crate) const DEFAULTS: &[(&str, &str)] = &[
     ("settings_auto_advance", "Auto-advance"),
     ("settings_skip_choices", "Skip stops at choices"),
     ("settings_skip_movies", "Skip stops at movies"),
+    ("settings_skip_unseen", "Skip stops at unseen text"),
+    ("settings_text_size_value", "Text size ({percent}%)"),
+    ("settings_language", "Language: {name}"),
+    ("language_original", "Original"),
     // Inventory
     ("inventory_title", "Inventory"),
     ("inventory_empty", "Your bag is empty."),
@@ -93,6 +115,10 @@ pub(crate) const DEFAULTS: &[(&str, &str)] = &[
     ("bank_no_history_hint", "Money you earn or spend shows up here."),
     ("error_stayed_open", "The game stayed open instead of crashing."),
     ("error_missing_background", "Missing location background"),
+    ("error_fix_asset", "Fix or add the asset, then Retry — or leave via Home."),
+    ("error_runtime_title", "Something went wrong"),
+    ("error_saved_to_log", "Details were written to crash.log in the save folder."),
+    ("error_footer", "Enter / Space / click — Retry    |    Esc — Home"),
     ("property_investment", "Property investment"),
     ("property_unavailable", "This property is not available yet."),
     ("reward_random_title", "Random reward"),
@@ -111,7 +137,11 @@ pub(crate) const DEFAULTS: &[(&str, &str)] = &[
     ("time_period_other", "Period {n}"),
 ];
 
-static TABLE: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+static TABLE: LazyLock<RwLock<HashMap<String, String>>> =
+    LazyLock::new(|| RwLock::new(build_table()));
+
+// English defaults, then the game's presentation.json `text`, then the current translation.
+fn build_table() -> HashMap<String, String> {
     let mut table: HashMap<String, String> = DEFAULTS
         .iter()
         .map(|(key, value)| (key.to_string(), value.to_string()))
@@ -119,13 +149,38 @@ static TABLE: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     for (key, value) in &crate::game_config::get().presentation.text {
         table.insert(key.clone(), value.clone());
     }
+    if let Some(language) = crate::i18n::current_language() {
+        table.extend(crate::i18n::text_overrides(&language));
+    }
     table
-});
+}
+
+/// Rebuilds the table after the player changes language.
+pub fn reload() {
+    *TABLE.write().unwrap() = build_table();
+}
 
 /// The text for `key`. An unknown key returns the key itself, so a typo shows up on screen
 /// instead of an empty label.
 pub fn get(key: &str) -> String {
-    TABLE.get(key).cloned().unwrap_or_else(|| key.to_string())
+    TABLE
+        .read()
+        .unwrap()
+        .get(key)
+        .cloned()
+        .unwrap_or_else(|| key.to_string())
+}
+
+/// The text for `key` when the game or the current translation sets it, else `fallback`. Used
+/// for labels a game writes in its own configuration (title buttons, dialogue toolbar), which a
+/// translation overrides as `home_button_<id>` / `toolbar_<id>`.
+pub fn get_or(key: &str, fallback: &str) -> String {
+    TABLE
+        .read()
+        .unwrap()
+        .get(key)
+        .cloned()
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 /// The text for `key` with each `{placeholder}` replaced.

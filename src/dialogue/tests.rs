@@ -1763,7 +1763,7 @@ mc neutral "The end"
     )
     .unwrap();
     for (saved, expected) in [(&at_end, "The end"), (&in_option, "You took the rose")] {
-        let resolved = resolve_saved_dialogue(&sequence.dialogues, saved);
+        let resolved = resolve_saved_dialogue(&sequence, saved);
         assert!(resolved.recovery_note.is_some());
         assert_eq!(sequence.dialogues[resolved.current_index].text, expected);
     }
@@ -1799,7 +1799,7 @@ fn old_layout_save_resolves_and_keeps_its_choice_consequence() {
         legacy: Some(legacy),
         ..SavedDialogue::default()
     };
-    let resolved = resolve_saved_dialogue(&sequence.dialogues, &saved);
+    let resolved = resolve_saved_dialogue(&sequence, &saved);
     assert_eq!(sequence.dialogues[resolved.current_index].text, "The end");
     assert!(resolved.legacy_effects.iter().any(|effect| matches!(
         effect,
@@ -2258,7 +2258,7 @@ fn legacy_save_still_resolves() {
         }),
         ..SavedDialogue::default()
     };
-    let resolved = resolve_saved_dialogue(&sequence.dialogues, &saved);
+    let resolved = resolve_saved_dialogue(&sequence, &saved);
     assert_eq!(sequence.dialogues[resolved.current_index].text, "Three");
 }
 
@@ -2343,4 +2343,288 @@ fn minigame_handoff_runs_the_directives_after_it() {
     ));
     assert_eq!(shown_text(&state), "After");
     assert_eq!(player.script_variables.get("raced"), Some(&1));
+}
+
+// Positions index the include-expanded script, so editing an included file is a script change:
+// the save must re-anchor instead of trusting the raw index.
+#[test]
+fn editing_an_included_file_still_resumes_on_the_saved_line() {
+    std::fs::create_dir_all("target/include_edit_test").unwrap();
+    std::fs::write("target/include_edit_test/shared.txt", "mc neutral \"S1\"\n").unwrap();
+    std::fs::write(
+        "target/include_edit_test/main.txt",
+        "$include shared.txt\nmc neutral \"A\"\nmc neutral \"B\"\nmc neutral \"C\"\n",
+    )
+    .unwrap();
+    let mut player = default_player();
+    let mut state = DialogueState::new_with_launch(
+        &mut player,
+        None,
+        Some(DialogueLaunch::Script(
+            "target/include_edit_test/main.txt".into(),
+        )),
+    )
+    .unwrap();
+    advance_to(&mut state, &mut player, "B");
+    let saved = state.to_saved_dialogue();
+    std::fs::write(
+        "target/include_edit_test/shared.txt",
+        "mc neutral \"S1\"\nmc neutral \"S2\"\nmc neutral \"S3\"\n",
+    )
+    .unwrap();
+    let mut loaded = player.clone();
+    let resumed = DialogueState::new_with_launch(&mut loaded, Some(saved), None).unwrap();
+    assert_eq!(shown_text(&resumed), "B");
+}
+
+// A script without labels anchors on the start of the file; lines inserted above the saved
+// line must not move the resume point onto a neighbour.
+#[test]
+fn inserted_lines_without_labels_resume_on_the_saved_line() {
+    let path = "target/test_fingerprint_anchor.txt";
+    std::fs::write(
+        path,
+        "mc neutral \"One\"\nmc neutral \"Two\"\nmc neutral \"Three\"\n",
+    )
+    .unwrap();
+    let mut player = default_player();
+    let mut state = DialogueState::new_with_launch(
+        &mut player,
+        None,
+        Some(DialogueLaunch::Script(path.into())),
+    )
+    .unwrap();
+    advance_to(&mut state, &mut player, "Two");
+    let saved = state.to_saved_dialogue();
+    std::fs::write(
+        path,
+        "mc neutral \"Zero\"\nmc neutral \"Half\"\nmc neutral \"One\"\nmc neutral \"Two\"\nmc neutral \"Three\"\n",
+    )
+    .unwrap();
+    let mut loaded = player.clone();
+    let resumed = DialogueState::new_with_launch(&mut loaded, Some(saved), None).unwrap();
+    assert_eq!(shown_text(&resumed), "Two");
+}
+
+// A save made inside a `$call`ed block keeps its return point when the script is edited.
+#[test]
+fn call_return_point_survives_a_script_edit() {
+    let path = "target/test_call_anchor.txt";
+    let script = |extra: &str| {
+        format!(
+            "mc neutral \"Start\"\n$call sub\nmc neutral \"Back home\"\n$jump done\n$label sub\n{}mc neutral \"Inside\"\n$return\n$label done\nmc neutral \"End\"\n",
+            extra
+        )
+    };
+    std::fs::write(path, script("")).unwrap();
+    let mut player = default_player();
+    let mut state = DialogueState::new_with_launch(
+        &mut player,
+        None,
+        Some(DialogueLaunch::Script(path.into())),
+    )
+    .unwrap();
+    advance_to(&mut state, &mut player, "Inside");
+    let saved = state.to_saved_dialogue();
+    std::fs::write(
+        path,
+        format!(
+            "mc neutral \"Prologue\"\n{}",
+            script("mc neutral \"New\"\n")
+        ),
+    )
+    .unwrap();
+    let mut loaded = player.clone();
+    let mut resumed = DialogueState::new_with_launch(&mut loaded, Some(saved), None).unwrap();
+    assert_eq!(shown_text(&resumed), "Inside");
+    resumed.advance_dialogue(&mut loaded).unwrap();
+    assert_eq!(shown_text(&resumed), "Back home");
+}
+
+// Back restores the player's script RNG with everything else: reading forward again rolls the
+// same reward instead of offering a re-roll.
+#[test]
+fn back_then_forward_replays_the_same_random_reward() {
+    let script =
+        "mc neutral \"Before\"\n$stats money random 100 0.1 10.0 1.0\nmc neutral \"After\"\n";
+    let mut player = default_player();
+    let mut state = start_dialogue("test_replay_reward", script, &mut player);
+    advance_to(&mut state, &mut player, "After");
+    let first = player.resource("money");
+    for _ in 0..10 {
+        state.go_back_dialogue(&mut player).unwrap();
+        assert_eq!(shown_text(&state), "Before");
+        advance_to(&mut state, &mut player, "After");
+        assert_eq!(player.resource("money"), first);
+    }
+}
+
+#[test]
+fn back_then_forward_replays_the_same_chance_branch() {
+    let script = "mc neutral \"Roll\"\n$if chance < 50 jump heads\nmc neutral \"Tails\"\n$jump end\n$label heads\nmc neutral \"Heads\"\n$label end\nmc neutral \"End\"\n";
+    let mut player = default_player();
+    let mut state = start_dialogue("test_replay_chance", script, &mut player);
+    state.advance_dialogue(&mut player).unwrap();
+    let branch = shown_text(&state);
+    for _ in 0..10 {
+        state.go_back_dialogue(&mut player).unwrap();
+        state.advance_dialogue(&mut player).unwrap();
+        assert_eq!(shown_text(&state), branch);
+    }
+}
+
+#[test]
+fn choice_gates_cannot_roll_chance() {
+    let path = "target/test_chance_gate.txt";
+    std::fs::write(
+        path,
+        "mc neutral \"Pick\"\n$choices 1\n$if chance < 50\nmc neutral \"Lucky\"\nmc neutral \"Yes\"\nnone\nmc neutral \"End\"\n",
+    )
+    .unwrap();
+    let mut movies = Vec::new();
+    let error = DialogueSequence::from_file(path, &default_player(), &mut movies)
+        .err()
+        .expect("chance in a choice gate must be rejected");
+    assert!(error.to_string().contains("cannot use chance"), "{}", error);
+}
+
+// Only plain decimals end unquoted text: words the float parser accepts ("Nan", "inf") are
+// prose, and a number followed by more words is reported.
+#[test]
+fn unquoted_text_keeps_float_like_words_and_reports_cuts() {
+    let sequence = compile_script(
+        "test_unquoted_text",
+        "mc neutral Hi Nan how are you\nmc neutral I have 3 apples\nmc neutral Hello 1.2\n",
+    );
+    assert_eq!(sequence.dialogues[0].text, "Hi Nan how are you");
+    assert_eq!(sequence.dialogues[1].text, "I have");
+    assert_eq!(sequence.warnings.len(), 1, "{:?}", sequence.warnings);
+    assert!(
+        sequence.warnings[0].contains(":2:"),
+        "{:?}",
+        sequence.warnings
+    );
+}
+
+#[test]
+fn ogg_and_flac_voice_files_are_recognized() {
+    let sequence = compile_script(
+        "test_voice_formats",
+        "ava neutral \"One\" one.ogg\nava neutral \"Two\" two.FLAC\n",
+    );
+    for (line, file) in sequence.dialogues.iter().zip(["one.ogg", "two.FLAC"]) {
+        assert!(
+            line.audio.iter().any(|command| matches!(
+                command,
+                AudioCommand::PlayVoice { path, .. } if path.ends_with(file)
+            )),
+            "{:?}",
+            line.audio
+        );
+    }
+}
+
+#[test]
+fn jumping_into_an_inherited_scene_is_a_lint_warning() {
+    let sequence = compile_script(
+        "test_inherited_scene",
+        "$background beach\nmc neutral \"At the beach\"\n$jump meet\n$background forest\nmc neutral \"In the forest\"\n$label meet\nmc neutral \"Where am I?\"\n",
+    );
+    let warnings = inherited_scene_warnings(Path::new("test.txt"), &sequence);
+    assert_eq!(warnings.len(), 1, "{:?}", warnings);
+
+    // Setting the scene after the label is the intended fix and silences it.
+    let fixed = compile_script(
+        "test_inherited_scene_fixed",
+        "$background beach\nmc neutral \"At the beach\"\n$jump meet\n$background forest\nmc neutral \"In the forest\"\n$label meet\n$background beach\nmc neutral \"Where am I?\"\n",
+    );
+    assert!(inherited_scene_warnings(Path::new("test.txt"), &fixed).is_empty());
+}
+
+// Skip lands on the final line without running what leaving it would (the step that ended the
+// script is undone), and never walks past a choice menu for a player.
+#[test]
+fn skip_stops_on_the_final_line_and_at_menus() {
+    let mut player = default_player();
+    let before = player.resource("money");
+    let mut state = start_dialogue(
+        "test_skip_final",
+        "mc neutral \"A\"\nmc neutral \"B\"\nmc neutral \"C\"\n$stats money absolute 50\n",
+        &mut player,
+    );
+    // Skip stops at unread text by default; these lines count as read.
+    let lines = state
+        .current_dialogue_sequence
+        .as_ref()
+        .unwrap()
+        .dialogues
+        .len();
+    for index in 0..lines {
+        if let Some(id) = state.line_seen_id(index) {
+            crate::seen_history::mark_line_seen(id);
+        }
+    }
+    state.skip_to_last_dialogue(&mut player);
+    assert_eq!(shown_text(&state), "C");
+    assert_eq!(player.resource("money"), before);
+    assert_eq!(state.backlog.len(), 2);
+
+    let mut player = default_player();
+    let mut state = start_dialogue("test_skip_menu", ROSE_SCRIPT, &mut player);
+    state.skip_to_last_dialogue(&mut player);
+    assert!(state.current_dialogue_sequence.as_ref().unwrap().dialogues
+        [state.current_dialogue_index]
+        .choice_menu
+        .is_some());
+}
+
+// Choices are reachable without a mouse: Down/Up move the highlight over the pickable options
+// (wrapping), Enter picks the highlighted one, and a digit picks directly.
+#[test]
+fn keyboard_moves_the_choice_highlight_and_picks() {
+    use super::events::{choice_key_action, ChoiceKey};
+    let options = [0, 2, 3];
+    assert_eq!(
+        choice_key_action(&options, None, KeyCode::Down),
+        Some(ChoiceKey::Highlight(0))
+    );
+    assert_eq!(
+        choice_key_action(&options, Some(0), KeyCode::Down),
+        Some(ChoiceKey::Highlight(2))
+    );
+    assert_eq!(
+        choice_key_action(&options, Some(3), KeyCode::Down),
+        Some(ChoiceKey::Highlight(0))
+    );
+    assert_eq!(
+        choice_key_action(&options, None, KeyCode::Up),
+        Some(ChoiceKey::Highlight(3))
+    );
+    assert_eq!(
+        choice_key_action(&options, Some(2), KeyCode::Return),
+        Some(ChoiceKey::Pick(2))
+    );
+    assert_eq!(choice_key_action(&options, None, KeyCode::Return), None);
+    assert_eq!(
+        choice_key_action(&options, None, KeyCode::Key3),
+        Some(ChoiceKey::Pick(3))
+    );
+    assert_eq!(choice_key_action(&options, None, KeyCode::Key4), None);
+}
+
+#[test]
+fn picking_a_choice_runs_its_line_and_back_returns_to_the_menu() {
+    let mut player = default_player();
+    let before = ava_love(&player);
+    let mut state = start_dialogue("test_pick_choice", ROSE_SCRIPT, &mut player);
+    state.advance_dialogue(&mut player).unwrap();
+    state.pick_choice(1, &mut player);
+    assert_eq!(shown_text(&state), "Refuse it");
+    assert_eq!(ava_love(&player), before - 5);
+    state.go_back_dialogue(&mut player).unwrap();
+    assert_eq!(ava_love(&player), before);
+    assert!(state.current_dialogue_sequence.as_ref().unwrap().dialogues
+        [state.current_dialogue_index]
+        .choice_menu
+        .is_some());
 }

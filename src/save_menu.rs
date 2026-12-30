@@ -9,8 +9,8 @@ use crate::image_cache::ImageCache;
 use crate::interaction;
 use crate::player::{delete_save, list_saves, sanitize_save_stem, save_game, Player, SaveSummary};
 use crate::{
-    draw_centralized_text_with_stroke, draw_panel, draw_text_with_stroke, GameState, GameStateType,
-    PanelStyle, Shaders, StrokedText, UIChange,
+    draw_centralized_text_with_stroke, draw_confirm_dialog, draw_panel, draw_text_with_stroke,
+    ConfirmButton, GameState, GameStateType, PanelStyle, Shaders, StrokedText, UIChange, Viewport,
 };
 
 fn slot_cols() -> usize {
@@ -25,7 +25,28 @@ fn slots_per_page() -> usize {
 
 struct SaveSlot {
     summary: SaveSummary,
+    // Decoded the first time the slot is on screen, so opening the menu stays fast with many
+    // saves.
     thumbnail: Option<Image>,
+    thumbnail_tried: bool,
+}
+
+impl SaveSlot {
+    fn new(summary: SaveSummary) -> Self {
+        Self {
+            summary,
+            thumbnail: None,
+            thumbnail_tried: false,
+        }
+    }
+}
+
+// A slot action waiting for the player's yes/no.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotConfirm {
+    Delete(usize),
+    Overwrite(usize),
+    Load(usize),
 }
 
 // Full-screen save/load browser. Save mode is opened from the dialogue screen with a freshly
@@ -44,7 +65,7 @@ pub struct SaveMenuState {
     return_target: GameStateType,
     naming: bool,
     name_input: String,
-    pending_delete: Option<usize>,
+    pending: Option<SlotConfirm>,
     status: Option<String>,
     requested_state: Option<GameStateType>,
     dirty: bool,
@@ -53,56 +74,39 @@ pub struct SaveMenuState {
 
 impl SaveMenuState {
     pub fn new(
-        ctx: &mut Context,
         save_mode: bool,
         dialogue_to_save: Option<SavedDialogue>,
         new_thumbnail_png: Option<Vec<u8>>,
         return_target: GameStateType,
-    ) -> GameResult<SaveMenuState> {
-        let slots = list_saves()
-            .into_iter()
-            .map(|summary| {
-                let thumbnail = summary
-                    .thumbnail_png
-                    .as_ref()
-                    .and_then(|bytes| Image::from_bytes(ctx, bytes).ok());
-                SaveSlot { summary, thumbnail }
-            })
-            .collect();
-        let new_thumbnail_image = new_thumbnail_png
-            .as_ref()
-            .and_then(|bytes| Image::from_bytes(ctx, bytes).ok());
-        Ok(SaveMenuState {
+        notice: Option<String>,
+    ) -> SaveMenuState {
+        SaveMenuState {
             save_mode,
-            slots,
+            slots: list_saves().into_iter().map(SaveSlot::new).collect(),
             page: 0,
             dialogue_to_save,
             new_thumbnail_png,
-            new_thumbnail_image,
+            new_thumbnail_image: None,
             return_target,
             naming: false,
             name_input: String::new(),
-            pending_delete: None,
-            status: None,
+            pending: None,
+            status: notice,
             requested_state: None,
             dirty: true,
             hovered: None,
-        })
+        }
     }
 
-    fn reload_slots(&mut self, ctx: &mut Context) {
-        self.slots = list_saves()
-            .into_iter()
-            .map(|summary| {
-                let thumbnail = summary
-                    .thumbnail_png
-                    .as_ref()
-                    .and_then(|bytes| Image::from_bytes(ctx, bytes).ok());
-                SaveSlot { summary, thumbnail }
-            })
-            .collect();
+    fn reload_slots(&mut self) {
+        self.slots = list_saves().into_iter().map(SaveSlot::new).collect();
         self.page = self.page.min(self.page_count().saturating_sub(1));
         self.dirty = true;
+    }
+
+    // Loading from inside a playthrough replaces it; from the title screen there is nothing to lose.
+    fn load_needs_confirmation(&self) -> bool {
+        !matches!(self.return_target, GameStateType::HomePageState)
     }
 
     fn back_target(&self) -> GameStateType {
@@ -118,7 +122,7 @@ impl SaveMenuState {
         self.tile_count().max(1).div_ceil(slots_per_page())
     }
 
-    fn write_save(&mut self, ctx: &mut Context, player: &Player, file_stem: &str, save_name: &str) {
+    fn write_save(&mut self, player: &Player, file_stem: &str, save_name: &str) {
         let result = save_game(
             player,
             self.dialogue_to_save.clone(),
@@ -132,10 +136,10 @@ impl SaveMenuState {
         });
         self.naming = false;
         self.name_input.clear();
-        self.reload_slots(ctx);
+        self.reload_slots();
     }
 
-    fn confirm_new_save(&mut self, ctx: &mut Context, player: &Player) {
+    fn confirm_new_save(&mut self, player: &Player) {
         let name = self.name_input.trim().to_string();
         if name.is_empty() {
             self.status = Some(crate::ui_text::get("save_menu_name_prompt"));
@@ -143,10 +147,10 @@ impl SaveMenuState {
             return;
         }
         let stem = sanitize_save_stem(&name);
-        self.write_save(ctx, player, &stem, &name);
+        self.write_save(player, &stem, &name);
     }
 
-    fn handle_click(&mut self, ctx: &mut Context, id: &str, player: &mut Player) -> GameResult {
+    fn handle_click(&mut self, id: &str, player: &mut Player) -> GameResult {
         self.dirty = true;
         match id {
             "saves:back" => self.requested_state = Some(self.back_target()),
@@ -154,28 +158,10 @@ impl SaveMenuState {
                 self.naming = true;
                 self.status = None;
             }
-            "saves:delete_cancel" => self.pending_delete = None,
-            "saves:delete_confirm" => {
-                if let Some(index) = self.pending_delete.take() {
-                    if let Some(slot) = self.slots.get(index) {
-                        let save_name = slot.summary.save_name.clone();
-                        match delete_save(&slot.summary.path) {
-                            Ok(()) => {
-                                self.status = Some(crate::ui_text::format(
-                                    "save_menu_deleted",
-                                    &[("name", &save_name)],
-                                ));
-                                self.reload_slots(ctx);
-                            }
-                            Err(err) => {
-                                log::warn!("DELETE SAVE FAILED: {}", err);
-                                self.status = Some(crate::ui_text::format(
-                                    "save_menu_delete_failed",
-                                    &[("name", &save_name)],
-                                ));
-                            }
-                        }
-                    }
+            "saves:confirm_no" => self.pending = None,
+            "saves:confirm_yes" => {
+                if let Some(action) = self.pending.take() {
+                    self.run_confirmed(action, player);
                 }
             }
             "saves:modal_blocker" => {}
@@ -191,7 +177,7 @@ impl SaveMenuState {
                     .and_then(|n| n.parse::<usize>().ok())
                 {
                     if index < self.slots.len() {
-                        self.pending_delete = Some(index);
+                        self.pending = Some(SlotConfirm::Delete(index));
                         self.status = None;
                     }
                     return Ok(());
@@ -204,19 +190,58 @@ impl SaveMenuState {
                         return Ok(());
                     }
                     if self.save_mode {
-                        // Overwrite the clicked save, keeping its display name.
-                        let stem = self.slots[index].summary.file_stem.clone();
-                        let name = self.slots[index].summary.save_name.clone();
-                        self.write_save(ctx, player, &stem, &name);
+                        self.pending = Some(SlotConfirm::Overwrite(index));
+                    } else if !self.slots[index].summary.readable {
+                        self.status = Some(crate::ui_text::get("save_unreadable"));
+                    } else if self.load_needs_confirmation() {
+                        self.pending = Some(SlotConfirm::Load(index));
                     } else {
-                        self.requested_state = Some(GameStateType::LoadSave(
-                            self.slots[index].summary.path.clone(),
-                        ));
+                        self.run_confirmed(SlotConfirm::Load(index), player);
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    fn run_confirmed(&mut self, action: SlotConfirm, player: &Player) {
+        match action {
+            SlotConfirm::Delete(index) => {
+                let Some(slot) = self.slots.get(index) else {
+                    return;
+                };
+                let save_name = slot.summary.save_name.clone();
+                match delete_save(&slot.summary.path) {
+                    Ok(()) => {
+                        self.status = Some(crate::ui_text::format(
+                            "save_menu_deleted",
+                            &[("name", &save_name)],
+                        ));
+                        self.reload_slots();
+                    }
+                    Err(err) => {
+                        log::warn!("could not delete save: {}", err);
+                        self.status = Some(crate::ui_text::format(
+                            "save_menu_delete_failed",
+                            &[("name", &save_name)],
+                        ));
+                    }
+                }
+            }
+            // Overwrite the chosen save, keeping its display name.
+            SlotConfirm::Overwrite(index) => {
+                if let Some(slot) = self.slots.get(index) {
+                    let stem = slot.summary.file_stem.clone();
+                    let name = slot.summary.save_name.clone();
+                    self.write_save(player, &stem, &name);
+                }
+            }
+            SlotConfirm::Load(index) => {
+                if let Some(slot) = self.slots.get(index) {
+                    self.requested_state = Some(GameStateType::LoadSave(slot.summary.path.clone()));
+                }
+            }
+        }
     }
 }
 
@@ -272,11 +297,12 @@ impl GameState for SaveMenuState {
         )?;
 
         // Back button (top left).
+        let theme = &crate::game_config::get().presentation.ui_theme;
         let back_rect = graphics::Rect::new(
             offset_x + 40.0 * scale,
             offset_y + 40.0 * scale,
             180.0 * scale,
-            64.0 * scale,
+            60.0 * scale,
         );
         interaction::register("saves:back", back_rect);
         let back_hovered = self.hovered.as_deref() == Some("saves:back");
@@ -284,14 +310,18 @@ impl GameState for SaveMenuState {
             ctx,
             canvas,
             back_rect,
-            16.0 * scale,
+            14.0 * scale,
             &PanelStyle::glossy(
                 if back_hovered {
-                    Color::new(0.45, 0.25, 0.5, 0.95)
+                    Color::from(theme.card_hover_color)
                 } else {
-                    Color::new(0.25, 0.15, 0.3, 0.9)
+                    Color::from(theme.card_color)
                 },
-                Color::new(0.8, 0.6, 0.9, 1.0),
+                Color::from(if back_hovered {
+                    theme.card_hover_border_color
+                } else {
+                    theme.card_border_color
+                }),
             ),
         )?;
         draw_centralized_text_with_stroke(
@@ -340,11 +370,15 @@ impl GameState for SaveMenuState {
                 14.0 * scale,
                 &PanelStyle::glossy(
                     if hovered {
-                        Color::new(0.4, 0.25, 0.45, 0.95)
+                        Color::from(theme.card_hover_color)
                     } else {
-                        Color::new(0.18, 0.12, 0.22, 0.92)
+                        Color::from(theme.card_color)
                     },
-                    Color::new(0.7, 0.5, 0.8, 1.0),
+                    Color::from(if hovered {
+                        theme.card_hover_border_color
+                    } else {
+                        theme.card_border_color
+                    }),
                 ),
             )?;
 
@@ -357,6 +391,12 @@ impl GameState for SaveMenuState {
             match slot_index {
                 None => {
                     // New Save tile: show the pending capture as a preview, plus a label.
+                    if self.new_thumbnail_image.is_none() {
+                        self.new_thumbnail_image = self
+                            .new_thumbnail_png
+                            .as_ref()
+                            .and_then(|bytes| Image::from_bytes(ctx, bytes).ok());
+                    }
                     if let Some(preview) = &self.new_thumbnail_image {
                         canvas.draw(
                             preview,
@@ -371,7 +411,7 @@ impl GameState for SaveMenuState {
                     draw_centralized_text_with_stroke(
                         ctx,
                         canvas,
-                        "+ New Save",
+                        &crate::ui_text::get("save_menu_new_save"),
                         StrokedText::new(
                             "HostGroteskBold",
                             40.0 * scale,
@@ -382,6 +422,14 @@ impl GameState for SaveMenuState {
                     )?;
                 }
                 Some(i) => {
+                    if !self.slots[i].thumbnail_tried {
+                        self.slots[i].thumbnail_tried = true;
+                        self.slots[i].thumbnail = self.slots[i]
+                            .summary
+                            .thumbnail_png
+                            .as_ref()
+                            .and_then(|bytes| Image::from_bytes(ctx, bytes).ok());
+                    }
                     let slot = &self.slots[i];
                     if let Some(thumbnail) = &slot.thumbnail {
                         canvas.draw(
@@ -404,7 +452,11 @@ impl GameState for SaveMenuState {
                         draw_centralized_text_with_stroke(
                             ctx,
                             canvas,
-                            &format!("{} / {}", slot.summary.building, slot.summary.location),
+                            &if slot.summary.readable {
+                                format!("{} / {}", slot.summary.building, slot.summary.location)
+                            } else {
+                                crate::ui_text::get("save_menu_unreadable")
+                            },
                             StrokedText::new(
                                 "HostGroteskBoldLight",
                                 28.0 * scale,
@@ -513,11 +565,15 @@ impl GameState for SaveMenuState {
                     10.0 * scale,
                     &PanelStyle::glossy(
                         if hovered {
-                            Color::new(0.45, 0.25, 0.5, 0.95)
+                            Color::from(theme.card_hover_color)
                         } else {
-                            Color::new(0.25, 0.15, 0.3, 0.9)
+                            Color::from(theme.card_color)
                         },
-                        Color::new(0.8, 0.6, 0.9, 1.0),
+                        Color::from(if hovered {
+                            theme.card_hover_border_color
+                        } else {
+                            theme.card_border_color
+                        }),
                     ),
                 )?;
                 draw_centralized_text_with_stroke(
@@ -557,14 +613,14 @@ impl GameState for SaveMenuState {
                 input_rect,
                 18.0 * scale,
                 &PanelStyle::glossy(
-                    Color::new(0.12, 0.08, 0.16, 0.98),
-                    Color::new(0.9, 0.7, 1.0, 1.0),
+                    Color::from(theme.panel_color),
+                    Color::from(theme.panel_border_color),
                 ),
             )?;
             draw_centralized_text_with_stroke(
                 ctx,
                 canvas,
-                "Save name (Enter to confirm, Esc to cancel)",
+                &crate::ui_text::get("save_menu_name_hint"),
                 StrokedText::new(
                     "HostGroteskBoldLight",
                     26.0 * scale,
@@ -590,115 +646,57 @@ impl GameState for SaveMenuState {
 
         // Confirmation is modal: the full-screen blocker is registered after the grid so a
         // click cannot accidentally load or overwrite a save through the dialog.
-        if let Some(index) = self.pending_delete {
-            let blocker = graphics::Rect::new(
-                0.0,
-                0.0,
-                window_size.width as f32,
-                window_size.height as f32,
-            );
-            interaction::register("saves:modal_blocker", blocker);
-            let shade = graphics::Mesh::new_rectangle(
-                ctx,
-                graphics::DrawMode::fill(),
-                blocker,
-                Color::new(0.0, 0.0, 0.0, 0.7),
-            )?;
-            canvas.draw(&shade, DrawParam::default());
-
-            let dialog_w = 720.0 * scale;
-            let dialog_h = 280.0 * scale;
-            let dialog_rect = graphics::Rect::new(
-                offset_x + (viewport_width - dialog_w) / 2.0,
-                offset_y + (viewport_height - dialog_h) / 2.0,
-                dialog_w,
-                dialog_h,
-            );
-            draw_panel(
-                ctx,
-                canvas,
-                dialog_rect,
-                20.0 * scale,
-                &PanelStyle::glossy(
-                    Color::new(0.16, 0.09, 0.18, 0.99),
-                    Color::new(0.95, 0.55, 0.65, 1.0),
+        if let Some(pending) = self.pending {
+            let (index, title, detail_key, confirm_key, danger) = match pending {
+                SlotConfirm::Delete(index) => (
+                    index,
+                    "save_menu_delete_confirm",
+                    "save_menu_cannot_recover",
+                    "save_menu_delete",
+                    true,
                 ),
-            )?;
+                SlotConfirm::Overwrite(index) => (
+                    index,
+                    "save_menu_overwrite_confirm",
+                    "save_menu_replaces",
+                    "save_menu_overwrite",
+                    true,
+                ),
+                SlotConfirm::Load(index) => (
+                    index,
+                    "save_menu_load_confirm",
+                    "unsaved_progress_lost",
+                    "menu_load",
+                    false,
+                ),
+            };
             let save_name = self
                 .slots
                 .get(index)
-                .map(|slot| slot.summary.save_name.as_str())
-                .unwrap_or("this save");
-            draw_centralized_text_with_stroke(
+                .map(|slot| slot.summary.save_name.clone())
+                .unwrap_or_default();
+            let cancel = crate::ui_text::get("save_menu_cancel");
+            let confirm = crate::ui_text::get(confirm_key);
+            draw_confirm_dialog(
                 ctx,
                 canvas,
-                &crate::ui_text::get("save_menu_delete_confirm"),
-                StrokedText::new("HostGroteskBold", 42.0 * scale, Color::WHITE, Color::BLACK),
-                [
-                    dialog_rect.x + dialog_rect.w / 2.0,
-                    dialog_rect.y + 36.0 * scale,
+                Viewport::new(viewport_width, viewport_height, offset_x, offset_y),
+                "saves:modal_blocker",
+                &crate::ui_text::get(title),
+                &crate::ui_text::format(detail_key, &[("name", &save_name)]),
+                &[
+                    ConfirmButton {
+                        id: "saves:confirm_no",
+                        label: &cancel,
+                        danger: false,
+                    },
+                    ConfirmButton {
+                        id: "saves:confirm_yes",
+                        label: &confirm,
+                        danger,
+                    },
                 ],
             )?;
-            draw_centralized_text_with_stroke(
-                ctx,
-                canvas,
-                &format!("\"{}\" cannot be recovered.", save_name),
-                StrokedText::new(
-                    "HostGroteskBoldLight",
-                    28.0 * scale,
-                    Color::new(0.9, 0.85, 0.9, 1.0),
-                    Color::BLACK,
-                ),
-                [
-                    dialog_rect.x + dialog_rect.w / 2.0,
-                    dialog_rect.y + 98.0 * scale,
-                ],
-            )?;
-
-            for (id, label, x, color, hover_color, border) in [
-                (
-                    "saves:delete_cancel",
-                    &crate::ui_text::get("save_menu_cancel"),
-                    dialog_rect.x + 80.0 * scale,
-                    Color::new(0.25, 0.18, 0.3, 1.0),
-                    Color::new(0.35, 0.28, 0.4, 1.0),
-                    Color::new(0.75, 0.65, 0.85, 1.0),
-                ),
-                (
-                    "saves:delete_confirm",
-                    &crate::ui_text::get("save_menu_delete"),
-                    dialog_rect.x + 390.0 * scale,
-                    Color::new(0.62, 0.08, 0.12, 1.0),
-                    Color::new(0.75, 0.16, 0.2, 1.0),
-                    Color::new(1.0, 0.5, 0.55, 1.0),
-                ),
-            ] {
-                let button_rect = graphics::Rect::new(
-                    x,
-                    dialog_rect.y + 178.0 * scale,
-                    250.0 * scale,
-                    64.0 * scale,
-                );
-                interaction::register(id, button_rect);
-                let hovered = self.hovered.as_deref() == Some(id);
-                draw_panel(
-                    ctx,
-                    canvas,
-                    button_rect,
-                    14.0 * scale,
-                    &PanelStyle::glossy(if hovered { hover_color } else { color }, border),
-                )?;
-                draw_centralized_text_with_stroke(
-                    ctx,
-                    canvas,
-                    label,
-                    StrokedText::new("HostGroteskBold", 32.0 * scale, Color::WHITE, Color::BLACK),
-                    [
-                        button_rect.x + button_rect.w / 2.0,
-                        button_rect.y + 9.0 * scale,
-                    ],
-                )?;
-            }
         }
 
         if let Some(status) = &self.status {
@@ -758,7 +756,7 @@ impl GameState for SaveMenuState {
 
     fn mouse_button_down_event(
         &mut self,
-        ctx: &mut Context,
+        _ctx: &mut Context,
         button: MouseButton,
         x: f32,
         y: f32,
@@ -775,7 +773,7 @@ impl GameState for SaveMenuState {
         }
         if let Some(id) = interaction::hit_test(x, y) {
             if id.starts_with("saves:") {
-                return self.handle_click(ctx, &id, player);
+                return self.handle_click(&id, player);
             }
         }
         Ok(())
@@ -787,15 +785,15 @@ impl GameState for SaveMenuState {
 
     fn key_down_event(
         &mut self,
-        ctx: &mut Context,
+        _ctx: &mut Context,
         input: KeyInput,
         _repeated: bool,
         player: &mut Player,
     ) -> GameResult {
         match input.keycode {
             Some(KeyCode::Escape) => {
-                if self.pending_delete.is_some() {
-                    self.pending_delete = None;
+                if self.pending.is_some() {
+                    self.pending = None;
                 } else if self.naming {
                     self.naming = false;
                 } else {
@@ -804,7 +802,7 @@ impl GameState for SaveMenuState {
                 self.dirty = true;
             }
             Some(KeyCode::Return) if self.naming => {
-                self.confirm_new_save(ctx, player);
+                self.confirm_new_save(player);
             }
             _ => {}
         }

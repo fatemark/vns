@@ -1,5 +1,8 @@
 # ffmpeg-next 7.x needs FFmpeg 7 (libavutil 59); Homebrew's main `ffmpeg` formula has moved on
-# to 9.x, so builds must resolve pkg-config against the keg-only ffmpeg@7 instead.
+# to newer releases, so builds resolve pkg-config against the keg-only ffmpeg@7 instead: the
+# Apple Silicon prefix first, then the Intel one. Directories that do not exist are skipped, and
+# pkg-config still searches its default paths afterwards (Linux distributions). An existing
+# PKG_CONFIG_PATH in your environment takes precedence over this value.
 # (Windows ignores this: ffmpeg-sys-next uses FFMPEG_DIR there, see Cargo.toml.)
 [env]
-PKG_CONFIG_PATH = "/opt/homebrew/opt/ffmpeg@7/lib/pkgconfig"
+PKG_CONFIG_PATH = "/opt/homebrew/opt/ffmpeg@7/lib/pkgconfig:/usr/local/opt/ffmpeg@7/lib/pkgconfig"

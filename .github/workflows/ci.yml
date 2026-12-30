@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    # macOS matches the primary development platform and Homebrew's keg-only ffmpeg@7, which
+    # .cargo/config.toml points pkg-config at.
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FFmpeg 7
+        run: brew install ffmpeg@7 pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test
+      - name: Lint and walk the example game
+        run: |
+          cargo run -- --game resources_example --user-dir target/ci_user --lint
+          cargo run -- --game resources_example --user-dir target/ci_user --playthrough

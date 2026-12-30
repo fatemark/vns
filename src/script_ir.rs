@@ -11,15 +11,81 @@
 // still fully checked here, but `from_file` builds the payload from the raw tokens with the
 // contextual helpers it always used.
 
+use std::cell::Cell;
 use std::path::Path;
 
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::minigame::MiniGameId;
 use crate::player::Player;
 use crate::script_text::unquote;
 use crate::MusicType;
+
+/// The random source of scripted outcomes: reward rolls and `chance` conditions. It lives in the
+/// player, so Back restores it with everything else and a save stores it. Reading past a line
+/// again therefore draws exactly what it drew the first time, instead of re-rolling until the
+/// result pleases; a probe walk on a clone of the player draws what the real step will.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ScriptRng {
+    seed: u64,
+    // Draws taken so far. A Cell so conditions, which only see the player, still advance it.
+    draws: Cell<u64>,
+}
+
+impl Default for ScriptRng {
+    fn default() -> Self {
+        Self::seeded(rand::random())
+    }
+}
+
+impl ScriptRng {
+    pub fn seeded(seed: u64) -> Self {
+        Self {
+            seed,
+            draws: Cell::new(0),
+        }
+    }
+
+    // SplitMix64 over (seed, draw index): self-contained, so a save replays the same rolls on
+    // every platform and dependency version.
+    pub fn next_u64(&self) -> u64 {
+        let draw = self.draws.get();
+        self.draws.set(draw.wrapping_add(1));
+        let mut z = self
+            .seed
+            .wrapping_add(draw.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// A roll in 0..100, what `chance` compares against.
+    pub fn percent(&self) -> i64 {
+        (self.next_u64() % 100) as i64
+    }
+}
+
+impl rand::RngCore for &ScriptRng {
+    fn next_u32(&mut self) -> u32 {
+        (ScriptRng::next_u64(self) >> 32) as u32
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        ScriptRng::next_u64(self)
+    }
+
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        for chunk in dest.chunks_mut(8) {
+            let bytes = ScriptRng::next_u64(self).to_le_bytes();
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+    }
+
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> {
+        self.fill_bytes(dest);
+        Ok(())
+    }
+}
 
 // A dialogue theme reference: an index into game_config::dialogue_themes(). Names resolve to
 // indices while scripts parse; indices are never persisted (saves replay scripts), so config
@@ -451,7 +517,7 @@ pub(crate) fn eval_jump_condition(condition: &JumpCondition, player: &Player) ->
         ConditionSubject::Money => player.resource("money"),
         ConditionSubject::Elixer => player.resource("elixer"),
         ConditionSubject::Resource(id) => player.resource(id),
-        ConditionSubject::Chance => rand::thread_rng().gen_range(0..100),
+        ConditionSubject::Chance => player.script_rng.percent(),
         ConditionSubject::Item(name) => player
             .inventory
             .iter()
@@ -865,8 +931,11 @@ pub(crate) fn compile_instruction(parts: &[&str]) -> Result<ScriptInstruction, S
             let mut index = 1;
             while index < parts.len() {
                 let name = parts[index];
-                if !matches!(name.to_ascii_lowercase().as_str(), "money" | "elixer") {
-                    return Err(format!("unknown player stat '{}'", name));
+                if !crate::game_config::is_resource(name) {
+                    return Err(format!(
+                        "unknown resource '{}' (declare it in presentation.json resources)",
+                        name
+                    ));
                 }
                 let (_, _, next) = crate::reward::parse_reward_value(
                     parts,

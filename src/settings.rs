@@ -8,17 +8,17 @@ fn settings_path() -> std::path::PathBuf {
     crate::paths::user_path("settings.json")
 }
 
-// Development tuning belongs to the game being tuned: `<game root>/developer_config.json`.
-// Older checkouts kept it in the working directory; keep reading (and writing) that file when it
-// is the only one present so existing tuning is never lost.
-fn developer_config_path() -> std::path::PathBuf {
-    let in_game = crate::paths::game_path("developer_config.json");
+// Dialogue layout tuning belongs to the game being tuned: `<game root>/developer_config.json`,
+// which `--export-assets` ships so a packaged build draws exactly what was tuned. Older checkouts
+// kept it in the working directory; that file is still read when the game has none, and the
+// first save from the layout editor moves the tuning into the game.
+pub(crate) fn developer_config_path() -> std::path::PathBuf {
+    crate::paths::game_path("developer_config.json")
+}
+
+pub(crate) fn legacy_developer_config_path() -> Option<std::path::PathBuf> {
     let legacy = std::path::PathBuf::from("developer_config.json");
-    if !in_game.exists() && legacy.is_file() {
-        legacy
-    } else {
-        in_game
-    }
+    (!developer_config_path().exists() && legacy.is_file()).then_some(legacy)
 }
 
 fn default_volume() -> f32 {
@@ -30,6 +30,11 @@ fn default_true() -> bool {
 fn default_auto_advance_delay() -> f32 {
     2.0
 }
+fn default_text_scale() -> f32 {
+    1.0
+}
+pub const TEXT_SCALE_MIN: f32 = 0.75;
+pub const TEXT_SCALE_MAX: f32 = 1.5;
 
 // Player-facing preferences, persisted to settings.json in the user directory (not part of any
 // save file). Every field needs a serde default so old settings files keep
@@ -46,16 +51,23 @@ pub struct GameSettings {
     pub voice_volume: f32,
     #[serde(default = "default_volume")]
     pub sfx_volume: f32,
-    // Skip button behavior: stop fast-forwarding when a choice menu is reached instead of
-    // picking randomly, and/or when a dialogue line starts a movie scene.
+    // Skip button behavior: stop at choice menus and/or when a dialogue line starts a movie
+    // scene. Skip always stops at choices for players; turning it off (a developer setting,
+    // shown with --dev/--dialogue) picks a random option to sweep branches.
     #[serde(default = "default_true")]
     pub skip_stops_at_choices: bool,
     #[serde(default = "default_true")]
     pub skip_stops_at_movies: bool,
-    // Stop fast-forwarding at the first line the player has never read (Ren'Py's "skip unseen
-    // text" off-mode). Seen lines persist across saves in seen_history.json.
-    #[serde(default)]
+    // Stop fast-forwarding at the first line the player has never read, like Ren'Py's default
+    // "skip seen text only". Seen lines persist across saves in seen_history.json.
+    #[serde(default = "default_true")]
     pub skip_stops_at_unseen: bool,
+    // Multiplier for dialogue text size (names and lines), 0.75..=1.5.
+    #[serde(default = "default_text_scale")]
+    pub text_scale: f32,
+    // A `translations/<language>` folder of the game; None plays the game's own language.
+    #[serde(default)]
+    pub language: Option<String>,
     #[serde(default)]
     pub fullscreen: bool,
     // Auto-advance: move to the next dialogue line automatically once the text has fully
@@ -80,9 +92,8 @@ pub struct DeveloperConfig {
     #[serde(default)]
     pub custom_dialogue: CustomDialogueDeveloperConfig,
     // Layout overrides for named dialogue themes, keyed by theme name. The in-game layout
-    // editor writes tuned values here; a shipped game reads the theme's own `layout` block in
-    // presentation.json instead, so finished values should be copied there (this file is not
-    // packaged, same as the drawn/custom defaults synced into DialogueLayoutConfig::default).
+    // editor writes tuned values here, and the file ships with the game (`--export-assets`), so
+    // tuned values apply in packaged builds too.
     #[serde(default)]
     pub theme_layouts: HashMap<String, DialogueLayoutConfig>,
 }
@@ -217,7 +228,9 @@ impl Default for GameSettings {
             sfx_volume: default_volume(),
             skip_stops_at_choices: true,
             skip_stops_at_movies: true,
-            skip_stops_at_unseen: false,
+            skip_stops_at_unseen: true,
+            text_scale: default_text_scale(),
+            language: None,
             fullscreen: false,
             auto_advance: false,
             auto_advance_delay_seconds: default_auto_advance_delay(),
@@ -228,8 +241,9 @@ impl Default for GameSettings {
 
 static SETTINGS: LazyLock<RwLock<GameSettings>> = LazyLock::new(|| RwLock::new(load_settings()));
 static DEVELOPER_CONFIG: LazyLock<RwLock<DeveloperConfig>> = LazyLock::new(|| {
+    let path = legacy_developer_config_path().unwrap_or_else(developer_config_path);
     RwLock::new(
-        std::fs::read_to_string(developer_config_path())
+        std::fs::read_to_string(path)
             .ok()
             .and_then(|contents| serde_json::from_str(&contents).ok())
             .unwrap_or_default(),
@@ -310,16 +324,16 @@ mod tests {
     }
 
     #[test]
-    fn skipping_unseen_dialogue_is_opt_in() {
+    fn skip_stops_at_choices_and_unseen_text_by_default() {
         let defaults = GameSettings::default();
         let migrated: GameSettings = serde_json::from_str("{}").unwrap();
 
-        assert!(defaults.skip_stops_at_choices);
-        assert!(defaults.skip_stops_at_movies);
-        assert!(!defaults.skip_stops_at_unseen);
-        assert!(migrated.skip_stops_at_choices);
-        assert!(migrated.skip_stops_at_movies);
-        assert!(!migrated.skip_stops_at_unseen);
+        for settings in [&defaults, &migrated] {
+            assert!(settings.skip_stops_at_choices);
+            assert!(settings.skip_stops_at_movies);
+            assert!(settings.skip_stops_at_unseen);
+            assert_eq!(settings.text_scale, 1.0);
+        }
     }
 
     #[test]

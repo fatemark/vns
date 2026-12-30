@@ -51,11 +51,51 @@ lock, quest, and interaction behavior as an artwork gateway:
 ```json
 {
   "id": "stairs_up",
+  "label": "Upstairs Bedroom",
   "leading_to_location": "second_floor",
   "position": {"x": 1720.0, "y": 760.0, "width": 180.0, "height": 180.0},
   "visual": {"type": "arrow", "rotation_degrees": 90.0}
 }
 ```
+
+An optional `label` gives the hovered gateway an explicit tooltip name; without one, the engine
+humanizes `leading_to_location` (for example `second_floor` → `Second Floor`). Tooltip visibility,
+anchoring (`above_gateway`, `bottom_right`, `bottom_center`), font, colors, corner radius, border
+and padding are configured in `presentation.json` under `world_menu.gateway_labels`.
+
+Instead of drawing spatial gateway arrows or hover cutouts over the scene, a game can render a
+translucent bottom pill bar (or collapsible `Move` drawer) by configuring
+`presentation.json` `world_menu.navigation`:
+
+- `mode`: `"gateways"` (default — spatial in-scene gateways + classic exit button),
+  `"preview_drawer"` (compact stacked-thumbnail trigger that unfolds into clickable `16:9` room
+  preview cards with live location artwork, quest ribbons, and character avatars),
+  `"preview_cards"` (starts unfolded), `"bar"` (frosted bottom capsule dock), or `"drawer"`
+  (compact text/compass trigger).
+- `dock_style` (`"tray"` | `"floating_pills"`), `collapsible` (adds a circular minimize toggle +
+  `Tab` shortcut in `"bar"` mode too), `drawer_anchor` (`"bottom_right"` | `"bottom_center"`),
+  and `avoid_phone` (keeps wide docks clear of the bottom-left phone).
+- `show_location_title`, `title_position` (`"top_center"` | `"top_left"` | `"in_dock"` |
+  `"hidden"`), `show_time_badge`, and `location_names` (`"<building>/<location>"` or
+  `"<building>"` → title): floating frosted-glass location & time breadcrumb plaque.
+- `show_icons`, `show_quest_badges`, `show_character_badges`, `show_character_initials`,
+  `propagate_badges`: leading directional/action medallions plus quest-star and character-initial
+  jewel orbs on room pills when an active quest or character waits in that room (or down that
+  branch).
+- `glass_blur`, `pill_glass_blur`, `glass_refraction`, `glass_saturation`, `overworld_exit_label`,
+  `back_prefix`, `deduplicate_exit_gateway`, `font`, size ratios, widths/margins, corner radii,
+  gloss, and dock/pill/exit/sleep/badge RGBA colors are all configurable in
+  `world_menu.navigation`.
+- For `preview_drawer` and `preview_cards`, the engine automatically generates, warms in the
+  background, and caches `448×252` (`16:9`) PNG thumbnails under `<game>/thumbnails/` (falling back
+  to the user data directory when the game directory is read-only), refreshing any thumbnail whose
+  source artwork timestamp changes.
+- `presentation.json` `ui_theme` optionally customizes global HUD, phone, and menu chrome:
+  `hud_style` (`"bars"` default | `"compact_chips"`), `minimized_phone_style` (`"peek"` default |
+  `"button"`), `minimized_phone_label`, and RGBA palette tokens (`panel_color`,
+  `panel_border_color`, `card_color`, `card_hover_color`, `card_border_color`,
+  `card_hover_border_color`, `accent_color`, `danger_color`, `danger_border_color`,
+  `text_primary`, `text_secondary`).
 
 In world dev mode, `G` adds an arrow at the mouse cursor, `Q`/`E` rotate the selected arrow by
 15 degrees, `Delete`/`Backspace` removes it, arrow keys move it, and `W`/`S`/`A`/`D` resize it
@@ -72,7 +112,20 @@ authoring once.
   positions, developer-action menus, UI text overrides, asset templates, ambience mixing, reward
   randomization and rarity tiers, and grid layouts.
 - `tuning.json` defines the clock (`time_period_count`, `night_time`, `days_per_week`, and the
-  optional `time_period_names` and `time_period_art`) and gameplay timings.
+  optional `time_period_names` and `time_period_art`) and gameplay timings, including
+  `auto_advance_seconds_per_character` (default 0.02): auto-advance waits the player's delay
+  plus this much per visible character, and never cuts off a playing voice line.
+
+**Fonts.** Every key of `presentation.json` `fonts` is a font name scripts, themes and layouts
+can use. The engine's own screens (menus, phone, HUD) draw with a fixed set of names —
+`HostGroteskBold`, `HostGroteskBoldExtra`, `HostGroteskBoldLight`, `HostGroteskBoldRegular`,
+`HostGroteskLightItalic`, `MeowScript`, `acme-regular`. Register any of them to restyle those
+screens; each one left out falls back to `fallback_font` (default: `stats_font`), so a game never
+has to ship them. `stats_font` and `fallback_font` must name declared fonts.
+
+**Dialogue layout tuning** made with the in-game layout editor (`--dev` or `--dialogue`) is saved
+to `<game>/developer_config.json` and ships with the game (`--export-assets` includes it), so a
+packaged build draws exactly what was tuned.
 
 ## Game vocabulary
 
@@ -158,8 +211,11 @@ rooms. Rooms resolve ambience from the live player building, location and time. 
 ## Home page
 
 Every visual layer of the home page is optional; only the `buttons` list is required, and it
-must include one button with the `continue` action (actions are `continue`, `load`, `quit`,
-and `none`). Optional layers, all under `presentation.json`'s `homepage`:
+must include one button with the `continue` action (actions are `continue`, `new_game`, `load`,
+`quit`, and `none`). `continue` loads the newest save (a new game when there is none; when the
+newest save cannot be read, the load menu opens instead of silently using an older one);
+`new_game` always starts over from `new_game.json`. Optional layers, all under
+`presentation.json`'s `homepage`:
 
 - `background` — an image drawn full-height. Omit it for a flat `background_color` fill, or
   leave transparent regions in it to let the videos show through.
@@ -235,12 +291,29 @@ dialogue viewport, colors are 0..1 RGBA:
   tracks your tuned geometry. Precedence while tuning: `developer_config.json`'s
   `theme_layouts` entry for the theme (written live by the in-game layout editor) beats the
   theme's shipped `layout`, which beats the inherited family layout. `developer_config.json`
-  is not packaged, so copy finished values into the theme's `layout` before shipping.
+  ships with the game, so tuned values apply in packaged builds as well.
 
 The repository ships `cinematic` (scrim, underlined name raised above the text, shadowed
 text), `floating` (inset rounded rectangle with the name on a colored plate tab overlapping
 its top edge), and `bare` (no box at all: stroked name and shadowed text over the scene) as
 working examples.
+
+## Translations
+
+A game ships each language as `translations/<language>/` (the folder name is the language id):
+
+- `dialogues/` and `messages/` mirror the game's script trees file for file; a script without a
+  translation falls back to the original. A translation must keep the original's structure —
+  the same labels, lines and choices in the same order — so saves and the seen-text history line
+  up across languages. `--lint` parses every translation and warns when the structure differs.
+- `text.json` overrides UI strings (the same keys as `presentation.json` `text`) and may set
+  `language_name`, shown in the settings menu. Labels the game writes in its own configuration
+  are translated with `home_button_<id>` (title screen buttons) and `toolbar_<id>` (dialogue
+  toolbar actions).
+
+When a game has translations, the settings menu offers a Language row ("Original" plus each
+language). UI text switches immediately; scripts switch from the next scene. The example ships a
+small German (`de`) translation.
 
 ## Startup splash screens
 

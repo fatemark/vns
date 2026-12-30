@@ -28,6 +28,14 @@ impl MainState {
             return Ok(());
         }
         self.dirty = true;
+        if self.confirm.is_some() {
+            match input.keycode {
+                Some(KeyCode::Return | KeyCode::Space) => self.answer_confirm(ctx, true)?,
+                Some(KeyCode::Escape) => self.answer_confirm(ctx, false)?,
+                _ => {}
+            }
+            return Ok(());
+        }
         if self.outcome_reveal.is_some() {
             if matches!(
                 input.keycode,
@@ -48,14 +56,6 @@ impl MainState {
         if self.settings_menu_open && input.keycode == Some(KeyCode::Escape) {
             self.settings_menu_open = false;
             return Ok(());
-        }
-        if self.movie_playing_state.playing_movie {
-            if input.keycode == Some(KeyCode::Left) {
-                self.movie_playing_state.movie_playback_speed -= 0.1;
-            }
-            if input.keycode == Some(KeyCode::Right) {
-                self.movie_playing_state.movie_playback_speed += 0.1;
-            }
         }
 
         if self.player.dev_mode
@@ -85,12 +85,7 @@ impl MainState {
             return Ok(());
         }
         if input.keycode == Some(KeyCode::F9) {
-            if let Some(path) = player::latest_save_path() {
-                self.transition_state(ctx, GameStateType::LoadSave(path))?;
-            } else {
-                log::warn!("no save to load");
-            }
-            return Ok(());
+            return self.ask_quick_load(ctx);
         }
 
         self.current_state
@@ -109,6 +104,18 @@ impl MainState {
             return self.splash_skip_requested(ctx);
         }
         self.dirty = true;
+
+        // The confirmation is modal: only its own buttons answer it.
+        if self.confirm.is_some() {
+            if button == event::MouseButton::Left {
+                match interaction::hit_test(x, y).as_deref() {
+                    Some("confirm:yes") => self.answer_confirm(ctx, true)?,
+                    Some("confirm:no") => self.answer_confirm(ctx, false)?,
+                    _ => {}
+                }
+            }
+            return Ok(());
+        }
 
         if self.outcome_reveal.is_some() {
             self.advance_outcome_reveal();
@@ -154,8 +161,7 @@ impl MainState {
                             && self.player.time + 1 < game_config::get().tuning.time_period_count
                         {
                             self.player.time += 1;
-                            self.time += 1;
-                            if self.time == game_config::get().tuning.night_time {
+                            if self.player.time == game_config::get().tuning.night_time {
                                 self.transition_state(ctx, GameStateType::World)?;
                             }
                             self.time_click_cooldown = 0.5;
@@ -177,6 +183,13 @@ impl MainState {
                         }
                         return Ok(());
                     }
+                    "ui:phone" if game_config::phone_enabled() => {
+                        self.phone_state_config.in_phone = true;
+                        self.phone_message_notifications_alerts.clear();
+                        self.phone_message_notifications_first_draw.clear();
+                        self.dirty = true;
+                        return Ok(());
+                    }
                     "ui:settings" => {
                         if self.time_click_cooldown <= 0.0 {
                             self.settings_menu_open = true;
@@ -193,6 +206,8 @@ impl MainState {
                                 settings::settings().text_speed
                                     / game_config::get().tuning.text_speed_max,
                             );
+                            self.text_scale_slider
+                                .set_value(text_scale_to_norm(settings::settings().text_scale));
                             self.time_click_cooldown = 0.5;
                             self.dirty = true;
                         }
@@ -324,6 +339,12 @@ impl MainState {
                 self.dirty = true;
                 return Ok(());
             }
+            if self.text_scale_slider.mouse_up() {
+                let scale = norm_to_text_scale(self.text_scale_slider.value());
+                settings::update_settings(|s| s.text_scale = scale);
+                self.dirty = true;
+                return Ok(());
+            }
             if self.text_speed_slider.mouse_up() {
                 let speed =
                     self.text_speed_slider.value() * game_config::get().tuning.text_speed_max;
@@ -388,7 +409,7 @@ impl MainState {
     }
 
     pub(crate) fn on_text_input(&mut self, ctx: &mut Context, character: char) -> GameResult {
-        if self.splash.is_some() {
+        if self.splash.is_some() || self.confirm.is_some() {
             return Ok(());
         }
         self.dirty = true;
@@ -411,6 +432,12 @@ impl MainState {
         if self.splash.is_some() {
             return Ok(());
         }
+        if self.confirm.is_some() {
+            if interaction::update_hover(x, y) {
+                self.dirty = true;
+            }
+            return Ok(());
+        }
         if self.outcome_reveal.is_some() {
             return Ok(());
         }
@@ -431,6 +458,7 @@ impl MainState {
             }
             if self.auto_delay_slider.mouse_motion(x, y)
                 || self.text_speed_slider.mouse_motion(x, y)
+                || self.text_scale_slider.mouse_motion(x, y)
             {
                 self.dirty = true;
             }
@@ -634,5 +662,106 @@ impl MainState {
         }
 
         Ok(())
+    }
+
+    pub(crate) fn on_mouse_wheel(&mut self, ctx: &mut Context, x: f32, y: f32) -> GameResult {
+        if self.splash.is_some()
+            || self.confirm.is_some()
+            || self.outcome_reveal.is_some()
+            || self.settings_menu_open
+            || self.inventory_menu_open
+            || self.phone_state_config.in_phone
+        {
+            return Ok(());
+        }
+        self.dirty = true;
+        self.current_state
+            .mouse_wheel_event(ctx, x, y, &mut self.player)
+    }
+
+    // Gamepads drive the same paths as the keyboard: the d-pad moves through choices, A
+    // confirms, B backs out, the left shoulder rolls back like the mouse wheel.
+    pub(crate) fn on_gamepad_button(
+        &mut self,
+        ctx: &mut Context,
+        button: ggez::input::gamepad::gilrs::Button,
+    ) -> GameResult {
+        use ggez::input::gamepad::gilrs::Button;
+        let keycode = match button {
+            Button::DPadUp => KeyCode::Up,
+            Button::DPadDown => KeyCode::Down,
+            Button::DPadLeft => KeyCode::Left,
+            Button::DPadRight => KeyCode::Right,
+            Button::South => KeyCode::Return,
+            Button::East | Button::Start => KeyCode::Escape,
+            Button::West => KeyCode::L,
+            // One wheel notch away from the user.
+            Button::LeftTrigger | Button::LeftTrigger2 => {
+                return self.on_mouse_wheel(ctx, 0.0, 1.0)
+            }
+            _ => return Ok(()),
+        };
+        let input = KeyInput {
+            scancode: 0,
+            keycode: Some(keycode),
+            mods: ggez::input::keyboard::KeyMods::empty(),
+        };
+        self.on_key_down(ctx, input, false)?;
+        self.on_key_up(ctx, input)
+    }
+
+    /// Asks before leaving the playthrough for the title screen.
+    pub(crate) fn ask_return_to_title(&mut self) {
+        self.confirm = Some(PendingConfirm {
+            title: crate::ui_text::get("confirm_title_screen"),
+            detail: crate::ui_text::get("unsaved_progress_lost"),
+            confirm_label: crate::ui_text::get("menu_main_menu"),
+            action: Some(GameStateType::HomePageState),
+        });
+        self.dirty = true;
+    }
+
+    /// Quick Load loads the quick save slot (F5), never some other recent save. From a title
+    /// screen there is nothing to lose, so it loads without asking.
+    pub(crate) fn ask_quick_load(&mut self, ctx: &mut Context) -> GameResult {
+        self.dirty = true;
+        match player::quicksave_path() {
+            Some(path) if self.current_state.traits().title_screen => {
+                self.transition_state(ctx, GameStateType::LoadSave(path))
+            }
+            Some(path) => {
+                self.confirm = Some(PendingConfirm {
+                    title: crate::ui_text::get("confirm_quick_load"),
+                    detail: crate::ui_text::get("unsaved_progress_lost"),
+                    confirm_label: crate::ui_text::get("menu_load"),
+                    action: Some(GameStateType::LoadSave(path)),
+                });
+                Ok(())
+            }
+            None => {
+                self.confirm = Some(PendingConfirm {
+                    title: crate::ui_text::get("no_quick_save"),
+                    detail: String::new(),
+                    confirm_label: crate::ui_text::get("confirm_ok"),
+                    action: None,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn answer_confirm(&mut self, ctx: &mut Context, yes: bool) -> GameResult {
+        let Some(confirm) = self.confirm.take() else {
+            return Ok(());
+        };
+        self.dirty = true;
+        match confirm.action.filter(|_| yes) {
+            Some(GameStateType::HomePageState) => {
+                self.player.in_dialogue = false;
+                self.transition_state(ctx, GameStateType::HomePageState)
+            }
+            Some(action) => self.transition_state(ctx, action),
+            None => Ok(()),
+        }
     }
 }

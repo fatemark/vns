@@ -123,21 +123,35 @@ impl GameState for DialogueState {
             }
         }
 
-        // Auto-advance: once the current line is fully shown, wait the configured delay and
-        // move on. Never advances through choice menus, name input, or an open backlog.
+        // Auto-advance: once the current line is fully shown and its voice line has finished,
+        // wait the configured delay plus reading time for the line's length, then move on.
+        // Never advances through choice menus, name input, or an open backlog.
         if game_settings.auto_advance && !self.backlog_open && !self.changing_name {
             let waiting_line = self
                 .current_dialogue_sequence
                 .as_ref()
                 .and_then(|sequence| sequence.dialogues.get(self.current_dialogue_index))
-                .is_some_and(|dialogue| {
+                .filter(|dialogue| {
                     !dialogue.cutaway
                         && dialogue.choice_menu.is_none()
                         && !(is_text_change(dialogue) && dialogue.name.is_empty())
                 });
-            if waiting_line && self.reveal_complete(player) {
+            let reading_seconds = waiting_line.map_or(0.0, |dialogue| {
+                let text = replace_text_placeholders(&dialogue.text, player);
+                let characters: usize = crate::script_text::parse_text_tags(&text)
+                    .iter()
+                    .map(|segment| segment.text.chars().count())
+                    .sum();
+                characters as f32
+                    * crate::game_config::get()
+                        .tuning
+                        .auto_advance_seconds_per_character
+            });
+            if waiting_line.is_some() && self.reveal_complete(player) && !self.voice_playing {
                 self.auto_advance_timer += ctx.time.delta().as_secs_f32();
-                if self.auto_advance_timer >= game_settings.auto_advance_delay_seconds.max(0.2) {
+                if self.auto_advance_timer
+                    >= game_settings.auto_advance_delay_seconds.max(0.2) + reading_seconds
+                {
                     self.advance_dialogue(player)?;
                     self.dirty = true;
                 }
@@ -305,6 +319,29 @@ impl GameState for DialogueState {
             return Ok(());
         }
 
+        // A choice menu is fully keyboard (and gamepad) driven: Up/Down move the highlight over
+        // the options the player can pick, Enter/Space picks it, 1-9 pick directly.
+        let menu_options = self
+            .current_dialogue_sequence
+            .as_ref()
+            .and_then(|sequence| sequence.dialogues.get(self.current_dialogue_index))
+            .and_then(|dialogue| dialogue.choice_menu.as_ref())
+            .map(|menu| selectable_option_indices(menu, player));
+        if let Some(options) = menu_options {
+            match input
+                .keycode
+                .and_then(|key| choice_key_action(&options, self.selected_choice_index, key))
+            {
+                Some(ChoiceKey::Highlight(option)) => {
+                    self.selected_choice_index = Some(option);
+                    self.dirty = true;
+                }
+                Some(ChoiceKey::Pick(option)) => self.pick_choice(option, player),
+                None => {}
+            }
+            return Ok(());
+        }
+
         match input.keycode {
             Some(KeyCode::Space) | Some(KeyCode::Return) => {
                 // Only advance if current dialogue is not a choice menu
@@ -371,15 +408,10 @@ impl GameState for DialogueState {
                         Some(DialogueMenuRequest::OpenLoadMenu(self.to_saved_dialogue()));
                 }
                 ButtonAction::QuickLoad => {
-                    if let Some(path) = crate::player::latest_save_path() {
-                        self.requested_state = Some(GameStateType::LoadSave(path));
-                    } else {
-                        log::warn!("no save to load");
-                    }
+                    self.menu_request = Some(DialogueMenuRequest::QuickLoad);
                 }
                 ButtonAction::Menu => {
-                    player.in_dialogue = false;
-                    self.requested_state = Some(GameStateType::HomePageState);
+                    self.menu_request = Some(DialogueMenuRequest::ReturnToTitle);
                 }
                 ButtonAction::Skip => self.skip_to_last_dialogue(player),
                 ButtonAction::Auto => {
@@ -421,34 +453,11 @@ impl GameState for DialogueState {
         if let Some(dialogue_sequence) = &self.current_dialogue_sequence {
             let current_dialogue = &dialogue_sequence.dialogues[self.current_dialogue_index];
 
-            if let Some(choice_menu) = &current_dialogue.choice_menu {
+            if current_dialogue.choice_menu.is_some() {
                 // Resolve the clicked choice from the CLICK position, not stored hover state,
                 // so dev-api synthesized clicks (no cursor motion) select the right choice.
                 if let Some(selected_choice_index) = self.choice_index_at(ctx, player, x, y) {
-                    let selected_choice = choice_menu.choices[selected_choice_index].clone();
-
-                    // A locked option is visible but not selectable.
-                    if option_locked(&selected_choice, player) {
-                        return Ok(());
-                    }
-                    crate::seen_history::mark_choice_picked(crate::seen_history::choice_id(
-                        &self.dialogue_file_path,
-                        &selected_choice.text,
-                    ));
-
-                    // The picked option's line comes in like any forward step (its consequences
-                    // apply on arrival; Back returns to the menu and undoes them).
-                    let menu_index = self.current_dialogue_index;
-                    self.transition_from_dialogue_index = Some(menu_index);
-                    match self.choose_option(selected_choice_index, player) {
-                        Some(next) => {
-                            self.current_dialogue_index = next;
-                            self.reset_reveal();
-                            self.present_forward_transition(menu_index, player);
-                        }
-                        None => self.finish_sequence(player),
-                    }
-                    self.dirty = true;
+                    self.pick_choice(selected_choice_index, player);
                     return Ok(());
                 }
             } else {
@@ -467,6 +476,36 @@ impl GameState for DialogueState {
             }
         }
 
+        Ok(())
+    }
+
+    // Wheel away from the user rolls back one line per notch (trackpads deliver fractions,
+    // accumulated here); with the history open it scrolls the history instead.
+    fn mouse_wheel_event(
+        &mut self,
+        _ctx: &mut Context,
+        _x: f32,
+        y: f32,
+        player: &mut Player,
+    ) -> GameResult {
+        if y.signum() != self.wheel_accumulator.signum() {
+            self.wheel_accumulator = 0.0;
+        }
+        self.wheel_accumulator += y;
+        while self.wheel_accumulator.abs() >= 1.0 {
+            let up = self.wheel_accumulator > 0.0;
+            self.wheel_accumulator -= self.wheel_accumulator.signum();
+            if self.backlog_open {
+                self.backlog_scroll = if up {
+                    (self.backlog_scroll + 1).min(self.backlog.len().saturating_sub(1))
+                } else {
+                    self.backlog_scroll.saturating_sub(1)
+                };
+            } else if up && !self.changing_name {
+                self.go_back_dialogue(player)?;
+            }
+            self.dirty = true;
+        }
         Ok(())
     }
 
@@ -557,6 +596,10 @@ impl GameState for DialogueState {
         self.take_menu_request()
     }
 
+    fn observe_voice_playing(&mut self, playing: bool) {
+        self.voice_playing = playing;
+    }
+
     fn request_ui_change(&mut self) -> Option<UIChange> {
         //let movie_scenes = self.movie_scenes.take(); // Use take() to get and clear the value
 
@@ -599,5 +642,49 @@ impl GameState for DialogueState {
 
     fn take_outcome_reveal(&mut self) -> Option<OutcomeReveal> {
         self.outcome_reveal.take()
+    }
+}
+
+/// What a key does on a choice menu whose pickable options are `options` (in screen order).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ChoiceKey {
+    Highlight(usize),
+    Pick(usize),
+}
+
+pub(crate) fn choice_key_action(
+    options: &[usize],
+    highlighted: Option<usize>,
+    key: KeyCode,
+) -> Option<ChoiceKey> {
+    if options.is_empty() {
+        return None;
+    }
+    let position = highlighted.and_then(|selected| options.iter().position(|&o| o == selected));
+    let digit = match key {
+        KeyCode::Key1 | KeyCode::Numpad1 => Some(0),
+        KeyCode::Key2 | KeyCode::Numpad2 => Some(1),
+        KeyCode::Key3 | KeyCode::Numpad3 => Some(2),
+        KeyCode::Key4 | KeyCode::Numpad4 => Some(3),
+        KeyCode::Key5 | KeyCode::Numpad5 => Some(4),
+        KeyCode::Key6 | KeyCode::Numpad6 => Some(5),
+        KeyCode::Key7 | KeyCode::Numpad7 => Some(6),
+        KeyCode::Key8 | KeyCode::Numpad8 => Some(7),
+        KeyCode::Key9 | KeyCode::Numpad9 => Some(8),
+        _ => None,
+    };
+    match key {
+        KeyCode::Up => Some(ChoiceKey::Highlight(
+            options[position.map_or(options.len() - 1, |at| {
+                (at + options.len() - 1) % options.len()
+            })],
+        )),
+        KeyCode::Down => Some(ChoiceKey::Highlight(
+            options[position.map_or(0, |at| (at + 1) % options.len())],
+        )),
+        KeyCode::Space | KeyCode::Return => position.map(|at| ChoiceKey::Pick(options[at])),
+        _ => digit
+            .and_then(|index| options.get(index))
+            .map(|&option| ChoiceKey::Pick(option)),
     }
 }

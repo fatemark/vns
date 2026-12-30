@@ -545,7 +545,9 @@ fn reject_immediate_cycles(script: &MessageScript) -> Result<(), String> {
 }
 
 fn load_script(id: &str) -> Result<MessageScript, String> {
-    let path = script_path(id)?;
+    let path = std::path::PathBuf::from(crate::i18n::localized_script_path(
+        &script_path(id)?.to_string_lossy(),
+    ));
     let source =
         std::fs::read_to_string(&path).map_err(|error| format!("{}: {}", path.display(), error))?;
     compile_source(id, &source).map_err(|error| format!("{}: {}", path.display(), error))

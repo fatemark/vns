@@ -246,7 +246,6 @@ impl MainState {
                 }
                 self.movie_playing_state.current_movie = Some(movie);
                 self.movie_playing_state.playing_movie = true;
-                self.movie_playing_state.movie_playback_speed = 1.0;
                 self.movie_playing_state.update_movie_after_reverse_flag = false;
                 if let Some((audio_path, looped)) = embedded_audio {
                     self.start_embedded_movie_audio(ctx, &audio_path, looped);

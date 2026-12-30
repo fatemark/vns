@@ -438,6 +438,107 @@ pub(crate) fn collect_runtime_asset_paths(
     references
 }
 
+// Duplicate labels and jumps to labels that do not exist. The runtime would fall through a
+// missing target with only a log line, so both are errors wherever scripts are checked.
+fn label_errors(path: &Path, sequence: &DialogueSequence) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut labels = std::collections::HashSet::new();
+    for dialogue in &sequence.dialogues {
+        if let Some(label) = &dialogue.label {
+            if !labels.insert(label.clone()) {
+                errors.push(format!("{}: duplicate label '{}'", path.display(), label));
+            }
+        }
+    }
+    for dialogue in &sequence.dialogues {
+        for jump in line_jumps(dialogue) {
+            if let Some(target) = jump.target.label() {
+                if !labels.contains(target) {
+                    errors.push(format!(
+                        "{}: jump target '{}' does not exist",
+                        path.display(),
+                        target
+                    ));
+                }
+            }
+        }
+    }
+    errors
+}
+
+// What a reader sees around a line: background, who is on stage, and where it takes place.
+type SceneSignature<'a> = (
+    Option<&'a str>,
+    Vec<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
+fn scene_signature(line: &Dialogue) -> SceneSignature<'_> {
+    (
+        line.background.as_deref(),
+        line.displayed_characters
+            .iter()
+            .flatten()
+            .map(|character| character.name.as_str())
+            .collect(),
+        line.new_building.as_deref(),
+        line.new_location.as_deref(),
+    )
+}
+
+// Scene state is fixed while parsing, in file order: a labeled line inherits background, cast
+// and place from the text written above it, not from the line that jumped to it. When nothing
+// is set after the `$label` and the jumping line shows a different scene, the reader sees the
+// scene change to whatever the preceding (usually unrelated) branch left behind.
+pub(crate) fn inherited_scene_warnings(path: &Path, sequence: &DialogueSequence) -> Vec<String> {
+    let dialogues = &sequence.dialogues;
+    let mut warnings = Vec::new();
+    for (source_index, source) in dialogues.iter().enumerate() {
+        for jump in line_jumps(source) {
+            let Some(label) = jump.target.label() else {
+                continue;
+            };
+            let Some(target) = dialogues
+                .iter()
+                .position(|line| line.label.as_deref() == Some(label))
+            else {
+                continue;
+            };
+            if target == 0 || target == source_index + 1 {
+                continue;
+            }
+            let target_scene = scene_signature(&dialogues[target]);
+            let inherited = target_scene == scene_signature(&dialogues[target - 1]);
+            if inherited && scene_signature(source) != target_scene {
+                warnings.push(format!(
+                    "{}: the jump from \"{}\" to '{}' shows the background/cast written above `$label {}` in the file, not the jumping line's; set the scene after the label if that is not intended",
+                    path.display(),
+                    source.text,
+                    label,
+                    label
+                ));
+            }
+        }
+    }
+    warnings
+}
+
+/// The startup gate: every script must parse and every jump must resolve. Cheap enough to run
+/// on each launch (no asset checks), so a broken script is reported before play instead of
+/// when a player reaches that scene.
+pub fn check_dialogue_structure(root: impl AsRef<Path>, player: &Player) -> Vec<String> {
+    let mut errors = Vec::new();
+    for path in dialogue_script_paths(root) {
+        let mut movies = Vec::new();
+        match DialogueSequence::from_file(&path.to_string_lossy(), player, &mut movies) {
+            Ok(sequence) => errors.extend(label_errors(&path, &sequence)),
+            Err(error) => errors.push(error.to_string()),
+        }
+    }
+    errors
+}
+
 // Full structural linter behind `game --lint`: parse errors, unknown directives, malformed
 // arguments, duplicate labels and unresolved jump targets remain fatal. Missing presentation
 // assets are warnings here because dialogue can be authored before final art arrives and the
@@ -462,29 +563,14 @@ pub fn lint_dialogue_scripts(root: impl AsRef<Path>, player: &Player) -> LintRep
             }
         };
 
+        report.warnings.extend(sequence.warnings.iter().cloned());
+
         // Labels and jumps.
-        let mut labels = std::collections::HashSet::new();
+        report.errors.extend(label_errors(path, &sequence));
+        report
+            .warnings
+            .extend(inherited_scene_warnings(path, &sequence));
         for dialogue in &sequence.dialogues {
-            if let Some(label) = &dialogue.label {
-                if !labels.insert(label.clone()) {
-                    report
-                        .errors
-                        .push(format!("{}: duplicate label '{}'", path.display(), label));
-                }
-            }
-        }
-        for dialogue in &sequence.dialogues {
-            for jump in line_jumps(dialogue) {
-                if let Some(target) = jump.target.label() {
-                    if !labels.contains(target) {
-                        report.errors.push(format!(
-                            "{}: jump target '{}' does not exist",
-                            path.display(),
-                            target
-                        ));
-                    }
-                }
-            }
             // An unconditional jump followed by more directives on the same line: those
             // directives still run (everything written after a line runs when leaving it,
             // before its jumps are taken), which is rarely what the order on the page suggests.
@@ -612,15 +698,76 @@ pub fn lint_dialogue_scripts(root: impl AsRef<Path>, player: &Player) -> LintRep
         }
     }
 
+    for language in crate::i18n::available_languages() {
+        let (errors, warnings) = translation_problems(&paths, &language, player);
+        report.errors.extend(errors);
+        report.warnings.extend(warnings);
+    }
+
     report.warnings.sort();
     report.warnings.dedup();
     report
+}
+
+// The shape saves and the seen-text history rely on: labels, line count, and each menu's
+// option count, in order.
+fn script_structure(sequence: &DialogueSequence) -> Vec<(Option<&str>, Option<usize>)> {
+    sequence
+        .dialogues
+        .iter()
+        .map(|line| {
+            (
+                line.label.as_deref(),
+                line.choice_menu.as_ref().map(|menu| menu.choices.len()),
+            )
+        })
+        .collect()
+}
+
+// A translation is read in place of its script, so it must parse and keep the script's
+// structure; otherwise a save made in one language resumes on the wrong line in another.
+fn translation_problems(
+    paths: &[std::path::PathBuf],
+    language: &str,
+    player: &Player,
+) -> (Vec<String>, Vec<String>) {
+    let (mut errors, mut warnings) = (Vec::new(), Vec::new());
+    for path in paths {
+        let Some(translated) = crate::i18n::translated_path(path, language).filter(|p| p.is_file())
+        else {
+            continue;
+        };
+        let mut movies = Vec::new();
+        let translated_sequence =
+            match DialogueSequence::from_file(&translated.to_string_lossy(), player, &mut movies) {
+                Ok(sequence) => sequence,
+                Err(error) => {
+                    errors.push(error.to_string());
+                    continue;
+                }
+            };
+        let Ok(original) =
+            DialogueSequence::from_file(&path.to_string_lossy(), player, &mut Vec::new())
+        else {
+            continue;
+        };
+        if script_structure(&original) != script_structure(&translated_sequence) {
+            warnings.push(format!(
+                "{}: does not keep the structure of {} (labels, lines or choices differ); saves made in one language will resume on the wrong line in the other",
+                translated.display(),
+                path.display()
+            ));
+        }
+    }
+    (errors, warnings)
 }
 
 pub struct PlaythroughReport {
     pub files: usize,
     pub paths_walked: usize,
     pub errors: Vec<String>,
+    // Coverage limits worth knowing about (unreached lines, truncated walks); not failures.
+    pub notes: Vec<String>,
 }
 
 // Headless playthrough behind `game --playthrough`: walks every script the way the runtime
@@ -637,6 +784,7 @@ pub fn headless_playthrough(root: impl AsRef<Path>, player: &Player) -> Playthro
         files: paths.len(),
         paths_walked: 0,
         errors: Vec::new(),
+        notes: Vec::new(),
     };
 
     for path in &paths {
@@ -670,6 +818,7 @@ pub fn headless_playthrough(root: impl AsRef<Path>, player: &Player) -> Playthro
             vec![(CallFrame::line(0), player.clone(), Vec::new())];
         let mut file_paths = 0usize;
         let mut budget_exhausted = false;
+        let mut visited = vec![false; dialogues.len()];
 
         // Scripts under dialogues/quest/<owner>/<quest id>/ run as that quest's steps.
         let quest = quest_context_for(path);
@@ -697,6 +846,7 @@ pub fn headless_playthrough(root: impl AsRef<Path>, player: &Player) -> Playthro
             );
             let mut steps = 0usize;
             while let Some(index) = current {
+                visited[index] = true;
                 steps += 1;
                 if steps > MAX_STEPS_PER_PATH {
                     report.errors.push(format!(
@@ -763,12 +913,25 @@ pub fn headless_playthrough(root: impl AsRef<Path>, player: &Player) -> Playthro
         }
 
         if budget_exhausted {
-            println!(
-                "note: {} has more than {} branch combinations; walked the first {}",
+            report.notes.push(format!(
+                "{} has more than {} branch combinations; walked the first {}",
                 path.display(),
                 MAX_PATHS_PER_FILE,
                 MAX_PATHS_PER_FILE
-            );
+            ));
+        } else {
+            // Conditional jumps are taken the way the new-game player takes them, so lines behind
+            // conditions on state from other scripts are never walked. Say so instead of
+            // implying full coverage.
+            let unreached = visited.iter().filter(|seen| !**seen).count();
+            if unreached > 0 {
+                report.notes.push(format!(
+                    "{}: {} of {} lines not reached with the new-game player (behind conditions this walk cannot satisfy)",
+                    path.display(),
+                    unreached,
+                    dialogues.len()
+                ));
+            }
         }
         report.paths_walked += file_paths;
     }

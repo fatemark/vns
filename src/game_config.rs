@@ -389,6 +389,10 @@ pub struct PresentationConfig {
     pub logical_height: f32,
     pub fonts: HashMap<String, String>,
     pub stats_font: String,
+    // The font every engine font name a game does not register stands in for (see
+    // ENGINE_FONTS); `stats_font` when absent.
+    #[serde(default)]
+    pub fallback_font: Option<String>,
     pub homepage: HomepagePresentation,
     // Startup splash sequence; absent or empty means the game boots straight to the home page.
     #[serde(default)]
@@ -425,6 +429,8 @@ pub struct PresentationConfig {
     pub development_actions: Vec<DevelopmentActionPresentation>,
     pub editor_defaults: EditorDefaults,
     pub world_menu: WorldMenuPresentation,
+    #[serde(default)]
+    pub ui_theme: UiThemePresentation,
     // Overrides for the engine's own UI text, by key (see ui_text.rs for every key and its
     // English default). This is also how a game is translated.
     #[serde(default)]
@@ -478,6 +484,20 @@ pub struct HomepagePresentation {
     pub button_text_size: f32,
     #[serde(default = "default_home_button_text_color")]
     pub button_text_color: [f32; 4],
+    #[serde(default)]
+    pub button_tint_top: Option<[f32; 4]>,
+    #[serde(default)]
+    pub button_tint_bottom: Option<[f32; 4]>,
+    #[serde(default)]
+    pub button_hover_tint_top: Option<[f32; 4]>,
+    #[serde(default)]
+    pub button_hover_tint_bottom: Option<[f32; 4]>,
+    #[serde(default)]
+    pub button_border_color: Option<[f32; 4]>,
+    #[serde(default)]
+    pub button_hover_border_color: Option<[f32; 4]>,
+    #[serde(default)]
+    pub button_blur: Option<f32>,
 }
 
 // A drawn title line, positioned in the same logical space as `button_layout`
@@ -529,8 +549,7 @@ pub struct SplashPresentation {
     pub screens: Vec<SplashScreenConfig>,
 }
 
-// Externally tagged (`{"image": {...}}` / `{"movie": {...}}`) so the compiled-config bincode
-// cache can round-trip these; internal `kind` tags cannot.
+// Externally tagged in JSON: `{"image": {...}}` / `{"movie": {...}}`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SplashScreenConfig {
@@ -672,8 +691,7 @@ pub struct DialogueThemeConfig {
     pub layout: Option<crate::settings::DialogueLayoutConfig>,
 }
 
-// Externally tagged (`{"rect": {...}}`, or just `"none"` for variants without options) so the
-// compiled-config bincode cache can round-trip these; internal `kind` tags cannot.
+// Externally tagged in JSON: `{"rect": {...}}`, or just `"none"` for variants without options.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum DialogueThemeBackground {
@@ -860,6 +878,276 @@ pub struct WorldMenuPresentation {
     pub menu_height: f32,
     pub exit_button_width: f32,
     pub exit_button_height: f32,
+    #[serde(default)]
+    pub gateway_labels: GatewayLabelPresentation,
+    #[serde(default)]
+    pub navigation: WorldNavigationPresentation,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudPresentationStyle {
+    #[default]
+    Bars,
+    CompactChips,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MinimizedPhoneStyle {
+    #[default]
+    Peek,
+    Button,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiThemePresentation {
+    pub hud_style: HudPresentationStyle,
+    pub minimized_phone_style: MinimizedPhoneStyle,
+    pub minimized_phone_label: Option<String>,
+    pub panel_color: [f32; 4],
+    pub panel_border_color: [f32; 4],
+    pub card_color: [f32; 4],
+    pub card_hover_color: [f32; 4],
+    pub card_border_color: [f32; 4],
+    pub card_hover_border_color: [f32; 4],
+    pub accent_color: [f32; 4],
+    pub danger_color: [f32; 4],
+    pub danger_border_color: [f32; 4],
+    pub text_primary: [f32; 4],
+    pub text_secondary: [f32; 4],
+}
+
+impl Default for UiThemePresentation {
+    fn default() -> Self {
+        Self {
+            hud_style: HudPresentationStyle::Bars,
+            minimized_phone_style: MinimizedPhoneStyle::Peek,
+            minimized_phone_label: None,
+            panel_color: [0.06, 0.08, 0.13, 0.96],
+            panel_border_color: [0.88, 0.74, 0.44, 0.68],
+            card_color: [0.10, 0.13, 0.21, 0.94],
+            card_hover_color: [0.17, 0.22, 0.33, 0.98],
+            card_border_color: [0.84, 0.74, 0.50, 0.34],
+            card_hover_border_color: [0.98, 0.84, 0.46, 0.92],
+            accent_color: [0.96, 0.82, 0.46, 1.0],
+            danger_color: [0.58, 0.15, 0.17, 0.96],
+            danger_border_color: [0.95, 0.48, 0.48, 0.82],
+            text_primary: [0.98, 0.96, 0.91, 1.0],
+            text_secondary: [0.76, 0.74, 0.70, 1.0],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldNavigationMode {
+    #[default]
+    Gateways,
+    Bar,
+    Drawer,
+    PreviewDrawer,
+    PreviewCards,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldNavigationDockStyle {
+    #[default]
+    Tray,
+    FloatingPills,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldNavigationTitlePosition {
+    #[default]
+    TopCenter,
+    TopLeft,
+    InDock,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorldNavigationDrawerAnchor {
+    #[default]
+    BottomRight,
+    BottomCenter,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorldNavigationPresentation {
+    pub mode: WorldNavigationMode,
+    pub dock_style: WorldNavigationDockStyle,
+    pub title_position: WorldNavigationTitlePosition,
+    pub drawer_anchor: WorldNavigationDrawerAnchor,
+    pub collapsible: bool,
+    pub show_location_title: bool,
+    pub show_time_badge: bool,
+    pub show_icons: bool,
+    pub show_character_initials: bool,
+    pub avoid_phone: bool,
+    pub location_names: HashMap<String, String>,
+    pub drawer_label: String,
+    pub drawer_header_title: String,
+    pub card_width_ratio: f32,
+    pub card_columns: usize,
+    pub card_corner_radius: f32,
+    pub overworld_exit_label: Option<String>,
+    pub back_prefix: String,
+    pub deduplicate_exit_gateway: bool,
+    pub show_quest_badges: bool,
+    pub show_character_badges: bool,
+    pub propagate_badges: bool,
+    pub font: Option<String>,
+    pub font_size_ratio: f32,
+    pub title_font_size_ratio: f32,
+    pub max_width_ratio: f32,
+    pub bottom_margin_ratio: f32,
+    pub dock_padding_x: f32,
+    pub dock_padding_y: f32,
+    pub pill_padding_x: f32,
+    pub pill_padding_y: f32,
+    pub pill_gap_x: f32,
+    pub pill_gap_y: f32,
+    pub dock_corner_radius: f32,
+    pub pill_corner_radius: f32,
+    pub dock_color: [f32; 4],
+    pub dock_border_color: [f32; 4],
+    pub dock_border_width: f32,
+    pub pill_color: [f32; 4],
+    pub pill_hover_color: [f32; 4],
+    pub pill_border_color: [f32; 4],
+    pub pill_hover_border_color: [f32; 4],
+    pub pill_border_width: f32,
+    pub exit_pill_color: [f32; 4],
+    pub exit_pill_hover_color: [f32; 4],
+    pub exit_border_color: [f32; 4],
+    pub sleep_pill_color: [f32; 4],
+    pub sleep_pill_hover_color: [f32; 4],
+    pub sleep_border_color: [f32; 4],
+    pub text_color: [f32; 4],
+    pub title_color: [f32; 4],
+    pub quest_badge_color: [f32; 4],
+    pub gloss: f32,
+    pub glass_blur: f32,
+    pub pill_glass_blur: f32,
+    pub glass_refraction: f32,
+    pub glass_saturation: f32,
+}
+
+impl Default for WorldNavigationPresentation {
+    fn default() -> Self {
+        Self {
+            mode: WorldNavigationMode::Gateways,
+            dock_style: WorldNavigationDockStyle::Tray,
+            title_position: WorldNavigationTitlePosition::TopCenter,
+            drawer_anchor: WorldNavigationDrawerAnchor::BottomRight,
+            collapsible: true,
+            show_location_title: true,
+            show_time_badge: true,
+            show_icons: true,
+            show_character_initials: true,
+            avoid_phone: true,
+            location_names: HashMap::new(),
+            drawer_label: "Locations".to_string(),
+            drawer_header_title: "Choose Destination".to_string(),
+            card_width_ratio: 0.132,
+            card_columns: 4,
+            card_corner_radius: 14.0,
+            overworld_exit_label: None,
+            back_prefix: "Back: ".to_string(),
+            deduplicate_exit_gateway: true,
+            show_quest_badges: true,
+            show_character_badges: true,
+            propagate_badges: true,
+            font: None,
+            font_size_ratio: 0.0185,
+            title_font_size_ratio: 0.0180,
+            max_width_ratio: 0.84,
+            bottom_margin_ratio: 0.022,
+            dock_padding_x: 10.0,
+            dock_padding_y: 8.0,
+            pill_padding_x: 15.0,
+            pill_padding_y: 8.5,
+            pill_gap_x: 8.0,
+            pill_gap_y: 7.0,
+            dock_corner_radius: 26.0,
+            pill_corner_radius: 999.0,
+            dock_color: [0.04, 0.07, 0.14, 0.62],
+            dock_border_color: [0.96, 0.86, 0.64, 0.34],
+            dock_border_width: 1.2,
+            pill_color: [0.07, 0.11, 0.21, 0.72],
+            pill_hover_color: [0.26, 0.20, 0.11, 0.84],
+            pill_border_color: [0.86, 0.90, 1.00, 0.24],
+            pill_hover_border_color: [1.00, 0.86, 0.48, 0.92],
+            pill_border_width: 1.1,
+            exit_pill_color: [0.06, 0.21, 0.34, 0.76],
+            exit_pill_hover_color: [0.11, 0.34, 0.52, 0.88],
+            exit_border_color: [0.54, 0.84, 1.00, 0.56],
+            sleep_pill_color: [0.17, 0.11, 0.31, 0.78],
+            sleep_pill_hover_color: [0.28, 0.18, 0.48, 0.88],
+            sleep_border_color: [0.84, 0.70, 1.00, 0.56],
+            text_color: [0.99, 0.97, 0.93, 1.0],
+            title_color: [0.97, 0.84, 0.54, 1.0],
+            quest_badge_color: [1.00, 0.78, 0.20, 1.0],
+            gloss: 0.045,
+            glass_blur: 16.0,
+            pill_glass_blur: 7.5,
+            glass_refraction: 9.0,
+            glass_saturation: 1.22,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayLabelAnchor {
+    #[default]
+    AboveGateway,
+    BottomRight,
+    BottomCenter,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GatewayLabelPresentation {
+    pub enabled: bool,
+    pub overworld_only: bool,
+    pub humanize_fallback: bool,
+    pub anchor: GatewayLabelAnchor,
+    pub font: Option<String>,
+    pub font_size_ratio: f32,
+    pub text_color: [f32; 4],
+    pub background_color: [f32; 4],
+    pub border_color: [f32; 4],
+    pub border_width: f32,
+    pub corner_radius: f32,
+    pub padding_x: f32,
+    pub padding_y: f32,
+}
+
+impl Default for GatewayLabelPresentation {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            overworld_only: false,
+            humanize_fallback: true,
+            anchor: GatewayLabelAnchor::AboveGateway,
+            font: None,
+            font_size_ratio: 0.030,
+            text_color: [0.98, 0.96, 0.90, 1.0],
+            background_color: [0.05, 0.07, 0.12, 0.88],
+            border_color: [0.92, 0.78, 0.48, 0.65],
+            border_width: 2.0,
+            corner_radius: 10.0,
+            padding_x: 16.0,
+            padding_y: 8.0,
+        }
+    }
 }
 
 
@@ -1064,6 +1352,9 @@ pub struct TuningConfig {
     pub exit_locked_message: String,
     pub auto_delay_min: f32,
     pub auto_delay_max: f32,
+    // Extra auto-advance wait per visible character, so long lines stay up long enough to read.
+    #[serde(default = "default_auto_advance_seconds_per_character")]
+    pub auto_advance_seconds_per_character: f32,
     pub text_speed_max: f32,
     #[serde(default)]
     pub character_blend: CharacterBlendTuning,
@@ -1097,6 +1388,48 @@ impl Default for CharacterBlendTuning {
 
 fn default_days_per_week() -> u8 {
     7
+}
+
+fn default_auto_advance_seconds_per_character() -> f32 {
+    0.02
+}
+
+/// Font names the engine's own screens (menus, phone, HUD, dialogue defaults) draw with. A game
+/// may register any of them under `presentation.fonts` to restyle those screens; every one it
+/// leaves out is registered as an alias of the fallback font, so a missing name can never fail
+/// a draw.
+pub(crate) const ENGINE_FONTS: &[&str] = &[
+    "HostGroteskBold",
+    "HostGroteskBoldExtra",
+    "HostGroteskBoldLight",
+    "HostGroteskBoldRegular",
+    "HostGroteskLightItalic",
+    "MeowScript",
+    "acme-regular",
+];
+
+impl PresentationConfig {
+    pub fn fallback_font(&self) -> &str {
+        self.fallback_font.as_deref().unwrap_or(&self.stats_font)
+    }
+
+    /// `(name, font file)` for every font name in `wanted` the game did not register, each
+    /// pointing at the fallback font's file.
+    pub fn font_aliases<'a>(
+        &self,
+        wanted: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<(String, String)> {
+        let Some(fallback_path) = self.fonts.get(self.fallback_font()) else {
+            return Vec::new();
+        };
+        let mut aliases: Vec<(String, String)> = Vec::new();
+        for name in wanted {
+            if !self.fonts.contains_key(name) && !aliases.iter().any(|(known, _)| known == name) {
+                aliases.push((name.to_string(), fallback_path.clone()));
+            }
+        }
+        aliases
+    }
 }
 
 pub fn initialize() -> Result<&'static GameConfig, String> {
@@ -1481,13 +1814,24 @@ pub fn quest_dialogue(owner: &str, quest_id: i32, step_id: i32) -> String {
         .iter()
         .find(|quest| quest.owner.eq_ignore_ascii_case(owner) && quest.id == quest_id)
         .and_then(|quest| quest.steps.iter().find(|step| step.id == step_id))
-        .and_then(|step| step.dialogue.clone())
+        .and_then(|step| step.dialogue.as_deref())
+        .map(quest_step_script_path)
         .unwrap_or_else(|| {
             crate::paths::game_path_string(format!(
                 "dialogues/quest/{}/{}/{}.txt",
                 owner, quest_id, step_id
             ))
         })
+}
+
+// A quest step's explicit `dialogue` path is relative to the game root like every other path
+// in the configuration (a legacy `resources/` prefix is accepted); absolute paths stay as given.
+fn quest_step_script_path(path: &str) -> String {
+    if Path::new(path).is_absolute() {
+        path.to_string()
+    } else {
+        crate::paths::game_path_string(path)
+    }
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
@@ -1585,8 +1929,30 @@ fn validate_color(color: [f32; 4], label: &str, errors: &mut Vec<String>) {
 
 fn validate(config: &GameConfig) -> Result<(), String> {
     let mut errors = Vec::new();
-    let periods = config.tuning.time_period_count;
-    validate_ambience_config(&config.ambience, periods, &mut errors);
+    validate_ambience_config(
+        &config.ambience,
+        config.tuning.time_period_count,
+        &mut errors,
+    );
+    let resource_ids = validate_resources_and_stats(config, &mut errors);
+    let character_ids = validate_characters(config, &mut errors);
+    validate_world(config, &resource_ids, &character_ids, &mut errors);
+    validate_rewards_and_inventory(config, &mut errors);
+    validate_fonts_and_themes(config, &mut errors);
+    validate_homepage_and_splash(config, &mut errors);
+    validate_ui_assets_and_actions(config, &mut errors);
+    validate_audio(config, &mut errors);
+    validate_layout_and_tuning(config, &mut errors);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+// Declared resources (money, energy, ...) and character stats, and every reference to them
+// outside the world/quest files. Returns the resource ids for the quest checks.
+fn validate_resources_and_stats(config: &GameConfig, errors: &mut Vec<String>) -> HashSet<String> {
     let mut resource_ids: HashSet<String> = HashSet::new();
     for resource in &config.presentation.resources {
         if !is_simple_id(&resource.id.to_ascii_lowercase()) {
@@ -1601,22 +1967,22 @@ fn validate(config: &GameConfig) -> Result<(), String> {
                 resource.id
             ));
         }
-        validate_asset(&resource.icon, "presentation.json", &mut errors);
+        validate_asset(&resource.icon, "presentation.json", errors);
         validate_color(
             resource.primary_color,
             &format!("presentation.json: resource '{}' primary", resource.id),
-            &mut errors,
+            errors,
         );
         validate_color(
             resource.secondary_color,
             &format!("presentation.json: resource '{}' secondary", resource.id),
-            &mut errors,
+            errors,
         );
         validate_reward_randomization(
             &format!("resource '{}'", resource.id),
             resource.random_range,
             resource.chance_curve,
-            &mut errors,
+            errors,
         );
         if let (Some(min), Some(max)) = (resource.min, resource.max) {
             if min > max {
@@ -1673,13 +2039,13 @@ fn validate(config: &GameConfig) -> Result<(), String> {
         validate_color(
             stat.color,
             &format!("presentation.json: stat '{}'", stat.id),
-            &mut errors,
+            errors,
         );
         validate_reward_randomization(
             &format!("stat '{}'", stat.id),
             stat.random_range,
             stat.chance_curve,
-            &mut errors,
+            errors,
         );
         validate_asset(
             &asset(
@@ -1687,7 +2053,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
                 &stat.id.to_lowercase(),
             ),
             "presentation.json",
-            &mut errors,
+            errors,
         );
     }
     for character in &config.characters.characters {
@@ -1700,6 +2066,11 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             }
         }
     }
+    resource_ids
+}
+
+// characters.json and new_game.json naming rules; returns the character ids.
+fn validate_characters(config: &GameConfig, errors: &mut Vec<String>) -> HashSet<String> {
     for rule in &config.new_game.word_rules {
         if !config.new_game.words.contains_key(&rule.word) {
             errors.push(format!(
@@ -1720,7 +2091,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
     crate::minigame::validate_definitions(
         config.minigames.as_slice(),
         &config.new_game.script_variables,
-        &mut errors,
+        errors,
     );
     for (name, factor) in &config.characters.height_factors {
         if name.trim().is_empty()
@@ -1776,6 +2147,17 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             ));
         }
     }
+    ids
+}
+
+// Time periods, locations, the overworld, phone apps, quests and gateways.
+fn validate_world(
+    config: &GameConfig,
+    resource_ids: &HashSet<String>,
+    ids: &HashSet<String>,
+    errors: &mut Vec<String>,
+) {
+    let periods = config.tuning.time_period_count;
     if config.new_game.time >= periods {
         errors.push(format!(
             "new_game.json: time must be 0..{} (tuning.json time_period_count)",
@@ -1825,7 +2207,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             ));
         }
     }
-    crate::overworld::validate(config, &mut errors);
+    crate::overworld::validate(config, errors);
     for id in &config.new_game.known_characters {
         if !ids.contains(&id.to_lowercase()) {
             errors.push(format!("new_game.json: unknown known_character '{}'", id));
@@ -1932,12 +2314,16 @@ fn validate(config: &GameConfig) -> Result<(), String> {
                     location.display()
                 ));
             }
-            let dialogue = step.dialogue.clone().unwrap_or_else(|| {
-                crate::paths::game_path_string(format!(
-                    "dialogues/quest/{}/{}/{}.txt",
-                    quest.owner, quest.id, step.id
-                ))
-            });
+            let dialogue = step
+                .dialogue
+                .as_deref()
+                .map(quest_step_script_path)
+                .unwrap_or_else(|| {
+                    crate::paths::game_path_string(format!(
+                        "dialogues/quest/{}/{}/{}.txt",
+                        quest.owner, quest.id, step.id
+                    ))
+                });
             if !Path::new(&dialogue).is_file() {
                 errors.push(format!(
                     "quests: quest {}/{} step {} dialogue does not exist: {}",
@@ -1969,6 +2355,10 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             config.world_rules.dev_preview_character
         ));
     }
+}
+
+// Logical canvas, reward rarity tiers and inventory items.
+fn validate_rewards_and_inventory(config: &GameConfig, errors: &mut Vec<String>) {
     if config.presentation.logical_width <= 0.0 || config.presentation.logical_height <= 0.0 {
         errors.push("presentation.json: logical dimensions must be positive".into());
     }
@@ -1997,7 +2387,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
         validate_color(
             tier.color,
             &format!("presentation.json: rarity tier '{}'", tier.id),
-            &mut errors,
+            errors,
         );
     }
     if !has_base_rarity {
@@ -2020,7 +2410,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
                 item.id
             ));
         }
-        validate_asset(&item.icon, "presentation.json", &mut errors);
+        validate_asset(&item.icon, "presentation.json", errors);
     }
     for item in &config.new_game.inventory {
         if !inventory_item_ids.contains(&item.item.trim().to_ascii_lowercase()) {
@@ -2030,11 +2420,103 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             ));
         }
     }
+}
+
+// Fonts, dialogue boxes and dialogue themes.
+fn validate_fonts_and_themes(config: &GameConfig, errors: &mut Vec<String>) {
     for path in config.presentation.fonts.values() {
-        validate_asset(path, "presentation.json", &mut errors);
+        validate_asset(path, "presentation.json", errors);
+    }
+    if !config
+        .presentation
+        .fonts
+        .contains_key(&config.presentation.stats_font)
+    {
+        errors.push(format!(
+            "presentation.json: stats_font '{}' is not one of the declared fonts",
+            config.presentation.stats_font
+        ));
+    }
+    if let Some(fallback) = &config.presentation.fallback_font {
+        if !config.presentation.fonts.contains_key(fallback) {
+            errors.push(format!(
+                "presentation.json: fallback_font '{}' is not one of the declared fonts",
+                fallback
+            ));
+        }
+    }
+    let gw_labels = &config.presentation.world_menu.gateway_labels;
+    if let Some(font) = &gw_labels.font {
+        if !config.presentation.fonts.contains_key(font) {
+            errors.push(format!(
+                "presentation.json: world_menu.gateway_labels.font '{}' is not one of the declared fonts",
+                font
+            ));
+        }
+    }
+    if !(gw_labels.font_size_ratio > 0.0 && gw_labels.font_size_ratio <= 0.25) {
+        errors.push(
+            "presentation.json: world_menu.gateway_labels.font_size_ratio must be in (0, 0.25]"
+                .into(),
+        );
+    }
+    let nav = &config.presentation.world_menu.navigation;
+    if let Some(font) = &nav.font {
+        if !config.presentation.fonts.contains_key(font) {
+            errors.push(format!(
+                "presentation.json: world_menu.navigation.font '{}' is not one of the declared fonts",
+                font
+            ));
+        }
+    }
+    if !(nav.font_size_ratio > 0.0 && nav.font_size_ratio <= 0.25) {
+        errors.push(
+            "presentation.json: world_menu.navigation.font_size_ratio must be in (0, 0.25]"
+                .into(),
+        );
+    }
+    if !(nav.title_font_size_ratio > 0.0 && nav.title_font_size_ratio <= 0.25) {
+        errors.push(
+            "presentation.json: world_menu.navigation.title_font_size_ratio must be in (0, 0.25]"
+                .into(),
+        );
+    }
+    if !(0.2..=1.0).contains(&nav.max_width_ratio) {
+        errors.push(
+            "presentation.json: world_menu.navigation.max_width_ratio must be in [0.2, 1.0]"
+                .into(),
+        );
+    }
+    if !nav.glass_blur.is_finite() || !(0.0..=64.0).contains(&nav.glass_blur) {
+        errors.push(
+            "presentation.json: world_menu.navigation.glass_blur must be in [0.0, 64.0]".into(),
+        );
+    }
+    if !nav.pill_glass_blur.is_finite() || !(0.0..=64.0).contains(&nav.pill_glass_blur) {
+        errors.push(
+            "presentation.json: world_menu.navigation.pill_glass_blur must be in [0.0, 64.0]"
+                .into(),
+        );
+    }
+    if !nav.glass_saturation.is_finite() || !(0.0..=3.0).contains(&nav.glass_saturation) {
+        errors.push(
+            "presentation.json: world_menu.navigation.glass_saturation must be in [0.0, 3.0]"
+                .into(),
+        );
+    }
+    if !(0.05..=0.45).contains(&nav.card_width_ratio) {
+        errors.push(
+            "presentation.json: world_menu.navigation.card_width_ratio must be in [0.05, 0.45]"
+                .into(),
+        );
+    }
+    if nav.card_columns == 0 || nav.card_columns > 8 {
+        errors.push(
+            "presentation.json: world_menu.navigation.card_columns must be in 1..=8".into(),
+        );
     }
     for path in config.presentation.dialogue_boxes.values() {
-        validate_asset(path, "presentation.json", &mut errors);
+        validate_asset(path, "presentation.json", errors);
     }
     if !config
         .presentation
@@ -2054,7 +2536,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             path: Some(path), ..
         } = &theme.background
         {
-            validate_asset(path, "presentation.json", &mut errors);
+            validate_asset(path, "presentation.json", errors);
         }
         if let Some(layout) = &theme.layout {
             for font in [&layout.name_font, &layout.text_font, &layout.thought_font] {
@@ -2067,6 +2549,10 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             }
         }
     }
+}
+
+// The title screen and the startup splash sequence.
+fn validate_homepage_and_splash(config: &GameConfig, errors: &mut Vec<String>) {
     let homepage = &config.presentation.homepage;
     // The legacy `button` field is deliberately not validated: it is parsed for compatibility
     // but never rendered, so a stale path in an old config must not block startup.
@@ -2078,12 +2564,12 @@ fn validate(config: &GameConfig) -> Result<(), String> {
     .into_iter()
     .flatten()
     {
-        validate_asset(asset, "presentation.json", &mut errors);
+        validate_asset(asset, "presentation.json", errors);
     }
     validate_color(
         homepage.background_color,
         "presentation.json: homepage background_color",
-        &mut errors,
+        errors,
     );
     if !config.presentation.fonts.contains_key(&homepage.button_font) {
         errors.push(format!(
@@ -2097,7 +2583,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
     validate_color(
         homepage.button_text_color,
         "presentation.json: homepage button_text_color",
-        &mut errors,
+        errors,
     );
     if let Some(title) = &homepage.title {
         if title.text.trim().is_empty() {
@@ -2115,11 +2601,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
         if title.position.iter().any(|value| !value.is_finite()) {
             errors.push("presentation.json: homepage title position must be finite".into());
         }
-        validate_color(
-            title.color,
-            "presentation.json: homepage title",
-            &mut errors,
-        );
+        validate_color(title.color, "presentation.json: homepage title", errors);
     }
     // A requested video rotation must be resolvable at startup: the directory has to exist and
     // hold at least one .webm, otherwise the home page would have nothing to play.
@@ -2167,7 +2649,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
         if screen.path().trim().is_empty() {
             errors.push(format!("{}: path must not be empty", source));
         } else {
-            validate_asset(screen.path(), &source, &mut errors);
+            validate_asset(screen.path(), &source, errors);
         }
         for (value, label) in [
             (screen.fade_in_seconds(), "fade_in_seconds"),
@@ -2211,6 +2693,10 @@ fn validate(config: &GameConfig) -> Result<(), String> {
             }
         }
     }
+}
+
+// Phone and HUD assets, title buttons, the dialogue toolbar and development actions.
+fn validate_ui_assets_and_actions(config: &GameConfig, errors: &mut Vec<String>) {
     let phone_assets = [
         &config.presentation.assets.phone_quick_save,
         &config.presentation.assets.phone_frame,
@@ -2230,12 +2716,12 @@ fn validate(config: &GameConfig) -> Result<(), String> {
         .filter(|_| config.phone.enabled)
         .chain(tile_assets.into_iter().filter(|_| uses_tilemap))
     {
-        validate_asset(asset, "presentation.json", &mut errors);
+        validate_asset(asset, "presentation.json", errors);
     }
     validate_asset(
         &config.presentation.window.icon,
         "presentation.json",
-        &mut errors,
+        errors,
     );
     for template in [
         &config.presentation.assets.stat_icon_template,
@@ -2261,7 +2747,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
         validate_asset(
             &asset(&config.presentation.assets.phone_app_icon_template, id),
             "presentation.json",
-            &mut errors,
+            errors,
         );
     }
     for id in config
@@ -2274,11 +2760,12 @@ fn validate(config: &GameConfig) -> Result<(), String> {
         validate_asset(
             &asset(&config.presentation.assets.top_right_icon_template, id),
             "presentation.json",
-            &mut errors,
+            errors,
         );
     }
-    let homepage_actions: HashSet<&str> =
-        ["continue", "load", "quit", "none"].into_iter().collect();
+    let homepage_actions: HashSet<&str> = ["continue", "new_game", "load", "quit", "none"]
+        .into_iter()
+        .collect();
     let mut homepage_button_ids = HashSet::new();
     for button in &config.presentation.homepage.buttons {
         if !homepage_button_ids.insert(button.id.as_str()) {
@@ -2341,8 +2828,12 @@ fn validate(config: &GameConfig) -> Result<(), String> {
                 action.id
             ));
         }
-        validate_asset(&action.icon, "presentation.json", &mut errors);
+        validate_asset(&action.icon, "presentation.json", errors);
     }
+}
+
+// Music cues, the movie music mix and ambience levels.
+fn validate_audio(config: &GameConfig, errors: &mut Vec<String>) {
     for (id, path) in &config.presentation.music.tracks {
         if !is_simple_id(id) || id == "none" {
             errors.push(format!(
@@ -2350,7 +2841,7 @@ fn validate(config: &GameConfig) -> Result<(), String> {
                 id
             ));
         }
-        validate_asset(path, "presentation.json", &mut errors);
+        validate_asset(path, "presentation.json", errors);
     }
     if config.presentation.music.default != "none"
         && !config
@@ -2416,6 +2907,11 @@ fn validate(config: &GameConfig) -> Result<(), String> {
                 .into(),
         );
     }
+}
+
+// Cutaways, grids, tuning.json timing values, the window and UI text overrides.
+fn validate_layout_and_tuning(config: &GameConfig, errors: &mut Vec<String>) {
+    let periods = config.tuning.time_period_count;
     let cutaway = &config.presentation.cutaway;
     for (name, seconds) in [
         ("hold_seconds", cutaway.hold_seconds),
@@ -2459,6 +2955,10 @@ fn validate(config: &GameConfig) -> Result<(), String> {
     {
         errors.push("tuning.json: auto delay range is invalid".into());
     }
+    if !(0.0..=1.0).contains(&config.tuning.auto_advance_seconds_per_character) {
+        errors
+            .push("tuning.json: auto_advance_seconds_per_character must be between 0 and 1".into());
+    }
     if config.tuning.text_speed_max <= 0.0 {
         errors.push("tuning.json: text_speed_max must be positive".into());
     }
@@ -2481,11 +2981,6 @@ fn validate(config: &GameConfig) -> Result<(), String> {
         && config.tuning.time_period_names.len() != periods as usize
     {
         errors.push("tuning.json: time_period_names must name every time period".into());
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("\n"))
     }
 }
 
@@ -2901,5 +3396,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    // Every font the engine names in code must be in ENGINE_FONTS, or a game that does not ship
+    // it would fail the draw instead of getting the fallback alias.
+    #[test]
+    fn every_font_named_in_engine_code_is_an_engine_font() {
+        for entry in walkdir::WalkDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")) {
+            let entry = entry.unwrap();
+            if entry.path().extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(entry.path()).unwrap();
+            let production = source.split("#[cfg(test)]").next().unwrap_or(&source);
+            for pattern in [".font(\"", "StrokedText::new(\"", "_font: \""] {
+                for (at, _) in production.match_indices(pattern) {
+                    let rest = &production[at + pattern.len()..];
+                    let name = &rest[..rest.find('"').unwrap()];
+                    assert!(
+                        ENGINE_FONTS.contains(&name),
+                        "{} draws with font '{}', which is not in ENGINE_FONTS",
+                        entry.path().display(),
+                        name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unregistered_engine_fonts_alias_the_fallback() {
+        let mut presentation = get().presentation.clone();
+        presentation.fonts.retain(|name, _| name == "acme-regular");
+        presentation.stats_font = "acme-regular".to_string();
+        let aliases = presentation.font_aliases(ENGINE_FONTS.iter().copied());
+        assert_eq!(aliases.len(), ENGINE_FONTS.len() - 1);
+        assert!(aliases
+            .iter()
+            .all(|(_, path)| path == &presentation.fonts["acme-regular"]));
     }
 }

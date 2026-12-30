@@ -1263,29 +1263,49 @@ impl DialogueState {
             );
 
             let active = button.action == ButtonAction::Auto && auto_advance_on;
-            let button_mesh_color = if active {
-                graphics::Color::from_rgba(120, 90, 20, 230)
+            let (fill_col, border_col, text_color) = if active {
+                (
+                    graphics::Color::new(0.24, 0.18, 0.07, 0.92),
+                    graphics::Color::new(0.98, 0.84, 0.44, 0.90),
+                    graphics::Color::new(1.0, 0.90, 0.58, 1.0),
+                )
             } else if button.hovered {
-                graphics::Color::from_rgba(70, 70, 70, 255)
+                (
+                    graphics::Color::new(0.14, 0.17, 0.26, 0.92),
+                    graphics::Color::new(0.96, 0.82, 0.48, 0.82),
+                    graphics::Color::new(1.0, 0.94, 0.76, 1.0),
+                )
             } else {
-                graphics::Color::from_rgba(50, 50, 50, 200)
+                (
+                    graphics::Color::new(0.05, 0.07, 0.12, 0.76),
+                    graphics::Color::new(0.86, 0.78, 0.56, 0.24),
+                    graphics::Color::new(0.88, 0.86, 0.82, 0.92),
+                )
             };
 
-            let button_mesh = graphics::Mesh::new_rectangle(
+            let rad = (button.rect.h * 0.5).max(4.0);
+            let button_mesh = graphics::Mesh::new_rounded_rectangle(
                 ctx,
                 graphics::DrawMode::fill(),
                 button.rect,
-                button_mesh_color,
+                rad,
+                fill_col,
+            )?;
+            let rim_mesh = graphics::Mesh::new_rounded_rectangle(
+                ctx,
+                graphics::DrawMode::stroke(1.1),
+                button.rect,
+                rad,
+                border_col,
             )?;
             canvas.draw(&button_mesh, DrawParam::default());
+            canvas.draw(&rim_mesh, DrawParam::default());
 
-            let text_color = if active {
-                graphics::Color::from_rgba(255, 220, 120, 255)
-            } else {
-                graphics::Color::WHITE
-            };
+            let font_name = &crate::game_config::get().presentation.stats_font;
             let text = graphics::Text::new(
-                graphics::TextFragment::new(&button.text).scale(40.0 * scale_y),
+                graphics::TextFragment::new(&button.text)
+                    .font(font_name)
+                    .scale(33.0 * scale_y),
             );
             let text_dims = text.dimensions(ctx).unwrap();
             canvas.draw(
@@ -1293,7 +1313,7 @@ impl DialogueState {
                 DrawParam::default()
                     .dest([
                         button_x + (button.rect.w - text_dims.w) / 2.0,
-                        button_y + (button.rect.h - text_dims.h) / 2.0,
+                        button_y + (button.rect.h - text_dims.h) / 2.0 - 0.8,
                     ])
                     .color(text_color),
             );
@@ -1482,7 +1502,12 @@ impl DialogueState {
                 let spacing = viewport_height * 0.02;
                 let total_height = visible.len() as f32 * (choice_height + spacing);
                 let start_y = offset_y + (viewport_height - total_height) / 2.0;
-                let font_size = viewport_height * 0.04;
+                let font_size = viewport_height
+                    * 0.04
+                    * crate::settings::settings().text_scale.clamp(
+                        crate::settings::TEXT_SCALE_MIN,
+                        crate::settings::TEXT_SCALE_MAX,
+                    );
 
                 for (row, (i, choice)) in visible
                     .iter()
@@ -1502,37 +1527,64 @@ impl DialogueState {
                     let locked = option_locked(choice, player);
                     let is_hovered = !locked && self.selected_choice_index == Some(i);
 
-                    // Draw choice background — locked options are dimmer and never highlight.
+                    let theme = &crate::game_config::get().presentation.ui_theme;
                     let fill_color = if locked {
-                        graphics::Color::from_rgba(0, 0, 0, 140)
+                        graphics::Color::new(0.04, 0.05, 0.08, 0.62)
                     } else if is_hovered {
-                        graphics::Color::from_rgba(0, 0, 0, 240)
+                        graphics::Color::from(theme.card_hover_color)
                     } else {
-                        graphics::Color::from_rgba(0, 0, 0, 200)
+                        graphics::Color::from(theme.card_color)
                     };
+                    let rad = (rect.h * 0.24).clamp(6.0, 14.0);
+                    crate::ui_draw::draw_soft_shadow(
+                        ctx,
+                        canvas,
+                        rect,
+                        rad,
+                        4.0,
+                        7.0,
+                        if is_hovered { 0.45 } else { 0.28 },
+                    )?;
 
                     let choice_box = graphics::Mesh::new_rounded_rectangle(
                         ctx,
                         graphics::DrawMode::fill(),
                         rect,
-                        10.0,
+                        rad,
                         fill_color,
                     )?;
                     canvas.draw(&choice_box, DrawParam::default());
 
-                    // Draw stroke
                     let stroke_box = graphics::Mesh::new_rounded_rectangle(
                         ctx,
-                        graphics::DrawMode::stroke(2.0),
+                        graphics::DrawMode::stroke(if is_hovered { 2.0 } else { 1.3 }),
                         rect,
-                        10.0,
+                        rad,
                         if locked {
-                            graphics::Color::from_rgba(140, 140, 140, 255)
+                            graphics::Color::new(0.45, 0.45, 0.48, 0.42)
+                        } else if is_hovered {
+                            graphics::Color::from(theme.card_hover_border_color)
                         } else {
-                            graphics::Color::WHITE
+                            graphics::Color::from(theme.card_border_color)
                         },
                     )?;
                     canvas.draw(&stroke_box, DrawParam::default());
+
+                    if is_hovered {
+                        let accent = graphics::Mesh::new_rounded_rectangle(
+                            ctx,
+                            graphics::DrawMode::fill(),
+                            graphics::Rect::new(
+                                rect.x + 6.0,
+                                rect.y + rect.h * 0.20,
+                                4.0,
+                                rect.h * 0.60,
+                            ),
+                            2.0,
+                            graphics::Color::from(theme.accent_color),
+                        )?;
+                        canvas.draw(&accent, DrawParam::default());
+                    }
 
                     // A small dot marks options the player has picked in ANY playthrough, so
                     // replays can see which branches are still unexplored.
@@ -1741,9 +1793,15 @@ impl DialogueState {
                     }
                 }
 
-                // Calculate font sizes based on viewport height
-                let name_font_size = viewport_height * dialogue_config.name_font_size_ratio;
-                let text_font_size = viewport_height * dialogue_config.text_font_size_ratio;
+                // Calculate font sizes based on viewport height and the player's text size.
+                let text_scale = crate::settings::settings().text_scale.clamp(
+                    crate::settings::TEXT_SCALE_MIN,
+                    crate::settings::TEXT_SCALE_MAX,
+                );
+                let name_font_size =
+                    viewport_height * dialogue_config.name_font_size_ratio * text_scale;
+                let text_font_size =
+                    viewport_height * dialogue_config.text_font_size_ratio * text_scale;
 
                 // Format name
                 // During a fade the dialogue being drawn can be the previous line. Base name-entry

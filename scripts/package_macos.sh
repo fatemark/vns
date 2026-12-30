@@ -35,7 +35,7 @@ clean = lambda value: re.sub(r"[^A-Za-z0-9-]+", "-", value).strip("-").lower() o
 print(f"com.{clean(window['author'])}.{clean(window['id'])}")
 PYEOF
 )
-VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' cargo.toml | head -1)
+VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
 VERSION="${VERSION:-0.1.0}"
 
 APP="$OUT_BASE/macos/$TITLE.app"
@@ -79,11 +79,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
-echo "==> building app icon from resources$ICON_RUNTIME"
+echo "==> building app icon from ${GAME_ROOT}${ICON_RUNTIME}"
 ICONSET="$OUT_BASE/macos/app.iconset"
 rm -rf "$ICONSET"
 mkdir -p "$ICONSET"
-ICON_SRC="resources${ICON_RUNTIME}"
+ICON_SRC="${GAME_ROOT}${ICON_RUNTIME}"
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" "$ICON_SRC" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
     double=$((size * 2))

@@ -224,6 +224,10 @@ pub struct DialogueState {
     choice_hover_rects: Vec<(usize, graphics::Rect)>,
     // Auto-advance: seconds since the current line finished revealing.
     auto_advance_timer: f32,
+    // Whether a voice line is still playing (from the shell's audio); auto-advance waits for it.
+    voice_playing: bool,
+    // Unconsumed mouse-wheel travel (see mouse_wheel_event).
+    wheel_accumulator: f32,
     // Dialogue history: (display name, plain text) of every line the player has passed.
     backlog: Vec<(String, String)>,
     backlog_open: bool,
@@ -260,6 +264,8 @@ pub(crate) enum DialogueDevSelection {
 pub(crate) struct DialogueSequence {
     dialogues: Vec<Dialogue>,
     source_files: Vec<String>,
+    // Soft problems found while parsing (file:line prefixed), reported by --lint.
+    warnings: Vec<String>,
 }
 
 // Rollback state captured when the reader leaves a line.
@@ -570,6 +576,9 @@ pub enum DialogueMenuRequest {
     QuickSave(SavedDialogue),
     OpenSaveMenu(SavedDialogue),
     OpenLoadMenu(SavedDialogue),
+    // Both throw the scene away, so the shell asks first.
+    QuickLoad,
+    ReturnToTitle,
 }
 
 // Every emotion that exists as a sprite for at least one character

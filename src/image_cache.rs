@@ -1,27 +1,54 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ggez::graphics::{Image, ImageFormat};
 use ggez::{Context, GameResult};
+use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
+use image::ImageEncoder;
 
 // must match the add_resource_path in play()
 
 const EVICTION_INTERVAL: Duration = Duration::from_secs(1);
 const EVICTION_TTL: Duration = Duration::from_secs(20);
-const MAX_CACHED_IMAGES: usize = 60;
-const MAX_UPLOADS_PER_FRAME: usize = 3;
+// Soft cap on the GPU memory of cached (unpinned) images. A count would mean very different
+// budgets for a game of icons and a game of 4K backgrounds (60 of those are ~2 GB).
+const MAX_CACHED_BYTES: usize = 640 * 1024 * 1024;
+// Upload budget per frame: full-res images cost 4 units, tiny thumbnails cost 1 unit, so an
+// entire 8-12 card preview gallery uploads in a single frame without stalling 60 FPS.
+const UPLOAD_BUDGET_PER_FRAME: usize = 12;
+const WORKER_COUNT: usize = 4;
+pub const THUMBNAIL_MAX_WIDTH: u32 = 448;
+pub const THUMBNAIL_MAX_HEIGHT: u32 = 252;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkKind {
+    Full,
+    Thumbnail,
+}
+
+struct WorkItem {
+    cache_key: String,
+    asset_path: String,
+    kind: WorkKind,
+}
+
+#[derive(Default)]
+struct WorkQueue {
+    high: VecDeque<WorkItem>,
+    low: VecDeque<WorkItem>,
+    stopped: bool,
+}
 
 pub struct ImageCache {
     cache: HashMap<String, CachedImage>,
     in_flight: HashSet<String>,
-    request_tx: Sender<String>,
+    work_queue: Arc<(Mutex<WorkQueue>, Condvar)>,
     result_rx: Receiver<LoadResult>,
-    stop_signal: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    workers: Vec<JoinHandle<()>>,
     draw_id: u64,
     last_eviction_check: Instant,
     // Reusable offscreen render targets keyed by size. Allocating GPU textures every frame
@@ -36,10 +63,21 @@ struct CachedImage {
     last_used: Instant,
     last_draw_id: u64,
     pinned: bool,
+    // Tiny room/map preview thumbnails stay warm across the 20s room-idle TTL so opening the
+    // Locations drawer after standing in a room or reading a scene never re-loads from disk.
+    keep_warm: bool,
+}
+
+impl CachedImage {
+    // RGBA8 texture size.
+    fn bytes(&self) -> usize {
+        self.image.width() as usize * self.image.height() as usize * 4
+    }
 }
 
 struct LoadResult {
-    path: String,
+    cache_key: String,
+    kind: WorkKind,
     // RGBA8 bytes + dimensions, or an error message
     result: Result<(Vec<u8>, u32, u32), String>,
 }
@@ -50,32 +88,57 @@ impl Default for ImageCache {
     }
 }
 
+pub fn thumbnail_cache_key(path: &str) -> String {
+    format!("thumb:{}", path)
+}
+
 impl ImageCache {
     pub fn new() -> Self {
-        let (request_tx, request_rx) = mpsc::channel::<String>();
         let (result_tx, result_rx) = mpsc::channel::<LoadResult>();
-        let stop_signal = Arc::new(AtomicBool::new(false));
+        let work_queue = Arc::new((Mutex::new(WorkQueue::default()), Condvar::new()));
+        let mut workers = Vec::with_capacity(WORKER_COUNT);
 
-        let worker_stop = Arc::clone(&stop_signal);
-        let worker = thread::spawn(move || {
-            while let Ok(path) = request_rx.recv() {
-                if worker_stop.load(Ordering::Relaxed) {
-                    break;
+        for _ in 0..WORKER_COUNT {
+            let shared = Arc::clone(&work_queue);
+            let tx = result_tx.clone();
+            workers.push(thread::spawn(move || loop {
+                let item = {
+                    let (lock, cvar) = &*shared;
+                    let mut q = lock.lock().unwrap();
+                    loop {
+                        if q.stopped {
+                            return;
+                        }
+                        if let Some(item) = q.high.pop_front().or_else(|| q.low.pop_front()) {
+                            break item;
+                        }
+                        q = cvar.wait(q).unwrap();
+                    }
+                };
+
+                let result = match item.kind {
+                    WorkKind::Full => load_and_decode(&item.asset_path),
+                    WorkKind::Thumbnail => load_or_build_thumbnail(&item.asset_path),
+                };
+                if tx
+                    .send(LoadResult {
+                        cache_key: item.cache_key,
+                        kind: item.kind,
+                        result,
+                    })
+                    .is_err()
+                {
+                    return;
                 }
-                let result = load_and_decode(&path);
-                if result_tx.send(LoadResult { path, result }).is_err() {
-                    break;
-                }
-            }
-        });
+            }));
+        }
 
         ImageCache {
             cache: HashMap::new(),
             in_flight: HashSet::new(),
-            request_tx,
+            work_queue,
             result_rx,
-            stop_signal,
-            worker: Some(worker),
+            workers,
             draw_id: 0,
             last_eviction_check: Instant::now(),
             render_targets: HashMap::new(),
@@ -124,7 +187,7 @@ impl ImageCache {
     pub fn get<'a>(&'a mut self, ctx: &Context, path: &str) -> GameResult<&'a Image> {
         if !self.cache.contains_key(path) {
             let image = Self::load_sync(ctx, path)?;
-            self.insert(path, image, false);
+            self.insert(path, image, false, false);
         }
         let draw_id = self.draw_id;
         let entry = self.cache.get_mut(path).unwrap();
@@ -137,7 +200,7 @@ impl ImageCache {
     pub fn try_get_or_load(&mut self, ctx: &Context, path: &str) -> Option<&Image> {
         if !self.cache.contains_key(path) {
             let image = Self::load_sync(ctx, path).ok()?;
-            self.insert(path, image, false);
+            self.insert(path, image, false, false);
         }
         let draw_id = self.draw_id;
         let entry = self.cache.get_mut(path)?;
@@ -155,32 +218,150 @@ impl ImageCache {
         Some(&entry.image)
     }
 
-    // fire-and-forget prefetch: file read + decode happen on the worker thread
-    pub fn request(&mut self, path: &str) {
-        if self.cache.contains_key(path) || self.in_flight.contains(path) {
+    fn enqueue(&mut self, item: WorkItem, high_priority: bool) {
+        if self.cache.contains_key(&item.cache_key) || self.in_flight.contains(&item.cache_key) {
             return;
         }
-        if self.request_tx.send(path.to_string()).is_ok() {
-            self.in_flight.insert(path.to_string());
+        let (lock, cvar) = &*self.work_queue;
+        let mut q = lock.lock().unwrap();
+        if q.stopped {
+            return;
+        }
+        self.in_flight.insert(item.cache_key.clone());
+        if high_priority {
+            q.high.push_back(item);
+        } else {
+            q.low.push_back(item);
+        }
+        cvar.notify_one();
+    }
+
+    // fire-and-forget prefetch: file read + decode happen on the worker pool
+    pub fn request(&mut self, path: &str) {
+        self.enqueue(
+            WorkItem {
+                cache_key: path.to_string(),
+                asset_path: path.to_string(),
+                kind: WorkKind::Full,
+            },
+            true,
+        );
+    }
+
+    // High-priority prefetch of a tiny 448x252 thumbnail (persisted on disk for instant reloads).
+    pub fn request_thumbnail(&mut self, path: &str) {
+        self.enqueue(
+            WorkItem {
+                cache_key: thumbnail_cache_key(path),
+                asset_path: path.to_string(),
+                kind: WorkKind::Thumbnail,
+            },
+            true,
+        );
+    }
+
+    // Background warmup prefetch of a tiny thumbnail (yields to high-priority room requests).
+    pub fn request_thumbnail_low(&mut self, path: &str) {
+        self.enqueue(
+            WorkItem {
+                cache_key: thumbnail_cache_key(path),
+                asset_path: path.to_string(),
+                kind: WorkKind::Thumbnail,
+            },
+            false,
+        );
+    }
+
+    // Non-blocking thumbnail lookup for UI cards: returns the cached tiny thumbnail immediately,
+    // or queues a high-priority worker build and returns any already-cached full-res image in the
+    // meantime so the main rendering thread NEVER stalls on disk I/O or WebP decoding.
+    pub fn peek_or_request_thumbnail(&mut self, path: &str) -> Option<&Image> {
+        let tkey = thumbnail_cache_key(path);
+        if self.cache.contains_key(&tkey) {
+            let draw_id = self.draw_id;
+            let entry = self.cache.get_mut(&tkey)?;
+            entry.last_used = Instant::now();
+            entry.last_draw_id = draw_id;
+            return Some(&entry.image);
+        }
+        self.request_thumbnail(path);
+        self.peek(path)
+    }
+
+    // Scan all location backgrounds and overworld maps at startup and warm their tiny thumbnails
+    // in the background so every preview drawer in the game opens instantaneously.
+    pub fn warm_all_location_thumbnails(&mut self) {
+        if let Some(bg) = crate::game_config::get()
+            .world_rules
+            .overworld_settings
+            .get("background")
+            .and_then(|v| v.as_str())
+        {
+            self.request_thumbnail_low(bg);
+        }
+        let locations_root = crate::paths::game_path("locations");
+        let Ok(buildings) = std::fs::read_dir(&locations_root) else {
+            return;
+        };
+        for bldg_entry in buildings.flatten() {
+            if !bldg_entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let Ok(rooms) = std::fs::read_dir(bldg_entry.path()) else {
+                continue;
+            };
+            for room_entry in rooms.flatten() {
+                if !room_entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let Ok(files) = std::fs::read_dir(room_entry.path()) else {
+                    continue;
+                };
+                for file_entry in files.flatten() {
+                    if !file_entry.file_type().is_ok_and(|t| t.is_file()) {
+                        continue;
+                    }
+                    let path = file_entry.path();
+                    let is_art = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "webp" | "png" | "jpg" | "jpeg"));
+                    if is_art {
+                        if let Some(runtime) = crate::paths::runtime_path(&path) {
+                            self.request_thumbnail_low(&runtime);
+                        }
+                    }
+                }
+            }
         }
     }
 
     // load an image and protect it from eviction (startup UI images)
     pub fn pin(&mut self, ctx: &Context, path: &str) -> GameResult {
         let image = Image::from_path(ctx, path)?;
-        self.insert(path, image, true);
+        self.insert(path, image, true, true);
         Ok(())
     }
 
-    // call once per frame from the update loop: uploads finished loads and runs eviction
-    pub fn update(&mut self, ctx: &mut Context) {
-        for _ in 0..MAX_UPLOADS_PER_FRAME {
+    // call once per frame from the update loop: uploads finished loads and runs eviction.
+    // Returns true if any new texture was uploaded so callers can mark the frame dirty.
+    pub fn update(&mut self, ctx: &mut Context) -> bool {
+        let mut budget_used = 0usize;
+        let mut uploaded_any = false;
+        while budget_used < UPLOAD_BUDGET_PER_FRAME {
             match self.result_rx.try_recv() {
                 Ok(loaded) => {
-                    self.in_flight.remove(&loaded.path);
+                    self.in_flight.remove(&loaded.cache_key);
+                    let cost = match loaded.kind {
+                        WorkKind::Thumbnail => 1,
+                        WorkKind::Full => 4,
+                    };
+                    budget_used += cost;
                     match loaded.result {
                         // a sync fallback may have already inserted it; keep the existing entry
-                        Ok((pixels, width, height)) if !self.cache.contains_key(&loaded.path) => {
+                        Ok((pixels, width, height))
+                            if !self.cache.contains_key(&loaded.cache_key) =>
+                        {
                             let image = Image::from_pixels(
                                 ctx,
                                 &pixels,
@@ -188,11 +369,13 @@ impl ImageCache {
                                 width,
                                 height,
                             );
-                            self.insert(&loaded.path, image, false);
+                            let keep_warm = loaded.kind == WorkKind::Thumbnail;
+                            self.insert(&loaded.cache_key, image, false, keep_warm);
+                            uploaded_any = true;
                         }
                         Ok(_) => {}
                         Err(err) => {
-                            log::warn!("image worker failed to load {}: {}", loaded.path, err);
+                            log::warn!("image worker failed to load {}: {}", loaded.cache_key, err);
                         }
                     }
                 }
@@ -204,6 +387,7 @@ impl ImageCache {
             self.last_eviction_check = Instant::now();
             self.evict();
         }
+        uploaded_any
     }
 
     // bump the draw generation; anything drawn in the most recent frame is safe from eviction
@@ -218,22 +402,28 @@ impl ImageCache {
         let before = self.cache.len();
         self.cache.retain(|_, entry| {
             entry.pinned
+                || entry.keep_warm
                 || entry.last_draw_id == draw_id
                 || entry.last_used.elapsed() < EVICTION_TTL
         });
 
-        // soft cap: drop the least recently used unpinned entries beyond the limit
-        if self.cache.len() > MAX_CACHED_IMAGES {
-            let mut candidates: Vec<(String, Instant)> = self
+        // Soft cap: drop the least recently used unpinned entries (preferring full-res entries
+        // before warm thumbnails, and never one drawn in the latest frame) until within budget.
+        let mut cached_bytes: usize = self.cache.values().map(CachedImage::bytes).sum();
+        if cached_bytes > MAX_CACHED_BYTES {
+            let mut candidates: Vec<(String, bool, Instant, usize)> = self
                 .cache
                 .iter()
                 .filter(|(_, e)| !e.pinned && e.last_draw_id != draw_id)
-                .map(|(path, e)| (path.clone(), e.last_used))
+                .map(|(path, e)| (path.clone(), e.keep_warm, e.last_used, e.bytes()))
                 .collect();
-            candidates.sort_by_key(|(_, last_used)| *last_used);
-            let excess = self.cache.len().saturating_sub(MAX_CACHED_IMAGES);
-            for (path, _) in candidates.into_iter().take(excess) {
+            candidates.sort_by_key(|(_, keep_warm, last_used, _)| (*keep_warm, *last_used));
+            for (path, _, _, bytes) in candidates {
+                if cached_bytes <= MAX_CACHED_BYTES {
+                    break;
+                }
                 self.cache.remove(&path);
+                cached_bytes -= bytes;
             }
         }
 
@@ -253,7 +443,7 @@ impl ImageCache {
         self.render_targets_used.clear();
     }
 
-    fn insert(&mut self, path: &str, image: Image, pinned: bool) {
+    fn insert(&mut self, path: &str, image: Image, pinned: bool, keep_warm: bool) {
         self.cache.insert(
             path.to_string(),
             CachedImage {
@@ -261,6 +451,7 @@ impl ImageCache {
                 last_used: Instant::now(),
                 last_draw_id: self.draw_id,
                 pinned,
+                keep_warm,
             },
         );
     }
@@ -268,11 +459,15 @@ impl ImageCache {
 
 impl Drop for ImageCache {
     fn drop(&mut self) {
-        self.stop_signal.store(true, Ordering::Relaxed);
-        // dropping the sender unblocks the worker's recv; replace it with a dead channel
-        let (dead_tx, _) = mpsc::channel();
-        self.request_tx = dead_tx;
-        if let Some(worker) = self.worker.take() {
+        {
+            let (lock, cvar) = &*self.work_queue;
+            let mut q = lock.lock().unwrap();
+            q.stopped = true;
+            q.high.clear();
+            q.low.clear();
+            cvar.notify_all();
+        }
+        for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
     }
@@ -290,6 +485,117 @@ fn load_and_decode(path: &str) -> Result<(Vec<u8>, u32, u32), String> {
         store_alpha_mask(path, rgba8.as_raw(), width, height);
     }
     Ok((rgba8.into_raw(), width, height))
+}
+
+fn thumbnail_relative_png_path(asset_path: &str) -> PathBuf {
+    let stripped = crate::paths::strip_root_prefix(asset_path);
+    let mut rel = PathBuf::from(stripped);
+    rel.set_extension("png");
+    rel
+}
+
+fn candidate_thumbnail_paths(asset_path: &str) -> (PathBuf, PathBuf) {
+    let rel = thumbnail_relative_png_path(asset_path);
+    let game_thumb = crate::paths::game_path("thumbnails").join(&rel);
+    let user_thumb = crate::paths::user_path("thumbnails").join(&rel);
+    (game_thumb, user_thumb)
+}
+
+fn is_thumbnail_fresh(thumb_path: &Path, source_mtime: Option<SystemTime>) -> bool {
+    let Ok(meta) = std::fs::metadata(thumb_path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return false;
+    }
+    match (meta.modified().ok(), source_mtime) {
+        (Some(t_mod), Some(s_mod)) => t_mod >= s_mod,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+fn downscale_rgba_thumbnail(
+    decoded: image::DynamicImage,
+    max_w: u32,
+    max_h: u32,
+) -> image::RgbaImage {
+    let rgba = decoded.to_rgba8();
+    let (w, h) = (rgba.width().max(1), rgba.height().max(1));
+    if w <= max_w && h <= max_h {
+        return rgba;
+    }
+    let scale = (max_w as f32 / w as f32).min(max_h as f32 / h as f32);
+    let nw = ((w as f32 * scale).round() as u32).max(1);
+    let nh = ((h as f32 * scale).round() as u32).max(1);
+    image::imageops::resize(&rgba, nw, nh, image::imageops::FilterType::Triangle)
+}
+
+fn write_thumbnail_atomic(dest: &Path, png_bytes: &[u8]) -> Result<(), std::io::Error> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let unique = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = dest.with_extension(format!("png.tmp.{}.{}", std::process::id(), unique));
+    std::fs::write(&tmp, png_bytes)?;
+    if let Err(err) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+// Loads a tiny pre-scaled 448x252 PNG thumbnail from disk if fresh; otherwise decodes the source
+// image, downscales it once, persists the tiny PNG automatically to `resources/thumbnails/` (or
+// user_dir/thumbnails/ when the game root is read-only or `resources_example`), and returns the
+// tiny RGBA buffer.
+fn load_or_build_thumbnail(path: &str) -> Result<(Vec<u8>, u32, u32), String> {
+    let source_fs = crate::paths::game_path(path);
+    let source_mtime = std::fs::metadata(&source_fs)
+        .ok()
+        .and_then(|m| m.modified().ok());
+    let (game_thumb, user_thumb) = candidate_thumbnail_paths(path);
+
+    for candidate in [&game_thumb, &user_thumb] {
+        if is_thumbnail_fresh(candidate, source_mtime) {
+            if let Ok(bytes) = std::fs::read(candidate) {
+                if let Ok(decoded) = image::load_from_memory(&bytes) {
+                    let rgba = decoded.to_rgba8();
+                    let (w, h) = (rgba.width(), rgba.height());
+                    return Ok((rgba.into_raw(), w, h));
+                }
+            }
+        }
+    }
+
+    let encoded =
+        std::fs::read(&source_fs).map_err(|e| format!("{}: {}", source_fs.display(), e))?;
+    let decoded = image::load_from_memory(&encoded).map_err(|e| e.to_string())?;
+    let thumb = downscale_rgba_thumbnail(decoded, THUMBNAIL_MAX_WIDTH, THUMBNAIL_MAX_HEIGHT);
+    let (w, h) = (thumb.width(), thumb.height());
+
+    let mut png_bytes = Vec::new();
+    let encoder =
+        PngEncoder::new_with_quality(&mut png_bytes, CompressionType::Fast, PngFilterType::Sub);
+    if encoder
+        .write_image(thumb.as_raw(), w, h, image::ColorType::Rgba8)
+        .is_ok()
+    {
+        let prefer_game_dir = !cfg!(test)
+            && crate::paths::game_root()
+                .file_name()
+                .and_then(|n| n.to_str())
+                != Some("resources_example");
+        let saved_in_game = prefer_game_dir && write_thumbnail_atomic(&game_thumb, &png_bytes).is_ok();
+        if !saved_in_game {
+            let _ = write_thumbnail_atomic(&user_thumb, &png_bytes);
+        }
+    }
+
+    Ok((thumb.into_raw(), w, h))
 }
 
 // ---- alpha masks: pixel-accurate hit shapes for art with transparent backgrounds ----
@@ -471,5 +777,34 @@ mod tests {
         // inside the opaque rect, with at most one block of quantization slack
         let slack = ALPHA_MASK_DOWNSCALE as f32;
         assert!(ax >= 8.0 - slack && ay <= 8.0 + slack);
+    }
+
+    #[test]
+    fn thumbnail_downscale_caps_dimensions_and_preserves_aspect_ratio() {
+        let big = image::DynamicImage::ImageRgba8(image::RgbaImage::new(1920, 1080));
+        let thumb = super::downscale_rgba_thumbnail(
+            big,
+            super::THUMBNAIL_MAX_WIDTH,
+            super::THUMBNAIL_MAX_HEIGHT,
+        );
+        assert_eq!(thumb.width(), 448);
+        assert_eq!(thumb.height(), 252);
+
+        let already_tiny = image::DynamicImage::ImageRgba8(image::RgbaImage::new(200, 100));
+        let kept = super::downscale_rgba_thumbnail(
+            already_tiny,
+            super::THUMBNAIL_MAX_WIDTH,
+            super::THUMBNAIL_MAX_HEIGHT,
+        );
+        assert_eq!(kept.width(), 200);
+        assert_eq!(kept.height(), 100);
+    }
+
+    #[test]
+    fn thumbnail_relative_path_normalizes_extensions_to_png() {
+        assert_eq!(
+            super::thumbnail_relative_png_path("/locations/cottage/den/default.webp"),
+            std::path::PathBuf::from("locations/cottage/den/default.png")
+        );
     }
 }

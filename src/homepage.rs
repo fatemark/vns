@@ -158,18 +158,57 @@ impl GameState for HomePageState {
                     );
                 }
                 None => {
+                    crate::ui_draw::draw_soft_shadow(
+                        ctx,
+                        canvas,
+                        rect,
+                        presentation.corner_radius * scale_y,
+                        5.0,
+                        10.0,
+                        if hovered { 0.48 } else { 0.34 },
+                    )?;
                     let (tint_top, tint_bottom) = if hovered {
                         (
-                            graphics::Color::new(1.0, 1.0, 1.0, 0.10),
-                            graphics::Color::new(0.85, 0.9, 1.0, 0.12),
+                            presentation
+                                .button_hover_tint_top
+                                .map(graphics::Color::from)
+                                .unwrap_or_else(|| graphics::Color::new(1.0, 1.0, 1.0, 0.10)),
+                            presentation
+                                .button_hover_tint_bottom
+                                .map(graphics::Color::from)
+                                .unwrap_or_else(|| graphics::Color::new(0.85, 0.9, 1.0, 0.12)),
                         )
                     } else {
                         (
-                            graphics::Color::new(1.0, 1.0, 1.0, 0.045),
-                            graphics::Color::new(0.72, 0.78, 0.95, 0.065),
+                            presentation
+                                .button_tint_top
+                                .map(graphics::Color::from)
+                                .unwrap_or_else(|| graphics::Color::new(1.0, 1.0, 1.0, 0.045)),
+                            presentation
+                                .button_tint_bottom
+                                .map(graphics::Color::from)
+                                .unwrap_or_else(|| graphics::Color::new(0.72, 0.78, 0.95, 0.065)),
                         )
                     };
-                    let glass_style = GlassStyle::clear(tint_top, tint_bottom);
+                    let mut glass_style = match presentation.button_blur {
+                        Some(blur) if blur > 1.0 => {
+                            let mut gs = GlassStyle::frosted(tint_top, tint_bottom);
+                            gs.blur = blur;
+                            gs
+                        }
+                        _ => GlassStyle::clear(tint_top, tint_bottom),
+                    };
+                    let border_opt = if hovered {
+                        presentation
+                            .button_hover_border_color
+                            .or(presentation.button_border_color)
+                    } else {
+                        presentation.button_border_color
+                    };
+                    if let Some(bc) = border_opt {
+                        glass_style.border_color = graphics::Color::from(bc);
+                        glass_style.border_width = if hovered { 2.0 } else { 1.3 };
+                    }
                     draw_glass_panel(
                         ctx,
                         canvas,
@@ -186,7 +225,10 @@ impl GameState for HomePageState {
                 }
             }
 
-            let label = &presentation.buttons[i].label;
+            let label = &crate::ui_text::get_or(
+                &format!("home_button_{}", presentation.buttons[i].id),
+                &presentation.buttons[i].label,
+            );
             if !label.is_empty() {
                 let text = graphics::Text::new(
                     graphics::TextFragment::new(label.clone())
@@ -194,15 +236,20 @@ impl GameState for HomePageState {
                         .scale(presentation.button_text_size * scale_y),
                 );
                 let dimensions = text.measure(ctx)?;
+                let tx = rect.x + (rect.w - dimensions.x) * 0.5;
+                let ty = rect.y + (rect.h - dimensions.y) * 0.5 - 1.0;
                 canvas.draw(
                     &text,
                     DrawParam::default()
-                        .dest([
-                            rect.x + (rect.w - dimensions.x) * 0.5,
-                            rect.y + (rect.h - dimensions.y) * 0.5,
-                        ])
-                        .color(presentation.button_text_color),
+                        .dest([tx + 1.2, ty + 1.8])
+                        .color([0.0, 0.0, 0.0, 0.65]),
                 );
+                let label_color = if hovered && presentation.button_hover_border_color.is_some() {
+                    graphics::Color::new(1.0, 0.93, 0.72, 1.0)
+                } else {
+                    graphics::Color::from(presentation.button_text_color)
+                };
+                canvas.draw(&text, DrawParam::default().dest([tx, ty]).color(label_color));
             }
         }
 
@@ -298,6 +345,9 @@ impl GameState for HomePageState {
                 match action {
                     "continue" => {
                         self.transition_to_state = Some(GameStateType::World);
+                    }
+                    "new_game" => {
+                        self.transition_to_state = Some(GameStateType::NewGame);
                     }
                     "load" => {
                         self.transition_to_state =

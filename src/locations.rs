@@ -43,6 +43,7 @@ impl Default for GateWay {
     fn default() -> Self {
         GateWay {
             id: None,
+            label: None,
             leading_to_location: String::new(),
             leading_to_building: None,
             position: default_gateway_position(),
@@ -80,6 +81,8 @@ impl GatewayVisual {
 pub struct GateWay {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub leading_to_location: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leading_to_building: Option<String>,
@@ -101,6 +104,16 @@ impl GateWay {
             .unwrap_or(&self.leading_to_location)
     }
 
+    pub fn display_label(&self, humanize_fallback: bool) -> String {
+        if let Some(custom) = self.label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return custom.to_string();
+        }
+        if !humanize_fallback {
+            return self.leading_to_location.clone();
+        }
+        humanize_slug(&self.leading_to_location)
+    }
+
     pub fn destination_building<'a>(&'a self, current_building: &'a str) -> &'a str {
         self.leading_to_building
             .as_deref()
@@ -112,6 +125,25 @@ impl GateWay {
         !self
             .destination_building(current_building)
             .eq_ignore_ascii_case(current_building)
+    }
+}
+
+pub(crate) fn humanize_slug(slug: &str) -> String {
+    let words: Vec<String> = slug
+        .split(['_', '-'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        slug.to_string()
+    } else {
+        words.join(" ")
     }
 }
 
@@ -134,7 +166,7 @@ impl Default for DisabledGateway {
             time: None,
             gateway: "".to_string(),
             any_time_disabled: true,
-            message: "Not allowed".to_string(),
+            message: crate::ui_text::get("gateway_not_allowed"),
             unlockable_by_item: None,
         }
     }
@@ -361,13 +393,21 @@ pub fn check_character_activation(player: &Player) -> Option<CharacterActivation
 /// records, new scheduled presences, and quest-derived presences are merged without allowing a
 /// quest to turn an unrelated ambient character into its click target.
 pub fn active_character_activations(player: &Player) -> Vec<CharacterActivation> {
+    active_character_activations_at(player, &player.building, &player.location)
+}
+
+pub fn active_character_activations_at(
+    player: &Player,
+    building: &str,
+    location: &str,
+) -> Vec<CharacterActivation> {
     // Quest groups always sort before ambient groups. The numeric priority remains meaningful
     // within each kind, but even a high-priority presence must not duplicate a quest cast member.
     let mut resolved: Vec<(bool, i32, String, CharacterActivation)> = Vec::new();
 
     if let Some(legacy) = player
         .character_activations
-        .get(&(player.building.clone(), player.location.clone()))
+        .get(&(building.to_string(), location.to_string()))
         .filter(|activation| {
             activation.time == player.time
                 && activation
@@ -387,7 +427,7 @@ pub fn active_character_activations(player: &Player) -> Vec<CharacterActivation>
     for presence in player
         .character_presences
         .values()
-        .filter(|presence| presence.is_active(player))
+        .filter(|presence| presence.is_active_at(player, building, location))
     {
         resolved.push((
             false,
@@ -397,7 +437,7 @@ pub fn active_character_activations(player: &Player) -> Vec<CharacterActivation>
         ));
     }
 
-    for quest in active_quests_at(player, &player.building, &player.location, &player.time) {
+    for quest in active_quests_at(player, building, location, &player.time) {
         let Some(character) = crate::game_config::get()
             .characters
             .characters
@@ -723,6 +763,7 @@ fn add_discovered_gateway(
 
     gateways.push(GateWay {
         id: None,
+        label: None,
         leading_to_location: gateway_name.to_string(),
         leading_to_building: destination_building.map(str::to_string),
         position: default_gateway_position(),
@@ -1195,6 +1236,24 @@ mod tests {
         assert!(merged[0].visual.is_location_art());
         assert_eq!(merged[1].gateway_id(), "arrow_gateway_2");
         assert_eq!(merged[1].visual.arrow_rotation_degrees(), Some(90.0));
+    }
+
+    #[test]
+    fn gateway_display_label_prefers_explicit_label_and_humanizes_slug_fallback() {
+        let explicit = GateWay {
+            label: Some("Guest Bedroom".to_string()),
+            leading_to_location: "guest_room".to_string(),
+            ..GateWay::default()
+        };
+        assert_eq!(explicit.display_label(true), "Guest Bedroom");
+        assert_eq!(explicit.display_label(false), "Guest Bedroom");
+
+        let fallback = GateWay {
+            leading_to_location: "guest_room".to_string(),
+            ..GateWay::default()
+        };
+        assert_eq!(fallback.display_label(true), "Guest Room");
+        assert_eq!(fallback.display_label(false), "guest_room");
     }
 
     #[test]

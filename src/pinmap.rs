@@ -80,6 +80,9 @@ fn parse_requirement(text: &str) -> Result<ConditionExpr, String> {
     if end != parts.len() {
         return Err(format!("unexpected '{}' after the condition", parts[end]));
     }
+    if condition.contains_chance() {
+        return Err("a pin requirement cannot use chance: it is checked every frame".to_string());
+    }
     Ok(condition)
 }
 
@@ -243,10 +246,21 @@ impl GameState for PinMapState {
             }
             let pin = &self.settings.pins[index];
             let hovered = self.hovered == Some(index);
-            let size = height * self.settings.pin_size * if hovered { 1.25 } else { 1.0 };
+            let size = height * self.settings.pin_size * if hovered { 1.16 } else { 1.0 };
             let center = [offset_x + pin.x * width, offset_y + pin.y * height];
             let rect =
                 graphics::Rect::new(center[0] - size / 2.0, center[1] - size / 2.0, size, size);
+            if hovered {
+                let halo = graphics::Mesh::new_circle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    center,
+                    size * 0.62,
+                    0.4,
+                    Color::new(1.0, 0.84, 0.36, 0.28),
+                )?;
+                canvas.draw(&halo, DrawParam::default());
+            }
             match &icon {
                 Some(image) => canvas.draw(
                     image,
@@ -261,7 +275,7 @@ impl GameState for PinMapState {
                         center,
                         size / 2.0,
                         0.5,
-                        Color::new(0.06, 0.07, 0.11, 0.85),
+                        Color::new(0.06, 0.08, 0.14, 0.90),
                     )?;
                     let dot = graphics::Mesh::new_circle(
                         ctx,
@@ -280,34 +294,121 @@ impl GameState for PinMapState {
                 }
             }
             if quests.contains_key(&pin.building) {
+                let qpos = [rect.x + size * 0.86, rect.y + size * 0.14];
+                let qr = (size * 0.20).max(7.0);
+                let halo = graphics::Mesh::new_circle(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    qpos,
+                    qr + 3.0,
+                    0.4,
+                    Color::new(1.0, 0.78, 0.18, 0.36),
+                )?;
                 let badge = graphics::Mesh::new_circle(
                     ctx,
                     graphics::DrawMode::fill(),
-                    [rect.x + size * 0.9, rect.y + size * 0.1],
-                    size * 0.2,
-                    0.5,
-                    Color::new(1.0, 0.75, 0.2, 1.0),
+                    qpos,
+                    qr,
+                    0.4,
+                    Color::new(1.0, 0.78, 0.18, 1.0),
                 )?;
+                let rim = graphics::Mesh::new_circle(
+                    ctx,
+                    graphics::DrawMode::stroke(1.4),
+                    qpos,
+                    qr,
+                    0.4,
+                    Color::WHITE,
+                )?;
+                canvas.draw(&halo, DrawParam::default());
                 canvas.draw(&badge, DrawParam::default());
+                canvas.draw(&rim, DrawParam::default());
+                let sr = qr * 0.58;
+                let sd = sr * 0.34 * std::f32::consts::FRAC_1_SQRT_2;
+                let star = graphics::Mesh::new_polygon(
+                    ctx,
+                    graphics::DrawMode::fill(),
+                    &[
+                        [qpos[0], qpos[1] - sr],
+                        [qpos[0] + sd, qpos[1] - sd],
+                        [qpos[0] + sr, qpos[1]],
+                        [qpos[0] + sd, qpos[1] + sd],
+                        [qpos[0], qpos[1] + sr],
+                        [qpos[0] - sd, qpos[1] + sd],
+                        [qpos[0] - sr, qpos[1]],
+                        [qpos[0] - sd, qpos[1] - sd],
+                    ],
+                    Color::new(0.16, 0.08, 0.02, 0.95),
+                )?;
+                canvas.draw(&star, DrawParam::default());
             }
-            let text_size = height * 0.03;
+
+            let text_size = (height * 0.021).max(13.0);
+            let label_text = graphics::Text::new(
+                graphics::TextFragment::new(pin.label.as_str())
+                    .font(font.clone())
+                    .scale(text_size),
+            );
+            let ldims = label_text.measure(ctx)?;
+            let pad_x = 13.0;
+            let pad_y = 5.5;
+            let box_w = ldims.x + pad_x * 2.0;
+            let box_h = ldims.y + pad_y * 2.0;
+            let box_rect = graphics::Rect::new(
+                center[0] - box_w * 0.5,
+                rect.y + size + height * 0.004,
+                box_w,
+                box_h,
+            );
+            crate::ui_draw::draw_soft_shadow(ctx, canvas, box_rect, box_h * 0.5, 3.5, 6.0, 0.38)?;
+            let plate = graphics::Mesh::new_rounded_rectangle(
+                ctx,
+                graphics::DrawMode::fill(),
+                box_rect,
+                box_h * 0.5,
+                if hovered {
+                    Color::new(0.16, 0.13, 0.08, 0.94)
+                } else {
+                    Color::new(0.05, 0.08, 0.14, 0.88)
+                },
+            )?;
+            let plate_rim = graphics::Mesh::new_rounded_rectangle(
+                ctx,
+                graphics::DrawMode::stroke(if hovered { 1.8 } else { 1.2 }),
+                box_rect,
+                box_h * 0.5,
+                if hovered {
+                    Color::new(1.0, 0.86, 0.46, 0.96)
+                } else {
+                    Color::new(0.94, 0.80, 0.48, 0.55)
+                },
+            )?;
+            canvas.draw(&plate, DrawParam::default());
+            canvas.draw(&plate_rim, DrawParam::default());
             draw_text_with_stroke(
                 canvas,
                 &pin.label,
                 StrokedText {
                     font: &font,
                     size: text_size,
-                    stroke: 1.0,
-                    fill: Color::WHITE,
-                    outline: Color::BLACK,
+                    stroke: 0.9,
+                    fill: if hovered {
+                        Color::new(1.0, 0.92, 0.68, 1.0)
+                    } else {
+                        Color::new(0.98, 0.96, 0.91, 1.0)
+                    },
+                    outline: Color::new(0.02, 0.03, 0.06, 0.9),
                 },
-                [
-                    center[0] - pin.label.chars().count() as f32 * text_size * 0.25,
-                    rect.y + size + height * 0.005,
-                ],
+                [box_rect.x + pad_x, box_rect.y + pad_y - 0.6],
             )?;
-            crate::interaction::register(format!("pin:{}", index), rect);
-            self.pin_rects.push((index, rect));
+            let combined_hit = graphics::Rect::new(
+                rect.x.min(box_rect.x),
+                rect.y,
+                rect.w.max(box_rect.w),
+                (box_rect.y + box_rect.h) - rect.y,
+            );
+            crate::interaction::register(format!("pin:{}", index), combined_hit);
+            self.pin_rects.push((index, combined_hit));
         }
         self.dirty = false;
         Ok(())

@@ -18,6 +18,9 @@ pub struct SavedDialogue {
     pub(crate) position: usize,
     pub(crate) anchor: SavedAnchor,
     pub(crate) call_stack: Vec<CallFrame>,
+    // `call_stack` re-expressed as anchors, so `$return` still lands correctly after an edit.
+    // Empty in saves written before return points were anchored.
+    pub(crate) call_anchors: Vec<SavedCallAnchor>,
     pub(crate) outcome: PendingOutcome,
     pub(crate) flow: FlowOutcome,
     // Saves made before choice options were compiled into the script store positions in the
@@ -35,6 +38,20 @@ pub(crate) struct SavedAnchor {
     pub(crate) option: Option<(usize, u8)>,
     // The option's caption, matched first so reordered options still resolve.
     pub(crate) option_text: Option<String>,
+    // Speaker and text of the anchored main line. When lines were inserted or removed between
+    // the label and the saved line, the offset alone lands on a neighbour; the nearest line
+    // with this fingerprint is the one that was saved.
+    pub(crate) fingerprint: Option<u64>,
+}
+
+/// One `$call` return point of a saved dialogue (see [`SavedDialogue::call_anchors`]).
+#[derive(Clone, Serialize, Deserialize, Default, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub(crate) struct SavedCallAnchor {
+    pub(crate) anchor: SavedAnchor,
+    pub(crate) first_op: usize,
+    // The return point is the end of the script (a `$call` from its last line).
+    pub(crate) at_end: bool,
 }
 
 /// Position data of a save written before choice options were compiled into the script.
@@ -58,16 +75,25 @@ pub struct SavedChoiceAnchor {
     pub(crate) option_text: String,
 }
 
-// FNV-1a over the raw script bytes; only compared against hashes produced by this same function,
-// so it just needs to be deterministic, not cryptographic.
-pub(crate) fn script_file_hash(path: &str) -> u64 {
-    let Ok(bytes) = std::fs::read(path) else {
-        return 0;
-    };
+// FNV-1a over the raw bytes of a script and every file it `$include`s; only compared against
+// hashes produced by this same function, so it just needs to be deterministic, not
+// cryptographic. Saved positions are indices into the include-expanded script, so an edit to
+// any included file must count as a change. A script without includes hashes exactly as saves
+// written before includes were covered did.
+pub(crate) fn script_sources_hash(paths: &[String]) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in bytes {
-        hash ^= byte as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
+    for (index, path) in paths.iter().enumerate() {
+        let Ok(bytes) = std::fs::read(path) else {
+            return 0;
+        };
+        if index > 0 {
+            hash ^= 0x1f;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        for byte in bytes {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
     }
     // 0 is reserved for "unknown" (legacy saves / unreadable file).
     if hash == 0 {
@@ -75,6 +101,32 @@ pub(crate) fn script_file_hash(path: &str) -> u64 {
     } else {
         hash
     }
+}
+
+#[cfg(test)]
+pub(crate) fn script_file_hash(path: &str) -> u64 {
+    script_sources_hash(&[path.to_string()])
+}
+
+/// What a line says, independent of where it sits: speaker, text, scene and menu captions.
+pub(crate) fn line_fingerprint(line: &Dialogue) -> u64 {
+    let choices = line
+        .choice_menu
+        .as_ref()
+        .map(|menu| {
+            menu.choices
+                .iter()
+                .map(|choice| choice.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\u{1f}")
+        })
+        .unwrap_or_default();
+    crate::seen_history::fnv1a(&[
+        &line.name,
+        &line.text,
+        line.scene_image.as_deref().unwrap_or(""),
+        &choices,
+    ])
 }
 
 // Lines a main line counts for in the old layout: a menu became two lines when picked.
@@ -140,7 +192,18 @@ pub(crate) fn anchor_for(dialogues: &[Dialogue], index: usize) -> SavedAnchor {
         offset,
         option,
         option_text,
+        fingerprint: dialogues.get(main).map(line_fingerprint),
     }
+}
+
+// The main line nearest `pivot` whose fingerprint is `fingerprint`.
+fn nearest_main_line_with(dialogues: &[Dialogue], pivot: usize, fingerprint: u64) -> Option<usize> {
+    dialogues
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.option_of.is_none() && line_fingerprint(line) == fingerprint)
+        .min_by_key(|(index, _)| index.abs_diff(pivot))
+        .map(|(index, _)| index)
 }
 
 // The main line `offset` main lines after `start`.
@@ -163,10 +226,20 @@ pub(crate) fn resolve_anchor(dialogues: &[Dialogue], anchor: &SavedAnchor) -> Op
     let start = match &anchor.label {
         Some(label) => dialogues
             .iter()
-            .position(|d| d.label.as_deref() == Some(label.as_str()))?,
-        None => 0,
+            .position(|d| d.label.as_deref() == Some(label.as_str())),
+        None => Some(0),
     };
-    let main = main_line_after(dialogues, start, anchor.offset)?;
+    let by_offset = start.and_then(|start| main_line_after(dialogues, start, anchor.offset));
+    let main = match anchor.fingerprint {
+        // The line at the offset says something else: lines moved, so find the saved line.
+        Some(fingerprint)
+            if by_offset.is_none_or(|index| line_fingerprint(&dialogues[index]) != fingerprint) =>
+        {
+            let pivot = by_offset.or(start).unwrap_or(0);
+            nearest_main_line_with(dialogues, pivot, fingerprint).or(by_offset)?
+        }
+        _ => by_offset?,
+    };
     match anchor.option {
         None => Some(main),
         Some((option, step)) => {
@@ -192,15 +265,35 @@ pub(crate) struct ResolvedSave {
     pub(crate) recovery_note: Option<String>,
 }
 
-pub(crate) fn resolve_saved_dialogue(
+// The saved `$call` return points, re-found in an edited script. None when any of them can no
+// longer be found (a `$return` then falls through, as it always did after an edit).
+fn resolve_call_anchors(
     dialogues: &[Dialogue],
+    anchors: &[SavedCallAnchor],
+) -> Option<Vec<CallFrame>> {
+    anchors
+        .iter()
+        .map(|call| {
+            let line = if call.at_end {
+                dialogues.len()
+            } else {
+                resolve_anchor(dialogues, &call.anchor)?
+            };
+            Some(CallFrame {
+                line,
+                first_op: call.first_op,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn resolve_saved_dialogue(
+    sequence: &DialogueSequence,
     saved: &SavedDialogue,
 ) -> ResolvedSave {
-    let script_unchanged = saved.script_hash != 0
-        && saved.script_hash
-            == script_file_hash(&crate::paths::resolve_saved_game_path(
-                &saved.dialogue_file_path,
-            ));
+    let dialogues = &sequence.dialogues;
+    let script_unchanged =
+        saved.script_hash != 0 && saved.script_hash == script_sources_hash(&sequence.source_files);
     if let Some(legacy) = &saved.legacy {
         return resolve_legacy(dialogues, legacy, script_unchanged);
     }
@@ -215,6 +308,7 @@ pub(crate) fn resolve_saved_dialogue(
     match resolve_anchor(dialogues, &saved.anchor) {
         Some(index) => ResolvedSave {
             current_index: index,
+            call_stack: resolve_call_anchors(dialogues, &saved.call_anchors).unwrap_or_default(),
             recovery_note: Some(
                 "save recovery: script changed since save; position re-anchored".into(),
             ),
@@ -363,10 +457,28 @@ impl DialogueState {
             saved_quest_character: self
                 .play_quest_dialogue
                 .then_some(self.quest_character.clone()),
-            script_hash: script_file_hash(&self.dialogue_file_path),
+            script_hash: self
+                .current_dialogue_sequence
+                .as_ref()
+                .map(|sequence| script_sources_hash(&sequence.source_files))
+                .unwrap_or(0),
             position: self.current_dialogue_index,
             anchor,
             call_stack: self.call_stack.clone(),
+            call_anchors: self
+                .current_dialogue_sequence
+                .as_ref()
+                .map(|sequence| {
+                    self.call_stack
+                        .iter()
+                        .map(|frame| SavedCallAnchor {
+                            anchor: anchor_for(&sequence.dialogues, frame.line),
+                            first_op: frame.first_op,
+                            at_end: frame.line >= sequence.dialogues.len(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             outcome: self.outcome.clone(),
             flow: self.flow.clone(),
             legacy: None,

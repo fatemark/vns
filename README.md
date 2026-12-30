@@ -24,6 +24,8 @@ invalid content stops the engine with diagnostics instead of failing mid-play.
   label), with migrations from every older save format
 - Headless validation (`--lint`, `--playthrough`, `--check-dialogue`) and a scriptable
   dev API for automated testing
+- Translations as mirrored script folders plus UI text, chosen in the settings menu
+- Keyboard and gamepad play (choices included), mouse-wheel rollback, adjustable text size
 
 ## Requirements
 
@@ -95,6 +97,12 @@ Run `--lint` and `--playthrough` with your own binary: `$screen` only accepts na
 registered.
 
 ## Validating your game
+
+Every launch parses all dialogue scripts and checks their jump targets before play starts, so
+a broken script is reported up front (with `--dev`/`--dialogue` the problems are logged and the
+game starts anyway, for hot reload). Errors during play show an error screen with Retry/Home
+instead of closing the game, and are appended to `crash.log` in the player data directory
+alongside panics (with a backtrace).
 
 ```sh
 cargo run -- --lint          # structure + referenced assets, warnings for soft issues

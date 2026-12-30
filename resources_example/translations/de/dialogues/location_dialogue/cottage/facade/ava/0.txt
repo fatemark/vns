@@ -1,0 +1,4 @@
+// Deutsche Fassung von dialogues/location_dialogue/cottage/facade/ava/0.txt (gleiche Struktur).
+$characters ava $mirror mc
+ava smiling "Ebbe. Die beste Zeit für einen Strandspaziergang, [mc]."
+mc_thoughts neutral "Sie sagt es, als hätte sie den ganzen Morgen darauf gewartet."

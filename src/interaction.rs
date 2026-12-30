@@ -67,6 +67,9 @@ static DEV_DRAG_QUEUE: LazyLock<Mutex<VecDeque<(String, String)>>> =
 // replayed as a mouse_motion_event at the owner's click point.
 static DEV_HOVER_QUEUE: LazyLock<Mutex<VecDeque<String>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
+// File paths for full-frame PNG captures ("screenshot <path>"), drained by MainState::update.
+static DEV_SCREENSHOT_QUEUE: LazyLock<Mutex<VecDeque<String>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
 
 // Call once at the END of each RENDERED frame (after canvas.finish), so the owners registered
 // during that frame become the committed set queries read. Committing at the *start* of a frame
@@ -177,6 +180,10 @@ pub fn take_dev_hovers() -> Vec<String> {
     DEV_HOVER_QUEUE.lock().unwrap().drain(..).collect()
 }
 
+pub fn take_dev_screenshots() -> Vec<String> {
+    DEV_SCREENSHOT_QUEUE.lock().unwrap().drain(..).collect()
+}
+
 // Dev automation server, enabled with --dev-api. Plain line protocol for nc/scripts/agents:
 //   list            -> one "id x y w h" line per registered owner, then "ok"
 //   click <id>      -> queues a synthesized click at the owner's center, "ok"
@@ -184,7 +191,8 @@ pub fn take_dev_hovers() -> Vec<String> {
 //                      for drag & drop UIs (e.g. crown court: "drag cc:hand_0 cc:row_inner")
 //   hover <id>      -> queues a synthesized mouse motion to the owner's click point
 //   type <text>     -> queues text typed through text_input_event (one char at a time)
-//   key <name>      -> queues a key press (enter, escape, space, backspace, f5, f9)
+//   key <name>      -> queues a key press (enter, escape, space, backspace, f5, f9, up, down,
+//                      left, right, l, 1-3, ...)
 //   hover           -> currently hovered id or "none"
 //   state           -> current screen label + owner/frame counts
 // Binds localhost only; never enable in shipped builds.
@@ -251,6 +259,17 @@ pub fn start_dev_api() {
                     "ok\n".to_string()
                 } else if command == "hover" {
                     format!("{}\n", hovered_id().unwrap_or_else(|| "none".to_string()))
+                } else if let Some(path) = command.strip_prefix("screenshot ") {
+                    let trimmed = path.trim();
+                    if trimmed.is_empty() {
+                        "err screenshot needs a destination path\n".to_string()
+                    } else {
+                        DEV_SCREENSHOT_QUEUE
+                            .lock()
+                            .unwrap()
+                            .push_back(trimmed.to_string());
+                        "ok\n".to_string()
+                    }
                 } else if command == "state" {
                     let registry = REGISTRY.lock().unwrap();
                     format!(
@@ -260,7 +279,7 @@ pub fn start_dev_api() {
                         registry.frames_drawn
                     )
                 } else {
-                    "err unknown command (list | click <id> | drag <id> <id> | hover <id> | type <text> | key <name> | hover | state)\n".to_string()
+                    "err unknown command (list | click <id> | drag <id> <id> | hover <id> | type <text> | key <name> | hover | state | screenshot <path>)\n".to_string()
                 };
                 if stream.write_all(response.as_bytes()).is_err() {
                     break;

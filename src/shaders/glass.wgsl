@@ -11,7 +11,8 @@ struct GlassUniforms {
     tint_bottom: vec4<f32>,
     geometry: vec4<f32>,        // corner radius, blur, origin.xy
     optics: vec4<f32>,          // refraction, saturation, grain, sheen
-    bevel: vec4<f32>,           // light, dark, compositing opacity, reserved
+    bevel: vec4<f32>,           // light, dark, compositing opacity, border_width
+    border_color: vec4<f32>,    // analytic SDF rim border RGBA
 };
 
 @group(1) @binding(0) var u_texture: texture_2d<f32>;
@@ -73,21 +74,23 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let rim = 1.0 - smoothstep(0.0, 26.0, -d);
     let refracted_uv = screen_uv + normal * rim * glass.optics.x * texel;
 
-    // Clear glass uses a single sample. Frosted glass pays for the rotating 25-tap disk only when
-    // the requested blur is large enough to produce a visible result.
+    // Clear glass uses a single sample. Frosted glass samples a 32-tap Golden-Angle Vogel spiral
+    // with smooth Gaussian weighting so even wide frost radii look silky and free of ring stipple.
     var backdrop = textureSampleLevel(u_texture, u_sampler, refracted_uv, 0.0).rgb;
     if glass.geometry.y > 1.0 {
-        let ang0 = hash21(in.pos.xy) * TAU;
+        let ang0 = hash21(in.pos.xy) * 0.45;
         let radius = glass.geometry.y;
+        let golden_angle = 2.39996323;
         var acc = backdrop;
         var wsum = 1.0;
-        for (var k = 0; k < 12; k = k + 1) {
-            let a = ang0 + f32(k) * (TAU / 12.0);
-            let o1 = vec2<f32>(cos(a), sin(a)) * (radius * 0.55) * texel;
-            let o2 = vec2<f32>(cos(a + 0.4), sin(a + 0.4)) * radius * texel;
-            acc = acc + textureSampleLevel(u_texture, u_sampler, refracted_uv + o1, 0.0).rgb;
-            acc = acc + textureSampleLevel(u_texture, u_sampler, refracted_uv + o2, 0.0).rgb;
-            wsum = wsum + 2.0;
+        for (var k = 0; k < 32; k = k + 1) {
+            let t = (f32(k) + 0.5) / 32.0;
+            let r = sqrt(t) * radius;
+            let a = ang0 + f32(k) * golden_angle;
+            let offset = vec2<f32>(cos(a), sin(a)) * r * texel;
+            let w = exp(-1.65 * t);
+            acc = acc + textureSampleLevel(u_texture, u_sampler, refracted_uv + offset, 0.0).rgb * w;
+            wsum = wsum + w;
         }
         backdrop = acc / wsum;
     }
@@ -102,18 +105,29 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Directional bevel: bright rim facing the top-left light, subtle dark rim opposite.
     let light = normalize(vec2<f32>(-0.55, -0.83));
     let ndl = dot(normal, light);
-    let rim_band = smoothstep(6.0, 0.0, abs(d));
+    let rim_band = smoothstep(5.0, 0.0, abs(d));
     col = col + vec3<f32>(max(ndl, 0.0) * rim_band * glass.bevel.x);
     col = col - vec3<f32>(max(-ndl, 0.0) * rim_band * glass.bevel.y);
 
     // Top sheen + a soft diagonal specular streak + fine grain.
-    let sheen = smoothstep(0.5, 0.0, uv.y) * glass.optics.w;
-    let streak = smoothstep(0.28, 0.0, abs(uv.x + uv.y - 0.42)) * glass.optics.w * 0.8333;
+    let sheen = smoothstep(0.55, 0.0, uv.y) * glass.optics.w;
+    let streak = smoothstep(0.32, 0.0, abs(uv.x + uv.y - 0.44)) * glass.optics.w * 0.65;
     let grain = (hash21(in.pos.xy + vec2<f32>(7.0, 3.0)) - 0.5) * glass.optics.z;
     col = col + vec3<f32>(sheen + streak + grain);
 
+    // Optional analytic SDF hairline border inside the outer edge (razor-sharp, zero polygon facets).
+    let bw = glass.bevel.w;
+    if bw > 0.0 && glass.border_color.a > 0.0 {
+        let half_bw = bw * 0.5;
+        let border_dist = abs(d + half_bw) - half_bw;
+        let border_mask = 1.0 - smoothstep(-0.85, 0.85, border_dist);
+        let directional_gleam = 0.80 + 0.35 * max(ndl, 0.0);
+        let bcol = clamp(glass.border_color.rgb * directional_gleam, vec3<f32>(0.0), vec3<f32>(1.0));
+        col = mix(col, bcol, clamp(border_mask * glass.border_color.a, 0.0, 1.0));
+    }
+
     // Rounded-rect mask with anti-aliased edge.
-    let aa = 1.5;
+    let aa = 1.15;
     let mask = 1.0 - smoothstep(-aa, aa, d);
 
     return vec4<f32>(col, mask * in.color.a * glass.bevel.z);
